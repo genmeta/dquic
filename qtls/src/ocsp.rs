@@ -1,10 +1,6 @@
 use der::{Decode as _, Encode as _};
+use pkix_path::{SignatureVerifier as _, VerificationError};
 use pkix_revocation::{OcspChecker, RevocationChecker as _};
-use pkix_x509_cert::{
-    Certificate as PkixCertificate,
-    der::{Decode as _, Encode as _},
-    spki as pkix_spki,
-};
 use rustls::{
     CertificateError,
     crypto::WebPkiSupportedAlgorithms,
@@ -61,10 +57,7 @@ pub(crate) fn verify(
         if !issued_by(&certificate, &issuer_certificate, verifier) {
             continue;
         }
-        // Keep the old certificate representation confined to the pkix boundary.
-        let certificate = PkixCertificate::from_der(end_entity.as_ref()).map_err(|_| invalid())?;
-        let issuer = PkixCertificate::from_der(issuer.as_ref()).map_err(|_| invalid())?;
-        return checker.check_revocation(&certificate, &issuer).map_err(|error| {
+        return checker.check_revocation(&certificate, &issuer_certificate).map_err(|error| {
             eprintln!("OCSP diagnostic: status/signature: {error:?}");
             invalid()
         });
@@ -99,34 +92,14 @@ struct ProviderVerifier {
 impl pkix_path::SignatureVerifier for ProviderVerifier {
     fn verify_signature(
         &self,
-        signature_algorithm: pkix_spki::AlgorithmIdentifierRef<'_>,
-        issuer_spki: pkix_spki::SubjectPublicKeyInfoRef<'_>,
-        message: &[u8],
-        signature: &[u8],
-    ) -> Result<(), pkix_signature::Error> {
-        // DER is the interchange format between pkix's types and RustCrypto 0.8.
-        let signature_algorithm = signature_algorithm.to_der().map_err(|_| pkix_signature::Error::new())?;
-        let issuer_spki = issuer_spki.to_der().map_err(|_| pkix_signature::Error::new())?;
-        self.verify_signature(
-            AlgorithmIdentifierRef::from_der(&signature_algorithm).map_err(|_| pkix_signature::Error::new())?,
-            SubjectPublicKeyInfoRef::from_der(&issuer_spki).map_err(|_| pkix_signature::Error::new())?,
-            message,
-            signature,
-        )
-        .map_err(|_| pkix_signature::Error::new())
-    }
-}
-
-impl ProviderVerifier {
-    fn verify_signature(
-        &self,
         signature_algorithm: AlgorithmIdentifierRef<'_>,
         issuer_spki: SubjectPublicKeyInfoRef<'_>,
         message: &[u8],
         signature: &[u8],
-    ) -> Result<(), signature::Error> {
-        let signature_algorithm = algorithm_identifier_value(signature_algorithm)?;
-        let public_key_algorithm = algorithm_identifier_value(issuer_spki.algorithm)?;
+    ) -> Result<(), VerificationError> {
+        let signature_algorithm =
+            algorithm_identifier_value(signature_algorithm).map_err(|_| VerificationError::unsupported_algorithm())?;
+        let public_key_algorithm = algorithm_identifier_value(issuer_spki.algorithm).map_err(|_| VerificationError::malformed_key())?;
         let public_key = issuer_spki.subject_public_key.raw_bytes();
 
         self.algorithms
@@ -136,20 +109,51 @@ impl ProviderVerifier {
                 algorithm.signature_alg_id().as_ref() == signature_algorithm
                     && algorithm.public_key_alg_id().as_ref() == public_key_algorithm
             })
-            .ok_or_else(signature::Error::new)?
+            .ok_or_else(VerificationError::unsupported_algorithm)?
             .verify_signature(public_key, message, signature)
-            .map_err(|_| signature::Error::new())
+            .map_err(|_| VerificationError::invalid_signature())
     }
 }
 
-fn algorithm_identifier_value(algorithm: AlgorithmIdentifierRef<'_>) -> Result<Vec<u8>, signature::Error> {
-    let mut encoded = algorithm.oid.to_der().map_err(|_| signature::Error::new())?;
+fn algorithm_identifier_value(algorithm: AlgorithmIdentifierRef<'_>) -> Result<Vec<u8>, der::Error> {
+    let mut encoded = algorithm.oid.to_der()?;
     if let Some(parameters) = algorithm.parameters {
-        encoded.extend(parameters.to_der().map_err(|_| signature::Error::new())?);
+        encoded.extend(parameters.to_der()?);
     }
     Ok(encoded)
 }
 
 fn invalid() -> rustls::Error {
     rustls::Error::InvalidCertificate(CertificateError::InvalidOcspResponse)
+}
+
+#[cfg(test)]
+mod tests {
+    use pkix_path::VerificationErrorKind;
+    use rustls::pki_types::pem::PemObject;
+
+    use super::*;
+
+    #[test]
+    fn provider_verifier_checks_signatures_with_pkix_types() {
+        let certificate = CertificateDer::from_pem_slice(include_bytes!("../tests/keychain/localhost/server.cert")).unwrap();
+        let issuer = CertificateDer::from_pem_slice(include_bytes!("../tests/keychain/localhost/ca.cert")).unwrap();
+        let certificate = Certificate::from_der(certificate.as_ref()).unwrap();
+        let issuer = Certificate::from_der(issuer.as_ref()).unwrap();
+        let verifier = ProviderVerifier { algorithms: crate::default_provider().signature_verification_algorithms };
+        let mut message = certificate.tbs_certificate().to_der().unwrap();
+        let verify = |message: &[u8]| {
+            pkix_path::SignatureVerifier::verify_signature(
+                &verifier,
+                certificate.signature_algorithm().owned_to_ref(),
+                issuer.tbs_certificate().subject_public_key_info().owned_to_ref(),
+                message,
+                certificate.signature().raw_bytes(),
+            )
+        };
+
+        verify(&message).unwrap();
+        message[0] ^= 1;
+        assert_eq!(verify(&message).unwrap_err().kind(), VerificationErrorKind::InvalidSignature);
+    }
 }
