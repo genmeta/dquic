@@ -1,7 +1,12 @@
 #[path = "../../qudp/tests/common/mod.rs"]
 mod common;
 
-use std::{io, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    io,
+    net::{SocketAddr, SocketAddrV4, SocketAddrV6},
+    sync::Arc,
+    time::Duration,
+};
 
 use qbase::net::addr::EndpointAddr;
 use qprotocol::{Dock, EphemeralSocket, ForwardProtocol, QuicProtocol, StunProtocol, UdpSocket, topology::Topology};
@@ -89,6 +94,110 @@ async fn heartbeat_response(
 async fn tick_heartbeat(next: &mut tokio::time::Instant) {
     *next += Duration::from_secs(20);
     tokio::time::advance(*next - tokio::time::Instant::now()).await;
+}
+
+#[test]
+fn bootstrap_keeps_all_nodes_and_updates_each_family_independently() {
+    let dock = isolated_dock();
+    let stun = dock.topology().stun();
+    let v4: SocketAddrV4 = "192.0.2.1:3478".parse().unwrap();
+    let v6: SocketAddrV6 = "[2001:db8::1]:3478".parse().unwrap();
+    let next4 = "192.0.2.2:3479".parse().unwrap();
+    let next6 = "[2001:db8::2]:3479".parse().unwrap();
+    assert!(stun.stun_servers4().is_empty());
+    assert!(stun.stun_servers6().is_empty());
+
+    dock.bootstrap4([v4, next4, v4, next4]);
+    let first4 = stun.stun_servers4();
+    assert_eq!(&*first4, &[v4, next4, v4, next4]);
+    assert!(stun.stun_servers6().is_empty());
+    dock.bootstrap6(vec![v6, next6, v6, next6]);
+    let first6 = stun.stun_servers6();
+    assert_eq!(&*first6, &[v6, next6, v6, next6]);
+    assert!(Arc::ptr_eq(&first4, &stun.stun_servers4()));
+
+    dock.bootstrap4([next4]);
+    let current4 = stun.stun_servers4();
+    assert_eq!(&*current4, &[next4]);
+    assert!(Arc::ptr_eq(&first6, &stun.stun_servers6()));
+    dock.bootstrap6([next6]);
+    assert_eq!(&*stun.stun_servers6(), &[next6]);
+    assert!(Arc::ptr_eq(&current4, &stun.stun_servers4()));
+    assert_eq!(&*first4, &[v4, next4, v4, next4]);
+    assert_eq!(&*first6, &[v6, next6, v6, next6]);
+}
+
+#[test]
+fn bootstrap_empty_input_clears_only_its_own_family() {
+    let dock = isolated_dock();
+    let stun = dock.topology().stun();
+    let v4 = "192.0.2.1:3478".parse().unwrap();
+    let v6 = "[2001:db8::1]:3478".parse().unwrap();
+    dock.bootstrap6([v6]);
+    let first6 = stun.stun_servers6();
+    dock.bootstrap4([v4]);
+    dock.bootstrap4([]);
+    assert!(stun.stun_servers4().is_empty());
+    assert!(Arc::ptr_eq(&first6, &stun.stun_servers6()));
+
+    dock.bootstrap4([v4]);
+    let first4 = stun.stun_servers4();
+    dock.bootstrap6([]);
+    assert!(stun.stun_servers6().is_empty());
+    assert!(Arc::ptr_eq(&first4, &stun.stun_servers4()));
+}
+
+#[tokio::test]
+async fn bootstrap_uses_each_sockets_family_and_keeps_its_initial_agent() {
+    let dock = isolated_dock();
+    let server4 = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let server6 = tokio::net::UdpSocket::bind("[::1]:0").await.unwrap();
+    let next4 = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let next6 = tokio::net::UdpSocket::bind("[::1]:0").await.unwrap();
+    let SocketAddr::V4(node4) = server4.local_addr().unwrap() else {
+        unreachable!();
+    };
+    let SocketAddr::V6(node6) = server6.local_addr().unwrap() else {
+        unreachable!();
+    };
+    dock.bootstrap4([node4]);
+    dock.bootstrap6([node6]);
+    let socket4 = dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap();
+    let socket6 = dock.use_socket("[::1]:0".parse().unwrap()).unwrap();
+
+    // Replace both configurations before the sockets' discovery tasks are polled.
+    let SocketAddr::V4(node4) = next4.local_addr().unwrap() else {
+        unreachable!();
+    };
+    let SocketAddr::V6(node6) = next6.local_addr().unwrap() else {
+        unreachable!();
+    };
+    dock.bootstrap4([node4]);
+    dock.bootstrap6([node6]);
+    heartbeat_request(&server4, socket4.local_addr().unwrap()).await;
+    heartbeat_request(&server6, socket6.local_addr().unwrap()).await;
+
+    let socket4 = dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap();
+    let socket6 = dock.use_socket("[::1]:0".parse().unwrap()).unwrap();
+    heartbeat_request(&next4, socket4.local_addr().unwrap()).await;
+    heartbeat_request(&next6, socket6.local_addr().unwrap()).await;
+}
+
+#[tokio::test]
+async fn bootstrap_for_the_other_family_does_not_start_discovery() {
+    for (server_bind, socket_bind) in [("127.0.0.1:0", "[::1]:0"), ("[::1]:0", "127.0.0.1:0")] {
+        let dock = isolated_dock();
+        let server = tokio::net::UdpSocket::bind(server_bind).await.unwrap();
+        match server.local_addr().unwrap() {
+            SocketAddr::V4(node) => dock.bootstrap4([node]),
+            SocketAddr::V6(node) => dock.bootstrap6([node]),
+        }
+        let socket = dock.use_socket(socket_bind.parse().unwrap()).unwrap();
+        let bound = socket.local_addr().unwrap();
+        let mut bytes = [0; 512];
+        assert!(timeout(Duration::from_millis(20), server.recv_from(&mut bytes)).await.is_err());
+        assert!(Arc::ptr_eq(&dock.find_socket(bound).unwrap(), &socket));
+    }
 }
 
 #[tokio::test]
@@ -285,7 +394,10 @@ async fn fatal_stun_send_error_cleans_up_and_notifies_the_bound_address() {
 
     let dock = isolated_dock();
     let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    dock.bootstrap([server.local_addr().unwrap()]);
+    let SocketAddr::V4(node) = server.local_addr().unwrap() else {
+        unreachable!();
+    };
+    dock.bootstrap4([node]);
     // Binding succeeds; sending with a nonexistent interface fails at the socket.
     dock.with_socket_factory(Arc::new(|addr| UdpSocket::bind(addr, u32::MAX)));
     let (sent, mut closed) = tokio::sync::mpsc::unbounded_channel();
@@ -391,10 +503,14 @@ async fn bootstrap_drives_mapping_publication_and_nat_candidate_discovery() {
     let dock = isolated_dock();
     let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let node = server.local_addr().unwrap();
-    let unused = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let v6 = "[::1]:3478".parse().unwrap();
-    dock.bootstrap([v6, node, node, unused.local_addr().unwrap()]);
-    assert_eq!(&*dock.topology().stun().stun_servers(), &[v6, node, unused.local_addr().unwrap()]);
+    let SocketAddr::V4(node4) = node else {
+        unreachable!();
+    };
+    dock.bootstrap4([node4]);
+    dock.bootstrap6([v6]);
+    assert_eq!(&*dock.topology().stun().stun_servers4(), &[node4]);
+    assert_eq!(&*dock.topology().stun().stun_servers6(), &[v6]);
     let (closed, mut closures) = tokio::sync::mpsc::unbounded_channel();
     dock.on_socket_closed(Arc::new(move |bound| closed.send(bound).unwrap()));
     let socket = dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -435,7 +551,6 @@ async fn bootstrap_drives_mapping_publication_and_nat_candidate_discovery() {
     tokio::time::advance(Duration::from_secs(19)).await;
     let mut bytes = [0; 512];
     assert!(matches!(server.try_recv_from(&mut bytes), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
-    assert!(matches!(unused.try_recv_from(&mut bytes), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
     // Tokio rounds timer deadlines up to its millisecond resolution.
     tokio::time::advance(Duration::from_millis(1001)).await;
     let id = heartbeat_request(&server, bound).await;
@@ -550,7 +665,10 @@ async fn reception_error_cancels_pending_discovery_before_withdrawal() {
     let dock = isolated_dock();
     let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let node = server.local_addr().unwrap();
-    dock.bootstrap([node]);
+    let SocketAddr::V4(node4) = node else {
+        unreachable!();
+    };
+    dock.bootstrap4([node4]);
     let socket = dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap();
     let bound = socket.local_addr().unwrap();
     let mut bytes = [0; 512];
@@ -579,7 +697,10 @@ async fn temporary_sockets_do_not_start_discovery_or_publish_local_candidates() 
 
     let dock = isolated_dock();
     let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    dock.bootstrap([server.local_addr().unwrap()]);
+    let SocketAddr::V4(node) = server.local_addr().unwrap() else {
+        unreachable!();
+    };
+    dock.bootstrap4([node]);
     let socket = dock.ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
     let bound = socket.socket().local_addr().unwrap();
     let mut bytes = [0; 512];

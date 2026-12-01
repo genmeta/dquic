@@ -91,7 +91,7 @@ DQuic 在 [Using QUIC to traverse NATs](https://datatracker.ietf.org/doc/html/dr
 
 ### 初始化
 
-通过 Dock 创建常驻 socket。需要 STUN 探测时，先调用 `bootstrap(nodes)` 配置远端节点；不需要时可直接省略。默认 factory 使用接口索引 `0`，由系统选路；外部 factory 可以指定网卡。Dock 自动发布本地端点，并在配置节点后探测 STUN 映射和 NAT 候选。
+通过 Dock 创建常驻 socket。需要 STUN 探测时，先调用 `bootstrap4(nodes)`、`bootstrap6(nodes)` 配置所需地址族的远端节点；迭代器元素分别为 `SocketAddrV4`、`SocketAddrV6`，输入全部保存在对应地址族的数组中，不需要时可直接省略。默认 factory 使用接口索引 `0`，由系统选路；外部 factory 可以指定网卡。Dock 自动发布本地端点，并在配置节点后探测 STUN 映射和 NAT 候选。
 
 ```rust,no_run
 RootCerts::set([CertificateDer::from(

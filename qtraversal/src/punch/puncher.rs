@@ -14,7 +14,7 @@ use qbase::{
         io::{ReceiveFrame, SendFrame},
     },
     net::{
-        AddrFamily, NatType,
+        NatType,
         addr::EndpointAddr,
         route::{Line, Link, Pathway},
     },
@@ -344,13 +344,11 @@ where
         let ephemeral = Dock::global().ephemeral_socket(target)?;
         let sock_addr = ephemeral.socket().local_addr()?;
         let topology = Dock::global().topology();
-        let server = topology
-            .stun()
-            .stun_servers()
-            .iter()
-            .copied()
-            .find(|server| server.family() == sock_addr.family())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no STUN server for address family"))?;
+        let server = match sock_addr {
+            SocketAddr::V4(_) => topology.stun().stun_servers4().first().copied().map(SocketAddr::V4),
+            SocketAddr::V6(_) => topology.stun().stun_servers6().first().copied().map(SocketAddr::V6),
+        }
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no STUN server for address family"))?;
         let outer = topology
             .stun()
             .detect_outer(sock_addr, server)

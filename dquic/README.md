@@ -44,7 +44,8 @@ connection and stops discovery through the normal lifecycle.
 
 Before connecting or listening, configure trust with `qtls::RootCerts` and create
 permanent sockets through `Dock::socket(addr)`. To enable STUN discovery, call
-`Dock::global().bootstrap(nodes)` with remote STUN addresses before creating sockets.
+`Dock::global().bootstrap4(nodes)` and/or `bootstrap6(nodes)` before creating sockets.
+The iterators yield `SocketAddrV4` and `SocketAddrV6` respectively; all addresses are stored in separate family arrays.
 Dock publishes local endpoints and, when nodes are configured, discovers STUN
 Direct/Mediate mappings and measured NAT candidates automatically. Configure
 interface selection through `with_socket_factory`; the default uses index zero.

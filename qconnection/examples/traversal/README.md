@@ -40,7 +40,7 @@ client 每两秒继续发送问候，但仅在回显内容变化时打印；serv
 - `traversal-client.rs`：配置测试身份，注册 mock resolver，`endpoint.connect("localhost")`，收发消息。
 - `traversal-server.rs`：配置测试身份，`endpoint.listen(...)`，回显每个双向流。
 - `traversal/network.rs`：进程内全局初始化一次。用 `netdev` 扫描活动物理网卡的 IPv4 地址，
-  将 IP 与网卡索引的映射交给 factory，调用 bootstrap 配置远端节点，再由 Dock::socket 创建常驻 socket。
+  将 IP 与网卡索引的映射交给 factory，按 agent 地址族调用 bootstrap4 或 bootstrap6 配置远端入口，再由 Dock::socket 创建常驻 socket。
   Dock 自动探测、登记端点和 Candidate；Network 只等待 Mediate 端点就绪，不重复启动探测任务。
   Dock 在接收退出时取消探测再撤销结果，防止迟到添加。
 

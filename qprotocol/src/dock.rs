@@ -1,6 +1,6 @@
 use std::{
     io,
-    net::SocketAddr,
+    net::{SocketAddr, SocketAddrV4, SocketAddrV6},
     sync::{Arc, OnceLock, RwLock, Weak},
     time::Duration,
 };
@@ -53,11 +53,20 @@ impl Dock {
         })
     }
 
-    /// Configure remote STUN nodes before creating permanent sockets.
-    /// The first node matching the socket's family is its agent. NAT discovery
-    /// follows that agent's changed-address chain to the auxiliary servers.
-    pub fn bootstrap(&self, nodes: impl IntoIterator<Item = SocketAddr>) {
-        self.topology.stun().set_servers(nodes);
+    /// Configure IPv4 STUN nodes before creating permanent sockets.
+    /// Stores all nodes in order; the first node is the socket's agent.
+    /// Empty input clears only the IPv4 configuration.
+    /// NAT discovery follows the agent's changed-address chain to auxiliary servers.
+    pub fn bootstrap4(&self, nodes: impl IntoIterator<Item = SocketAddrV4>) {
+        self.topology.stun().set_servers4(nodes);
+    }
+
+    /// Configure IPv6 STUN nodes before creating permanent sockets.
+    /// Stores all nodes in order; the first node is the socket's agent.
+    /// Empty input clears only the IPv6 configuration.
+    /// NAT discovery follows the agent's changed-address chain to auxiliary servers.
+    pub fn bootstrap6(&self, nodes: impl IntoIterator<Item = SocketAddrV6>) {
+        self.topology.stun().set_servers6(nodes);
     }
 
     /// Replace the factory for future sockets. Interface selection belongs to the caller.
@@ -121,7 +130,10 @@ impl Dock {
         let dock = self.clone();
         let topology = self.topology.clone();
         let receiving = socket.clone();
-        let nodes = topology.stun().stun_servers();
+        let agent = match sock_addr {
+            SocketAddr::V4(_) => topology.stun().stun_servers4().first().copied().map(SocketAddr::V4),
+            SocketAddr::V6(_) => topology.stun().stun_servers6().first().copied().map(SocketAddr::V6),
+        };
         tokio::spawn(async move {
             let directed = EndpointAddr::direct(sock_addr);
             let mut endpoint = directed;
@@ -129,8 +141,11 @@ impl Dock {
                 let receive = Abortable::new(topology.receive(receiving.clone()), reception);
                 tokio::pin!(receive);
                 let paving = async {
-                    if permanent && !sock_addr.ip().is_unspecified() {
-                        pave_out(&topology, &addresses, &receiving, &nodes, &mut endpoint).await?;
+                    if permanent
+                        && !sock_addr.ip().is_unspecified()
+                        && let Some(agent) = agent
+                    {
+                        pave_out(&topology, &addresses, &receiving, agent, &mut endpoint).await?;
                     }
                     Ok::<(), io::Error>(())
                 };
@@ -183,14 +198,11 @@ async fn pave_out(
     topology: &Topology,
     addresses: &ArcAddrBook,
     socket: &Arc<UdpSocket>,
-    nodes: &[SocketAddr],
+    agent: SocketAddr,
     endpoint: &mut EndpointAddr,
 ) -> io::Result<()> {
     let sock_addr = socket.local_addr()?;
     let directed = EndpointAddr::direct(sock_addr);
-    let Some(&agent) = nodes.iter().find(|node| node.family() == sock_addr.family()) else {
-        return Ok(());
-    };
     // Routing failures can recover without replacing the socket.
     let fatal_socket_error = |error: &io::Error| {
         !matches!(
