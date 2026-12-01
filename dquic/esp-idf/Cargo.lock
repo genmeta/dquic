@@ -682,8 +682,8 @@ version = "0.8.1"
 dependencies = [
  "qbase",
  "qconnection",
+ "qdns",
  "qprotocol",
- "qresolve",
  "qtls",
  "qtransport",
 ]
@@ -1742,13 +1742,23 @@ dependencies = [
  "futures",
  "qbase",
  "qcongestion",
+ "qdns",
  "qprotocol",
  "qrecovery",
- "qresolve",
  "qtls",
  "qtransport",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "qdns"
+version = "0.9.0"
+dependencies = [
+ "dns-lookup",
+ "futures",
+ "qbase",
+ "tokio",
 ]
 
 [[package]]
@@ -1786,7 +1796,7 @@ dependencies = [
  "futures",
  "nom 8.0.0",
  "qbase",
- "qresolve",
+ "qdns",
  "qudp",
  "smallvec",
  "thiserror 2.0.20",
@@ -1806,16 +1816,6 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "tracing",
-]
-
-[[package]]
-name = "qresolve"
-version = "0.9.0"
-dependencies = [
- "dns-lookup",
- "futures",
- "qbase",
- "tokio",
 ]
 
 [[package]]

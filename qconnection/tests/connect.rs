@@ -12,8 +12,8 @@ use std::{
 use futures::{FutureExt, StreamExt, channel::mpsc, stream};
 use qbase::{cid::ConnectionId, endpoint::Anonymous, net::Family, role::Role};
 use qconnection::{QuicEndpoint, Scope, ServerRegistry};
+use qdns::{Record, Resolve, ResolveFuture, Resolver};
 use qprotocol::{ArcAddrBook, Dock, EphemeralSocket, UdpSocket};
-use qresolve::{Record, Resolve, ResolveFuture, Resolver};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     time::timeout,
@@ -96,7 +96,7 @@ async fn connect_case(anonymous: bool, alpn: &[u8]) {
     let server_name = format!("localhost:{}", server_socket.0.local_addr().unwrap().port());
     let (send, records) = mpsc::unbounded();
     Resolver::add(Arc::new(StreamingResolver { hostname: server_name.clone(), records: Mutex::new(Some(records)) }));
-    send.unbounded_send((qresolve::Source::System, server_socket.0.local_addr().unwrap().into())).unwrap();
+    send.unbounded_send((qdns::Source::System, server_socket.0.local_addr().unwrap().into())).unwrap();
     let ((_, _, client_conn), (_, _, server_conn)) = timeout(Duration::from_secs(5), async {
         let connected = connect(anonymous, server_name, alpn).await.unwrap();
         let accepted = incoming.recv().await.unwrap();
@@ -246,7 +246,7 @@ async fn cancel_handshake(anonymous: bool) {
     let hostname = format!("silent-{anonymous}.test");
     let (send, records) = mpsc::unbounded();
     Resolver::add(Arc::new(StreamingResolver { hostname: hostname.clone(), records: Mutex::new(Some(records)) }));
-    send.unbounded_send((qresolve::Source::System, peer.local_addr().unwrap().into())).unwrap();
+    send.unbounded_send((qdns::Source::System, peer.local_addr().unwrap().into())).unwrap();
     let connecting = tokio::spawn(async move { connect(anonymous, hostname, b"h3").await });
     let mut datagram = vec![0; 65536];
     let size = timeout(Duration::from_secs(5), async {
@@ -295,7 +295,7 @@ async fn cancel_queued_connection() {
     let hostname = format!("localhost:{}", server_socket.0.local_addr().unwrap().port());
     let (send, records) = mpsc::unbounded();
     Resolver::add(Arc::new(StreamingResolver { hostname: hostname.clone(), records: Mutex::new(Some(records)) }));
-    send.unbounded_send((qresolve::Source::System, server_socket.0.local_addr().unwrap().into())).unwrap();
+    send.unbounded_send((qdns::Source::System, server_socket.0.local_addr().unwrap().into())).unwrap();
     let mut connecting = Box::pin(connect(true, hostname, b"h3"));
     // Poll once to start the lifecycle, then leave the delivery receiver unpolled.
     let ready = Arc::new(WakeFlag(AtomicBool::new(false)));
@@ -335,7 +335,7 @@ async fn reject_wrong_server_identity() {
         .unwrap();
     let (send, records) = mpsc::unbounded();
     Resolver::add(Arc::new(StreamingResolver { hostname: "wrong.test".into(), records: Mutex::new(Some(records)) }));
-    send.unbounded_send((qresolve::Source::System, server_socket.0.local_addr().unwrap().into())).unwrap();
+    send.unbounded_send((qdns::Source::System, server_socket.0.local_addr().unwrap().into())).unwrap();
     assert!(timeout(Duration::from_secs(5), connect(true, "wrong.test".into(), b"h3")).await.unwrap().is_err());
     drop(send);
     assert!(!accepted.load(Ordering::SeqCst), "wrong-name handshake must not be accepted");
@@ -368,7 +368,7 @@ async fn reject_invalid_client_certificate() {
     let hostname = format!("localhost:{}", server_socket.0.local_addr().unwrap().port());
     let (send, records) = mpsc::unbounded();
     Resolver::add(Arc::new(StreamingResolver { hostname: hostname.clone(), records: Mutex::new(Some(records)) }));
-    send.unbounded_send((qresolve::Source::System, server_socket.0.local_addr().unwrap().into())).unwrap();
+    send.unbounded_send((qdns::Source::System, server_socket.0.local_addr().unwrap().into())).unwrap();
     timeout(Duration::from_secs(5), async {
         if let Ok((_, _, connection)) = client.connect(hostname).await {
             // TLS can finish locally before the server rejects the client certificate.

@@ -8,7 +8,7 @@
 The crate also exports endpoint identities, stream types and errors, `Role`, transport
 parameters, `Dock`, `UdpSocket`, `ArcAddrBook`, `Resolver`, `SystemResolver`,
 `RootCerts`, `CertificateDer`, `PrivateKeyDer`, and `default_provider` at its root. The `qbase`, `qconnection`,
-`qprotocol`, `qresolve`, `qtls`, and `qtransport` crates are available through
+`qprotocol`, `qdns`, `qtls`, and `qtransport` crates are available through
 their own namespaces for parameter configuration, network registration,
 resolution, TLS, and lower-level connection wiring.
 
@@ -49,7 +49,7 @@ The iterators yield `SocketAddrV4` and `SocketAddrV6` respectively; all addresse
 Dock publishes local endpoints and, when nodes are configured, discovers STUN
 Direct/Mediate mappings and measured NAT candidates automatically. Configure
 interface selection through `with_socket_factory`; the default uses index zero.
-Add name resolution sources through `qresolve::Resolver::add`; the global resolver
+Add name resolution sources through `qdns::Resolver::add`; the global resolver
 starts empty. Omit bootstrap when STUN discovery is not needed.
 
 See the [connection API documentation](../qconnection/README.md) and the

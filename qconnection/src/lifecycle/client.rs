@@ -52,7 +52,7 @@ pub async fn client_growing(
     tokio::spawn({
         let paths = paths.clone();
         let terminator = terminator.clone();
-        let resolver = qresolve::Resolver::get();
+        let resolver = qdns::Resolver::get();
         async move {
             if let Err(error) = resolve_name_and_match_path(&paths, resolver, &server_name).await {
                 terminator.close(error.into(), paths.closing_pto());
@@ -175,7 +175,7 @@ pub async fn client_growing(
 /// Create paths from matching DNS records; Paths owns subsequent transport failures.
 pub(crate) async fn resolve_name_and_match_path(
     paths: &Arc<Paths>,
-    resolver: Arc<dyn qresolve::Resolve>,
+    resolver: Arc<dyn qdns::Resolve>,
     server_name: &str,
 ) -> Result<(), Error> {
     let addresses = ArcAddrBook::global();
@@ -184,7 +184,7 @@ pub(crate) async fn resolve_name_and_match_path(
         Ok(mut records) => {
             while let Some((source, peer)) = records.next().await {
                 match source {
-                    qresolve::Source::Mdns { nic_ip } => {
+                    qdns::Source::Mdns { nic_ip } => {
                         if let Some(bound) = addresses.mdns_query(nic_ip) {
                             let local = EndpointAddr::direct(bound);
                             if local.can_connect_to(peer) {

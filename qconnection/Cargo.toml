@@ -15,7 +15,7 @@ qbase.workspace = true
 qcongestion.workspace = true
 qprotocol.workspace = true
 qrecovery.workspace = true
-qresolve.workspace = true
+qdns.workspace = true
 qtls.workspace = true
 qtransport.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "io-util"] }

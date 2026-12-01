@@ -14,7 +14,7 @@ members = [
     "qtls",
     "qtransport",
     "qtraversal",
-    "qresolve",
+    "qdns",
 ]
 default-members = [
     "dquic",
@@ -88,7 +88,7 @@ qbase = { path = "./qbase", version = "0.7.0" }
 qevent = { path = "./qevent", version = "0.7.0" }
 qudp = { path = "./qudp", version = "0.8.0" }
 # qdatagram = { path = "./qdatagram", version = "0.7.0" }
-qresolve = { path = "./qresolve", version = "0.9.0" }
+qdns = { path = "./qdns", version = "0.9.0" }
 qrecovery = { path = "./qrecovery", version = "0.7.0" }
 qcongestion = { path = "./qcongestion", version = "0.7.0" }
 qconnection = { path = "./qconnection", version = "0.9.0" }

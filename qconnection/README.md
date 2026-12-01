@@ -74,7 +74,7 @@ DQUIC_TEST_STREAMS=4 cargo test -p qconnection --test local_transfer -- --ignore
 
 Endpoint 列表与 NAT 分类独立，outer 就绪即可用于普通通信。握手后，客户端和服务端通过 `ArcAddrBook::attach` 观察 Candidate；Puncher 按连接 scopes 过滤 Link 的 outer，生成 ADD_ADDRESS。NAT 刷新与候选撤销只更新对应完整 Link 的通告和打洞事务，不自动退休已有路径。临时打洞 socket 不加入地址簿。
 
-网络所有者通过 `tokio::spawn(ArcAddrBook::global().clone().attach_publisher(publisher, scopes))` 启动发布观察任务并持有句柄。任务先发布当前列表，再等待变化；按 scopes 过滤后调用 `qresolve::Publish::publish`，空列表也发布以撤销旧记录。发布串行执行，失败记录日志并继续处理后续变化；慢发布期间的变化合并为最新列表。取消任务即停止观察。域名与后端配置由 Publish 实现持有，trait 不再接收域名参数；watch 借用不会跨 publish 的 await。
+网络所有者通过 `tokio::spawn(ArcAddrBook::global().clone().attach_publisher(publisher, scopes))` 启动发布观察任务并持有句柄。任务先发布当前列表，再等待变化；按 scopes 过滤后调用 `qdns::Publish::publish`，空列表也发布以撤销旧记录。发布串行执行，失败记录日志并继续处理后续变化；慢发布期间的变化合并为最新列表。取消任务即停止观察。域名与后端配置由 Publish 实现持有，trait 不再接收域名参数；watch 借用不会跨 publish 的 await。
 
 ### mDNS 跨仓库约束
 

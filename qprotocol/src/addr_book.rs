@@ -9,7 +9,7 @@ use qbase::net::{
     addr::EndpointAddr,
     route::{Link, Scopes},
 };
-use qresolve::Publish;
+use qdns::Publish;
 use smallvec::SmallVec;
 use thiserror::Error;
 use tokio::sync::{mpsc, watch};

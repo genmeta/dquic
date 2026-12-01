@@ -22,8 +22,8 @@ use qbase::{
     role::Role,
 };
 use qconnection::{ArcConnection, QuicEndpoint, Scopes, ServerRegistry};
+use qdns::{EndpointAddr, Family, Resolve, ResolveFuture, Resolver, Source};
 use qprotocol::{ArcAddrBook, Dock, EphemeralSocket, UdpSocket};
-use qresolve::{EndpointAddr, Family, Resolve, ResolveFuture, Resolver, Source};
 use tls_backend::pki_types::pem::PemObject;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},

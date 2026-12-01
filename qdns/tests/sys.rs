@@ -1,4 +1,4 @@
-use qresolve::{EndpointAddr, Family, Resolve, ResolveFuture, Source};
+use qdns::{EndpointAddr, Family, Resolve, ResolveFuture, Source};
 
 mod sys {
     // Compile the source here to test its private parsing helpers.

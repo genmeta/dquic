@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- Rename `qresolve` to `qdns` to cover both name resolution (`Resolve`) and
+  endpoint publication (`Publish`). Use `qdns` or the `dquic::qdns` re-export.
+
 ## [0.8.1] - 2026-10-12
 
 ### Fixed

@@ -77,8 +77,8 @@ pub trait Resolve: Any + Send + Sync + Display + Debug {
 ///
 /// ```no_run
 /// # async fn example() -> std::io::Result<()> {
-/// qresolve::Resolver::add(std::sync::Arc::new(qresolve::SystemResolver));
-/// let resolver = qresolve::Resolver::get();
+/// qdns::Resolver::add(std::sync::Arc::new(qdns::SystemResolver));
+/// let resolver = qdns::Resolver::get();
 /// let records = resolver.lookup("example.com", "443", None).await?;
 /// # Ok(())
 /// # }

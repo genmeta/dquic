@@ -1,7 +1,7 @@
 use std::{fmt, sync::Arc};
 
 use futures::{FutureExt, StreamExt, stream};
-use qresolve::{EndpointAddr, Family, Resolve, ResolveFuture, Resolver, Source, SystemResolver};
+use qdns::{EndpointAddr, Family, Resolve, ResolveFuture, Resolver, Source, SystemResolver};
 
 #[derive(Debug)]
 struct ExtraResolver;

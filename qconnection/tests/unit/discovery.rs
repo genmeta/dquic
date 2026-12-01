@@ -11,8 +11,8 @@ use qbase::{
     net::{Family, addr::EndpointAddr, route::Pathway},
     role::Role,
 };
+use qdns::{Resolve, ResolveFuture, ResolveResult, Source};
 use qprotocol::{ArcAddrBook, Dock, EphemeralSocket, QuicProtocol, UdpSocket};
-use qresolve::{Resolve, ResolveFuture, ResolveResult, Source};
 
 use crate::{Error, Paths, lifecycle::client::resolve_name_and_match_path};
 

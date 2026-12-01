@@ -5,6 +5,10 @@ Releases use `.github/workflows/publish-crates.yml`. Pull requests, pushes to
 Pushing a `v*` release tag performs the actual crates.io upload and creates the
 GitHub Release. Do not publish this workspace from a local machine.
 
+The next release renames `qresolve` to `qdns`, keeping version `0.9.0`.
+`qdns` requires first-publication authentication as described below.
+Historical release records retain the previous crate name.
+
 ## Versions for v0.8.0
 
 | Crate | Previous published version | Prepared version |
@@ -36,10 +40,10 @@ public test fixtures, not credentials for deployment.
 
 ## CI authentication
 
-For the first release of `qtls` and `qtransport`, configure the repository Actions
-secret `CARGO_REGISTRY_TOKEN` with a crates.io API token permitted to create those
-crates. The workflow uses that token only for crates that do not yet exist on
-crates.io. New versions of existing crates, including `dquic 0.8.0`, always use
+For the first release of `qdns`, `qtls`, and `qtransport`, configure the repository
+Actions secret `CARGO_REGISTRY_TOKEN` with a crates.io API token permitted to
+create those crates. The workflow uses that token only for crates that do not
+yet exist on crates.io. New versions of existing crates, including `dquic 0.8.0`, always use
 OIDC through `rust-lang/crates-io-auth-action@v1`, even when the secret is present.
 It fails explicitly if a release requires a new crate but no token is
 configured; it does not silently skip the crate and publish its dependents.
