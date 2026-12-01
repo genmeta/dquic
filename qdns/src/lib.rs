@@ -27,10 +27,9 @@ pub trait Publish: Any + Send + Sync + Display + Debug {
 /// Origin of a resolved endpoint. mDNS records identify the receiving interface's local IP.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Source {
-    Mdns { nic_ip: IpAddr },
-    Http { server: Arc<str> },
-    H3 { server: Arc<str> },
     System,
+    Mdns { nic_ip: IpAddr },
+    Doh { url: Arc<str> },
     Dht,
 }
 
@@ -38,8 +37,7 @@ impl Display for Source {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Source::Mdns { nic_ip } => write!(f, "MDNS Resolver({nic_ip})"),
-            Source::Http { server } => write!(f, "HTTP DNS Resolver({server})"),
-            Source::H3 { server } => write!(f, "H3 DNS Resolver({server})"),
+            Source::Doh { url } => write!(f, "DoH Resolver({url})"),
             Source::System => write!(f, "System DNS Resolver"),
             Source::Dht => write!(f, "DHT"),
         }
@@ -54,7 +52,7 @@ pub type ResolveFuture<'r> = BoxFuture<'r, ResolveResult>;
 /// Resolves names into QUIC peer endpoints.
 ///
 /// The result is a stream to allow implementations that yield endpoints over time
-/// (e.g. multi-source resolvers, H3x Dns, Mdns).
+/// (e.g. multi-source resolvers, DoH, mDNS).
 pub trait Resolve: Any + Send + Sync + Display + Debug {
     /// Resolves `hostname` and `servname` into peer endpoints.
     ///
