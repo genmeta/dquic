@@ -56,7 +56,7 @@ struct Peer {
 
 impl Peer {
     async fn new(ip: &str, expected: NatType) -> (Self, mpsc::UnboundedReceiver<ReliableFrame>) {
-        Dock::global().bootstrap([STUN.parse().unwrap()]);
+        Dock::global().bootstrap4([STUN.parse().unwrap()]);
         Dock::global().with_socket_factory(Arc::new(|addr| UdpSocket::bind(addr, crate::common::interface_index(addr.ip()))));
         let socket = Dock::global().ephemeral_socket(format!("{ip}:0").parse().unwrap()).unwrap();
         let bound = socket.socket().local_addr().unwrap();

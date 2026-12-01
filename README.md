@@ -127,7 +127,7 @@ Core snippets to run inside Tokio; see the complete
 ### Initialization
 
 Create permanent sockets through Dock. When STUN discovery is needed, configure
-remote nodes with `bootstrap(nodes)` before creating sockets.
+remote agents with `bootstrap4(nodes)` and/or `bootstrap6(nodes)` before creating sockets.
 The default factory binds with interface index `0` for system routing; an external
 factory can select an interface. Dock publishes local endpoints and, when nodes
 are configured, automatically discovers STUN mappings and NAT candidates.

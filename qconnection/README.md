@@ -66,7 +66,7 @@ DQUIC_TEST_STREAMS=4 cargo test -p qconnection --test local_transfer -- --ignore
 
 可运行的 client/server 示例见 [STUN 与 QUIC 打洞](examples/traversal/README.md)。examples 的 `network` 模块扫描网卡并配置 factory、bootstrap，随后由 Dock 自动探测和发布地址。客户端通过全局 `Resolver::add` 注册解析源，再调用 `QuicEndpoint::connect`；全局 resolver 默认为空。`ArcConnection::validated_paths()` 提供已验证路径快照。
 
-网络所有者通过 `Dock::global().use_socket(addr)` 创建常驻 socket；需要 STUN 探测时，先通过 `Dock::global().bootstrap(nodes)` 配置远端节点，不需要时省略 bootstrap。Dock 自动登记 STUN、Direct QUIC 和本地地址簿记录；内网与回环 self Link 登记为 FullCone。公网、内网统一保留 Direct(local_addr)，取得 STUN 映射后再登记一个 Mediate(agent, outer)，即使是公网 IP、FullCone 或映射地址等于本地地址，也保留 agent 转发路径。首个同地址族节点作为 agent，NAT 分类沿它的 CHANGED-ADDRESS 找到同地址族的第二、第三个辅助节点；公网 socket 同样执行完整 NAT 探测，Candidate 使用实际分类结果，不根据分类结果撤销 Mediate。
+网络所有者通过 `Dock::global().use_socket(addr)` 创建常驻 socket；需要 STUN 探测时，先通过 `Dock::global().bootstrap4(nodes)`、`bootstrap6(nodes)` 分别配置所需地址族的远端节点，不需要时省略。迭代器元素分别为 `SocketAddrV4`、`SocketAddrV6`，每个方法保存全部输入，保留顺序和重复项；输入为空时仅清空本地址族数组。Dock 自动登记 STUN、Direct QUIC 和本地地址簿记录；内网与回环 self Link 登记为 FullCone。公网、内网统一保留 Direct(local_addr)，取得 STUN 映射后再登记一个 Mediate(agent, outer)，即使是公网 IP、FullCone 或映射地址等于本地地址，也保留 agent 转发路径。对应地址族数组的首个节点作为 agent，NAT 分类沿它的 CHANGED-ADDRESS 找到同地址族的第二、第三个辅助节点；公网 socket 同样执行完整 NAT 探测，Candidate 使用实际分类结果，不根据分类结果撤销 Mediate。
 
 初次探测完成后，每 20 秒向 agent 发送一次 Binding Request，响应等待最多 3 秒。连续失败 3 次撤销该映射的端点、QUIC 路由和 Candidate，保留本地通信记录并继续心跳；响应恢复后重新登记。映射变化时先撤销旧映射，再以已有 NAT 类型登记新映射。外部网卡发现通过 `with_socket_factory` 提供接口索引，默认值为 0。接收或 STUN 发送出现 socket 致命错误时停止接收和探测，撤销地址簿记录和协议路由，最后调用 `on_socket_closed`。临时 socket 通过 `Dock::global().ephemeral_socket(addr)` 创建，drop 后异步注销并释放，不启动自动探测和保活，不进入地址簿，也不调用关闭回调。
 
@@ -145,7 +145,7 @@ Initial、Handshake、1-RTT 各自持有 typed receiver 并独立等待该空间
 
 客户端和服务端创建 `Paths` 时就创建并持有 `ArcPuncher`，复用连接的可靠帧队列。`ProbeEncoder` 持有共享 Spaces 和握手 CID 句柄，在实际编码时查找 Data space，复用其 1-RTT 密钥和包号。地址观察仍在握手确认后启动；关闭时取消 Puncher 事务并释放临时 socket。1-RTT 接收流程解密认证后，将 `ADD_ADDRESS`、`REMOVE_ADDRESS`、`PUNCH_ME_NOW`、`PUNCH_HELLO`、`PUNCH_DONE` 交给该 Puncher；后两者保留收到数据报时的实际 `Link`，不从广告地址重建 UDP 地址。
 
-Puncher 不接收 STUN server 参数。应用在创建常驻 socket 前调用 `Dock::bootstrap(nodes)`，地址族匹配的节点供自动映射探测和 NAT 分类使用。`StunProtocol::global()` 不做 DNS 查询，`stun_servers(&self)` 返回配置快照；DNS 和接口发现由外部负责。动态打洞创建临时 socket 后，从同一 STUN 实例取得节点并主动探测其映射。打洞本地端口统一传 0，由系统分配。
+Puncher 不接收 STUN server 参数。应用在创建常驻 socket 前调用 `Dock::bootstrap4(nodes)`、`bootstrap6(nodes)`，对应地址族的节点供自动映射探测和 NAT 分类使用。`StunProtocol::global()` 不做 DNS 查询，`stun_servers4(&self)`、`stun_servers6(&self)` 分别返回 Arc<[SocketAddrV4]>、Arc<[SocketAddrV6]> 快照，未配置时为空数组；DNS 和接口发现由外部负责。动态打洞创建临时 socket 后，从同一 STUN 实例取得对应地址族数组的首个节点并主动探测其映射。打洞本地端口统一传 0，由系统分配。
 
 接收流程当前先通过 `path_for` 取得或创建路径、记入接收字节，再进行解密认证。认证成功后才接纳新的被动路径（第 7 项）已回退，仍待后续处理。
 

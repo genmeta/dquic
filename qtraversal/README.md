@@ -20,7 +20,7 @@ See [the test guide](tools/README.md) for cases, topology and logs.
 ## Architecture
 
 `qtraversal` owns connection-scoped NAT hole punching for QUIC. Applications
-configure remote STUN nodes with `Dock::bootstrap(nodes)` and interface selection
+configure remote STUN agents with `Dock::bootstrap4(nodes)` / `bootstrap6(nodes)` and interface selection
 with `with_socket_factory`, then create permanent sockets through `Dock::socket`.
 Dock owns reception, publishes local endpoints, discovers Direct/Mediate mappings,
 and publishes measured Link/NAT candidates through `ArcAddrBook`. Reception exit
@@ -55,9 +55,10 @@ scopes. Endpoint publication and candidate observation are independent.
 Punch addresses retain their Link: `link.src` finds the actual socket in Dock,
 while `link.dst` is advertised in ADD_ADDRESS. Temporary probes use the actual
 bound IP with a new port and never register candidates in ArcAddrBook.
-Remote nodes come from the application's earlier `Dock::bootstrap(nodes)` call.
-`StunProtocol::stun_servers(&self)` returns that node snapshot without DNS or I/O.
-Punchers select a node matching the temporary socket's address family.
+Remote agents come from the application's earlier `Dock::bootstrap4(nodes)` / `bootstrap6(nodes)` calls.
+The iterators yield `SocketAddrV4` and `SocketAddrV6` respectively; each call stores all nodes in order for that family.
+`StunProtocol::stun_servers4(&self)` / `stun_servers6(&self)` return typed Arc slice snapshots without DNS or I/O.
+Punchers select the first node for the temporary socket's address family.
 Both dynamic and predicted sockets use `Dock::global().ephemeral_socket(bound)`
 with port zero, so the OS allocates each local port and the factory selects the
 interface. Temporary sockets do not start Dock's automatic discovery, publish

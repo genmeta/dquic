@@ -1,6 +1,6 @@
 use std::{
     io::{self, IoSlice},
-    net::SocketAddr,
+    net::{SocketAddr, SocketAddrV4, SocketAddrV6},
     sync::{
         Arc, OnceLock, RwLock, Weak,
         atomic::{AtomicBool, Ordering},
@@ -76,8 +76,14 @@ impl Drop for Transaction {
     }
 }
 
+#[derive(Default)]
+struct StunServers {
+    v4: Arc<[SocketAddrV4]>,
+    v6: Arc<[SocketAddrV6]>,
+}
+
 pub struct StunProtocol {
-    servers: RwLock<Arc<[SocketAddr]>>,
+    servers: RwLock<StunServers>,
     transactions: DashMap<TransactionId, ArcReceiving<(Link, Response)>>,
     sockets: DashMap<SocketAddr, Weak<UdpSocket>>,
     service: Arc<AtomicBool>,
@@ -97,24 +103,29 @@ impl StunProtocol {
         STUN.get_or_init(|| Arc::new(Self::new()))
     }
 
-    /// Remote nodes configured by Dock::bootstrap, in probe order.
-    pub fn stun_servers(&self) -> Arc<[SocketAddr]> {
-        self.servers.read().unwrap().clone()
+    /// Remote IPv4 nodes configured by Dock::bootstrap4, in probe order, without DNS or I/O.
+    pub fn stun_servers4(&self) -> Arc<[SocketAddrV4]> {
+        self.servers.read().unwrap().v4.clone()
     }
 
-    pub(crate) fn set_servers(&self, nodes: impl IntoIterator<Item = SocketAddr>) {
-        let mut servers = Vec::new();
-        for node in nodes {
-            if !servers.contains(&node) {
-                servers.push(node);
-            }
-        }
-        *self.servers.write().unwrap() = servers.into();
+    /// Remote IPv6 nodes configured by Dock::bootstrap6, in probe order, without DNS or I/O.
+    pub fn stun_servers6(&self) -> Arc<[SocketAddrV6]> {
+        self.servers.read().unwrap().v6.clone()
+    }
+
+    pub(crate) fn set_servers4(&self, nodes: impl IntoIterator<Item = SocketAddrV4>) {
+        let servers = nodes.into_iter().collect();
+        self.servers.write().unwrap().v4 = servers;
+    }
+
+    pub(crate) fn set_servers6(&self, nodes: impl IntoIterator<Item = SocketAddrV6>) {
+        let servers = nodes.into_iter().collect();
+        self.servers.write().unwrap().v6 = servers;
     }
 
     pub fn new() -> Self {
         Self {
-            servers: RwLock::new(Arc::from([])),
+            servers: RwLock::new(StunServers::default()),
             transactions: DashMap::new(),
             sockets: DashMap::new(),
             service: Arc::new(AtomicBool::new(true)),

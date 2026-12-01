@@ -39,7 +39,10 @@ async fn scan(relay: Option<SocketAddr>) -> Result<Network, Error> {
         };
         UdpSocket::bind(addr, ifindex)
     }));
-    Dock::global().bootstrap([relay]);
+    match relay {
+        SocketAddr::V4(addr) => Dock::global().bootstrap4([addr]),
+        SocketAddr::V6(addr) => Dock::global().bootstrap6([addr]),
+    }
     let mut sockets = Vec::new();
     for interface in interfaces {
         for ip in &interface.ipv4 {
