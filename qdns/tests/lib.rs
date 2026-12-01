@@ -65,10 +65,10 @@ mod tests {
     }
 
     #[test]
-    fn h3_source_display_identifies_h3_dns() {
-        let source = Source::H3 { server: Arc::from("https://dns.genmeta.net:4433") };
+    fn doh_source_display_identifies_the_resolver_url() {
+        let source = Source::Doh { url: Arc::from("https://dns.genmeta.net:4433/dns-query") };
 
-        assert_eq!(source.to_string(), "H3 DNS Resolver(https://dns.genmeta.net:4433)");
+        assert_eq!(source.to_string(), "DoH Resolver(https://dns.genmeta.net:4433/dns-query)");
     }
 
     #[test]
