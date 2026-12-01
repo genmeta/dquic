@@ -14,7 +14,7 @@ rust-version.workspace = true
 qbase.workspace = true
 qconnection.workspace = true
 qprotocol.workspace = true
-qresolve.workspace = true
+qdns.workspace = true
 qtls.workspace = true
 qtransport.workspace = true
 

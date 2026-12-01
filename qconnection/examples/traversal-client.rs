@@ -8,7 +8,7 @@ use clap::Parser;
 use futures::{FutureExt, StreamExt, stream};
 use qbase::endpoint::Endpoint;
 use qconnection::QuicEndpoint;
-use qresolve::{EndpointAddr, Family, Resolve, ResolveFuture, Resolver, Source};
+use qdns::{EndpointAddr, Family, Resolve, ResolveFuture, Resolver, Source};
 use tls_backend::pki_types::pem::PemObject;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},

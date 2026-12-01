@@ -12,11 +12,11 @@ use qbase::net::{
     addr::EndpointAddr,
     route::{Link, Scope, Scopes},
 };
+use qdns::{Publish, PublishFuture};
 use qprotocol::{
     ArcAddrBook,
     addr_book::{AddressBookError, Candidate},
 };
-use qresolve::{Publish, PublishFuture};
 use tokio::sync::mpsc;
 
 #[derive(Debug)]

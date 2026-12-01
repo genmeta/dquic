@@ -132,12 +132,12 @@ impl QuicEndpoint {
     }
 
     /// Resolve the peer in the background and pair discovered peers with the current ArcAddrBook endpoints.
-    /// Uses the sources registered with [`qresolve::Resolver::add`].
+    /// Uses the sources registered with [`qdns::Resolver::add`].
     /// The client lifecycle owns discovery and stops it when the connection closes.
     /// Dropping this future before delivery closes the pending connection and discovery.
     pub async fn connect(&self, server_name: String) -> Result<Connected, Error> {
         let local = self.identity.as_deref().map(Self::authority).transpose()?;
-        let tls_name = qresolve::split_name_port(&server_name).0.to_owned();
+        let tls_name = qdns::split_name_port(&server_name).0.to_owned();
         // Deployed peers bind the TLS client certificate to this transport name.
         // Derive it from the same authority; anonymous clients do not advertise one.
         let mut client_parameters = self.client_parameters.clone();
