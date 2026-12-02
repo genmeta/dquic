@@ -8,7 +8,7 @@ use clap::Parser;
 use futures::{FutureExt, StreamExt, stream};
 use qbase::endpoint::Endpoint;
 use qconnection::QuicEndpoint;
-use qdns::{EndpointAddr, Family, Resolve, ResolveFuture, Resolver, Source};
+use qdns::{EndpointAddr, Family, NameService, Publish, PublishFuture, Resolve, ResolveFuture, Source};
 use tls_backend::pki_types::pem::PemObject;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -42,6 +42,12 @@ impl Resolve for MockResolver {
     }
 }
 
+impl Publish for MockResolver {
+    fn publish<'a>(&'a self, _endpoints: &mut dyn Iterator<Item = EndpointAddr>) -> PublishFuture<'a> {
+        futures::future::ready(Ok(())).boxed()
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Error> {
     let options = Options::parse();
@@ -62,7 +68,7 @@ async fn main() -> Result<(), Error> {
         return Err("--server must be the relay endpoint printed by traversal-server".into());
     };
     network::start(Some(agent)).await?;
-    Resolver::add(Arc::new(MockResolver(options.server)));
+    NameService::add(Arc::new(MockResolver(options.server)));
     let (_, _, connection) = timeout(Duration::from_secs(30), endpoint.connect("localhost".into())).await??;
     println!("\n[已连接] localhost\n  中转服务器  {agent}\n  服务端映射  {}", options.server.addr());
 

@@ -49,7 +49,7 @@ server 端点中的同一个 agent，以保证返回地址对应这台中转服�
 Direct / Mediate 端点登记到 ArcAddrBook。内网 self Link 由 Dock 登记为 FullCone，外网 Link
 取得 NAT 分类后登记 Candidate，连接内的 Puncher 通过 attach 自动消费。分类失败不撤销已可通信的端点。
 
-全局 `Resolver` 默认没有任何解析源。示例仅用 `Resolver::add` 注册一个 mock，将测试证书
+全局 `NameService` 默认没有任何解析源。示例仅用 `NameService::add` 注册一个 mock，将测试证书
 上的域名 `localhost` 映射为 server 的 **中转端点**。公网 Direct 和内网 Direct 地址均通过
 连接内的地址帧交换，不加入 mock DNS。示例在 bootstrap 前解析 STUN 服务域名，不依赖这个全局 resolver。
 

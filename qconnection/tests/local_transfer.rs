@@ -22,7 +22,7 @@ use qbase::{
     role::Role,
 };
 use qconnection::{ArcConnection, QuicEndpoint, Scopes, ServerRegistry};
-use qdns::{EndpointAddr, Family, Resolve, ResolveFuture, Resolver, Source};
+use qdns::{EndpointAddr, Family, NameService, Publish, PublishFuture, Resolve, ResolveFuture, Source};
 use qprotocol::{ArcAddrBook, Dock, EphemeralSocket, UdpSocket};
 use tls_backend::pki_types::pem::PemObject;
 use tokio::{
@@ -52,6 +52,12 @@ impl Resolve for LocalResolver {
             Ok(stream::iter(matches.then_some((Source::System, self.0))).boxed())
         }
         .boxed()
+    }
+}
+
+impl Publish for LocalResolver {
+    fn publish<'a>(&'a self, _endpoints: &mut dyn Iterator<Item = EndpointAddr>) -> PublishFuture<'a> {
+        futures::future::ready(Ok(())).boxed()
     }
 }
 
@@ -240,7 +246,7 @@ async fn local_quic_1024_streams_10mib() -> Result<(), Error> {
     qtls::RootCerts::set([qtls::CertificateDer::from_pem_slice(include_bytes!("keychain/localhost/ca.cert"))?])?;
     let server_socket = LocalSocket::bind(false)?;
     let client_socket = LocalSocket::bind(true)?;
-    Resolver::add(Arc::new(LocalResolver(server_socket.addr.into())));
+    NameService::add(Arc::new(LocalResolver(server_socket.addr.into())));
     let mut server = QuicEndpoint::from(identity(true)?);
     for (id, value) in ServerParameters::default().iter() {
         server.set_parameters(Role::Server, *id, value.clone())?;

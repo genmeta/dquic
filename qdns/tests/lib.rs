@@ -48,11 +48,11 @@ mod tests {
 
     #[test]
     fn resolve_trait_objects_upcast_to_any() {
-        assert_send_sync::<SystemResolver>();
-        let resolver: &dyn Resolve = &SystemResolver;
+        assert_send_sync::<SystemDNS>();
+        let resolver: &dyn Resolve = &SystemDNS;
         let any: &dyn Any = resolver;
 
-        assert!(any.is::<SystemResolver>());
+        assert!(any.is::<SystemDNS>());
     }
 
     #[test]
@@ -62,6 +62,22 @@ mod tests {
         let any: &dyn Any = publisher;
 
         assert!(any.is::<TestPublisher>());
+    }
+
+    #[test]
+    fn system_dns_service_supports_resolution_and_noop_publication() {
+        let service: Arc<dyn Service> = Arc::new(SystemDNS);
+        let resolver: Arc<dyn Resolve> = service.clone();
+        let any: &dyn Any = resolver.as_ref();
+        assert!(any.is::<SystemDNS>());
+
+        let publisher: Arc<dyn Publish> = service;
+        for endpoints in [vec![EndpointAddr::direct("203.0.113.10:4433".parse().unwrap())], Vec::new()] {
+            let mut endpoints = endpoints.into_iter();
+            let publishing = publisher.publish(&mut endpoints);
+            drop(endpoints);
+            futures::executor::block_on(publishing).unwrap();
+        }
     }
 
     #[test]

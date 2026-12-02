@@ -73,8 +73,8 @@ async fn quic_http09_transfers_with_small_windows() {
     use std::{sync::Arc, time::Duration};
 
     use dquic::{
-        ArcAddrBook, CertificateDer, Dock, Endpoint, ParameterId, PrivateKeyDer, QuicEndpoint, Resolver, Role, RootCerts, Scope,
-        ServerRegistry, SystemResolver, qtls::PemObject,
+        ArcAddrBook, CertificateDer, Dock, Endpoint, NameService, ParameterId, PrivateKeyDer, QuicEndpoint, Role, RootCerts, Scope,
+        ServerRegistry, SystemDNS, qtls::PemObject,
     };
 
     let root = std::env::temp_dir().join(format!("dquic-quic-http09-{}", std::process::id()));
@@ -97,7 +97,7 @@ async fn quic_http09_transfers_with_small_windows() {
     let client_socket = Dock::global().ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
     let client_address = client_socket.socket().local_addr().unwrap();
     ArcAddrBook::global().add_sock_addr(client_address);
-    Resolver::add(Arc::new(SystemResolver));
+    NameService::add(Arc::new(SystemDNS));
     let mut server: QuicEndpoint = identity.into();
     server.set_alpn(vec![http09::ALPN.to_vec()]);
     let (accepted, mut incoming) = tokio::sync::mpsc::unbounded_channel();

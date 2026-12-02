@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use dquic::{CertificateDer, Dock, Endpoint, ParameterId, PrivateKeyDer, QuicEndpoint, Resolver, Role, RootCerts, Scope, SystemResolver};
+use dquic::{CertificateDer, Dock, Endpoint, NameService, ParameterId, PrivateKeyDer, QuicEndpoint, Role, RootCerts, Scope, SystemDNS};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::mpsc,
@@ -22,7 +22,7 @@ pub async fn run() -> Result<(), Error> {
     let server_socket = dock.ephemeral_socket("127.0.0.1:0".parse()?)?;
     let client_socket = dock.use_socket("127.0.0.1:0".parse()?)?;
     let server_addr = server_socket.socket().local_addr()?;
-    Resolver::add(Arc::new(SystemResolver));
+    NameService::add(Arc::new(SystemDNS));
     let mut server = QuicEndpoint::from(identity);
     let mut client = QuicEndpoint::anonymous();
     configure(&mut server, Role::Server)?;

@@ -98,7 +98,7 @@ RootCerts::set([CertificateDer::from(
     include_bytes!("keychain/ca.der").as_slice(),
 )])?;
 let socket = Dock::global().use_socket("127.0.0.1:0".parse()?)?;
-Resolver::add(Arc::new(SystemResolver));
+NameService::add(Arc::new(SystemDNS));
 ```
 
 ### 作为客户端

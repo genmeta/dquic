@@ -12,7 +12,7 @@ use std::{
 use futures::{FutureExt, StreamExt, channel::mpsc, stream};
 use qbase::{cid::ConnectionId, endpoint::Anonymous, net::Family, role::Role};
 use qconnection::{QuicEndpoint, Scope, ServerRegistry};
-use qdns::{Record, Resolve, ResolveFuture, Resolver};
+use qdns::{EndpointAddr, NameService, Publish, PublishFuture, Record, Resolve, ResolveFuture};
 use qprotocol::{ArcAddrBook, Dock, EphemeralSocket, UdpSocket};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -43,6 +43,12 @@ impl Resolve for StreamingResolver {
             Ok(stream::empty().boxed())
         }
         .boxed()
+    }
+}
+
+impl Publish for StreamingResolver {
+    fn publish<'a>(&'a self, _endpoints: &mut dyn Iterator<Item = EndpointAddr>) -> PublishFuture<'a> {
+        futures::future::ready(Ok(())).boxed()
     }
 }
 
@@ -95,7 +101,7 @@ async fn connect_case(anonymous: bool, alpn: &[u8]) {
         .unwrap();
     let server_name = format!("localhost:{}", server_socket.0.local_addr().unwrap().port());
     let (send, records) = mpsc::unbounded();
-    Resolver::add(Arc::new(StreamingResolver { hostname: server_name.clone(), records: Mutex::new(Some(records)) }));
+    NameService::add(Arc::new(StreamingResolver { hostname: server_name.clone(), records: Mutex::new(Some(records)) }));
     send.unbounded_send((qdns::Source::System, server_socket.0.local_addr().unwrap().into())).unwrap();
     let ((_, _, client_conn), (_, _, server_conn)) = timeout(Duration::from_secs(5), async {
         let connected = connect(anonymous, server_name, alpn).await.unwrap();
@@ -197,11 +203,17 @@ impl Resolve for PendingResolver {
     }
 }
 
+impl Publish for PendingResolver {
+    fn publish<'a>(&'a self, _endpoints: &mut dyn Iterator<Item = EndpointAddr>) -> PublishFuture<'a> {
+        futures::future::ready(Ok(())).boxed()
+    }
+}
+
 async fn cancel_lookup(anonymous: bool) {
     let hostname = format!("pending-{anonymous}.test");
     let started = Arc::new(AtomicBool::new(false));
     let dropped = Arc::new(AtomicBool::new(false));
-    Resolver::add(Arc::new(PendingResolver { hostname: hostname.clone(), started: started.clone(), dropped: dropped.clone() }));
+    NameService::add(Arc::new(PendingResolver { hostname: hostname.clone(), started: started.clone(), dropped: dropped.clone() }));
     let connecting = tokio::spawn(async move { connect(anonymous, hostname, b"h3").await });
     wait_until(|| started.load(Ordering::SeqCst)).await;
     connecting.abort();
@@ -245,7 +257,7 @@ async fn cancel_handshake(anonymous: bool) {
     peer.set_nonblocking(true).unwrap();
     let hostname = format!("silent-{anonymous}.test");
     let (send, records) = mpsc::unbounded();
-    Resolver::add(Arc::new(StreamingResolver { hostname: hostname.clone(), records: Mutex::new(Some(records)) }));
+    NameService::add(Arc::new(StreamingResolver { hostname: hostname.clone(), records: Mutex::new(Some(records)) }));
     send.unbounded_send((qdns::Source::System, peer.local_addr().unwrap().into())).unwrap();
     let connecting = tokio::spawn(async move { connect(anonymous, hostname, b"h3").await });
     let mut datagram = vec![0; 65536];
@@ -294,7 +306,7 @@ async fn cancel_queued_connection() {
         .unwrap();
     let hostname = format!("localhost:{}", server_socket.0.local_addr().unwrap().port());
     let (send, records) = mpsc::unbounded();
-    Resolver::add(Arc::new(StreamingResolver { hostname: hostname.clone(), records: Mutex::new(Some(records)) }));
+    NameService::add(Arc::new(StreamingResolver { hostname: hostname.clone(), records: Mutex::new(Some(records)) }));
     send.unbounded_send((qdns::Source::System, server_socket.0.local_addr().unwrap().into())).unwrap();
     let mut connecting = Box::pin(connect(true, hostname, b"h3"));
     // Poll once to start the lifecycle, then leave the delivery receiver unpolled.
@@ -334,7 +346,7 @@ async fn reject_wrong_server_identity() {
         })
         .unwrap();
     let (send, records) = mpsc::unbounded();
-    Resolver::add(Arc::new(StreamingResolver { hostname: "wrong.test".into(), records: Mutex::new(Some(records)) }));
+    NameService::add(Arc::new(StreamingResolver { hostname: "wrong.test".into(), records: Mutex::new(Some(records)) }));
     send.unbounded_send((qdns::Source::System, server_socket.0.local_addr().unwrap().into())).unwrap();
     assert!(timeout(Duration::from_secs(5), connect(true, "wrong.test".into(), b"h3")).await.unwrap().is_err());
     drop(send);
@@ -367,7 +379,7 @@ async fn reject_invalid_client_certificate() {
     }
     let hostname = format!("localhost:{}", server_socket.0.local_addr().unwrap().port());
     let (send, records) = mpsc::unbounded();
-    Resolver::add(Arc::new(StreamingResolver { hostname: hostname.clone(), records: Mutex::new(Some(records)) }));
+    NameService::add(Arc::new(StreamingResolver { hostname: hostname.clone(), records: Mutex::new(Some(records)) }));
     send.unbounded_send((qdns::Source::System, server_socket.0.local_addr().unwrap().into())).unwrap();
     timeout(Duration::from_secs(5), async {
         if let Ok((_, _, connection)) = client.connect(hostname).await {

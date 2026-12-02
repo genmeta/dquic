@@ -132,7 +132,7 @@ impl QuicEndpoint {
     }
 
     /// Resolve the peer in the background and pair discovered peers with the current ArcAddrBook endpoints.
-    /// Uses the sources registered with [`qdns::Resolver::add`].
+    /// Uses the sources registered with [`qdns::NameService::add`].
     /// The client lifecycle owns discovery and stops it when the connection closes.
     /// Dropping this future before delivery closes the pending connection and discovery.
     pub async fn connect(&self, server_name: String) -> Result<Connected, Error> {

@@ -1,4 +1,4 @@
-use qdns::{EndpointAddr, Family, Resolve, ResolveFuture, Source};
+use qdns::{EndpointAddr, Family, Publish, PublishFuture, Resolve, ResolveFuture, Source};
 
 mod sys {
     // Compile the source here to test its private parsing helpers.
@@ -69,10 +69,10 @@ mod sys {
     #[tokio::test]
     async fn system_dns_never_treats_certificate_sequence_as_a_port() {
         for name in ["dhttp.net", "alice.dhttp.net", "ALICE.DHTTP.NET.:2", "alice.dhttp.net:999999999999999999999"] {
-            let result = SystemResolver.lookup(name, "443", None).await;
+            let result = SystemDNS.lookup(name, "443", None).await;
             assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::NotFound), "{name}");
         }
-        let records = SystemResolver.lookup("127.0.0.1:8080", "443", None).await.unwrap().collect::<Vec<_>>().await;
+        let records = SystemDNS.lookup("127.0.0.1:8080", "443", None).await.unwrap().collect::<Vec<_>>().await;
         assert!(records.iter().any(|(_, endpoint)| endpoint.addr().port() == 8080));
     }
 }
