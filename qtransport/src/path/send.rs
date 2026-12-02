@@ -123,10 +123,7 @@ impl Path {
                 let mut cc = self.cc.lock();
                 self.validation.credit().map_err(|error| io::Error::new(io::ErrorKind::BrokenPipe, error))?;
                 if !self.is_active()
-                    && datagrams[first..]
-                        .iter()
-                        .flat_map(|datagram| &datagram.packets)
-                        .any(|meta| meta.content.is_effective_payload())
+                    && datagrams[first..].iter().flat_map(|datagram| &datagram.packets).any(|meta| meta.content.is_effective_payload())
                 {
                     return Poll::Ready(Ok(None));
                 }

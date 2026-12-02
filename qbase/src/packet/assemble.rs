@@ -127,16 +127,7 @@ impl<'a, B: BufMut + ?Sized> PacketBuffer<'a, B> {
         tag_len: usize,
     ) -> Self {
         let end = nwrote.saturating_add(buffer.remaining_mut()).saturating_sub(tag_len);
-        Self {
-            buffer,
-            credit,
-            frames,
-            tag_len,
-            nwrote,
-            end,
-            meta: Metadata::new(packet_type),
-            finished: false,
-        }
+        Self { buffer, credit, frames, tag_len, nwrote, end, meta: Metadata::new(packet_type), finished: false }
     }
 
     /// Encode a header and PN without retaining the header.
