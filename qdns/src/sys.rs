@@ -10,19 +10,19 @@ use std::{
 use dns_lookup::{AddrFamily, AddrInfoHints, SockType, getaddrinfo};
 use futures::{FutureExt, StreamExt, future, stream};
 
-use super::{EndpointAddr, Family, Resolve, ResolveFuture, Source};
+use super::{EndpointAddr, Family, Publish, PublishFuture, Resolve, ResolveFuture, Source};
 
-/// Default resolver backed by the system `getaddrinfo` implementation.
+/// Name service backed by system `getaddrinfo`; publication is a no-op.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct SystemResolver;
+pub struct SystemDNS;
 
-impl Display for SystemResolver {
+impl Display for SystemDNS {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         Display::fmt(&Source::System, f)
     }
 }
 
-impl Resolve for SystemResolver {
+impl Resolve for SystemDNS {
     fn lookup<'l>(&'l self, hostname: &'l str, servname: &'l str, family: Option<Family>) -> ResolveFuture<'l> {
         let host = hostname
             .rsplit_once(':')
@@ -47,6 +47,12 @@ impl Resolve for SystemResolver {
             .boxed())
         }
         .boxed()
+    }
+}
+
+impl Publish for SystemDNS {
+    fn publish<'a>(&'a self, _endpoints: &mut dyn Iterator<Item = EndpointAddr>) -> PublishFuture<'a> {
+        future::ready(Ok(())).boxed()
     }
 }
 

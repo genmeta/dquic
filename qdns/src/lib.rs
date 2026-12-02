@@ -12,14 +12,15 @@ use futures::{
     stream::{self, BoxStream, FuturesUnordered},
 };
 pub use qbase::net::{Family, addr::EndpointAddr};
+use smallvec::SmallVec;
 
 mod sys;
-pub use sys::{SystemResolver, split_name_port};
+pub use sys::{SystemDNS, split_name_port};
 
 pub type PublishFuture<'a> = BoxFuture<'a, io::Result<()>>;
 
 /// Publishes local endpoints using the name and backend configured by the implementation.
-/// Consume the iterator before returning; the future must not borrow it.
+/// Read any needed endpoints before returning; the future must not borrow the iterator.
 pub trait Publish: Any + Send + Sync + Display + Debug {
     fn publish<'a>(&'a self, endpoints: &mut dyn Iterator<Item = EndpointAddr>) -> PublishFuture<'a>;
 }
@@ -66,50 +67,57 @@ pub trait Resolve: Any + Send + Sync + Display + Debug {
     fn lookup<'l>(&'l self, hostname: &'l str, servname: &'l str, family: Option<Family>) -> ResolveFuture<'l>;
 }
 
-/// A snapshot of the process-wide resolvers. The registry is empty by default.
+/// A name service backend supporting both resolution and publication.
+/// Resolution-only backends implement [`Publish`] as a successful no-op.
+pub trait Service: Resolve + Publish {}
+
+impl<T: Resolve + Publish> Service for T {}
+
+/// A snapshot of the process-wide name services. The registry is empty by default.
 ///
 /// Register sources explicitly with [`Self::add`] and take a snapshot with
-/// [`Self::get`] for each resolution. Lookups and result streams are polled
+/// [`Self::get`] for resolution and publication. Lookups and result streams are polled
 /// concurrently, preserving each record's source. No configuration lock is held
-/// while a resolver runs. Later registrations affect subsequent snapshots only.
+/// while a service runs. Later registrations affect subsequent snapshots only.
 ///
 /// ```no_run
 /// # async fn example() -> std::io::Result<()> {
-/// qdns::Resolver::add(std::sync::Arc::new(qdns::SystemResolver));
-/// let resolver = qdns::Resolver::get();
-/// let records = resolver.lookup("example.com", "443", None).await?;
+/// qdns::NameService::add(std::sync::Arc::new(qdns::SystemDNS));
+/// let service = qdns::NameService::get();
+/// let records = service.lookup("example.com", "443", None).await?;
+/// service.publish(&mut std::iter::empty()).await?;
 /// # Ok(())
 /// # }
 /// ```
 #[derive(Debug)]
-pub struct Resolver {
-    resolvers: Vec<Arc<dyn Resolve>>,
+pub struct NameService {
+    services: Vec<Arc<dyn Service>>,
 }
 
-impl Resolver {
-    /// Snapshot all registered resolvers for an aggregate lookup.
-    pub fn get() -> Arc<dyn Resolve> {
-        Arc::new(Self { resolvers: Self::global().read().unwrap().clone() })
+impl NameService {
+    /// Snapshot all registered services for aggregate lookup and publication.
+    pub fn get() -> Arc<dyn Service> {
+        Arc::new(Self { services: Self::global().read().unwrap().clone() })
     }
 
-    /// Add a resolver for subsequent snapshots. System DNS is opt-in like any other source.
-    pub fn add(resolver: Arc<dyn Resolve>) {
-        Self::global().write().unwrap().push(resolver);
+    /// Add a service for subsequent snapshots. System DNS is opt-in like any other source.
+    pub fn add(service: Arc<dyn Service>) {
+        Self::global().write().unwrap().push(service);
     }
 
-    fn global() -> &'static RwLock<Vec<Arc<dyn Resolve>>> {
-        static RESOLVERS: OnceLock<RwLock<Vec<Arc<dyn Resolve>>>> = OnceLock::new();
-        RESOLVERS.get_or_init(|| RwLock::new(Vec::new()))
+    fn global() -> &'static RwLock<Vec<Arc<dyn Service>>> {
+        static SERVICES: OnceLock<RwLock<Vec<Arc<dyn Service>>>> = OnceLock::new();
+        SERVICES.get_or_init(|| RwLock::new(Vec::new()))
     }
 }
 
-impl Display for Resolver {
+impl Display for NameService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Aggregate Resolver ({} sources)", self.resolvers.len())
+        write!(f, "Name Service ({} sources)", self.services.len())
     }
 }
 
-impl Resolve for Resolver {
+impl Resolve for NameService {
     /// Return as soon as one resolver supplies a stream, then merge it with all
     /// other streams as they become available. A slow lookup or stream does not
     /// block records from another source. Records are not deduplicated.
@@ -122,17 +130,17 @@ impl Resolve for Resolver {
         let hostname: Arc<str> = Arc::from(hostname);
         let servname: Arc<str> = Arc::from(servname);
         let mut pending = self
-            .resolvers
+            .services
             .iter()
             .cloned()
-            .map(|resolver| {
+            .map(|service| {
                 let hostname = hostname.clone();
                 let servname = servname.clone();
-                async move { resolver.lookup(&hostname, &servname, family).await }.boxed()
+                async move { service.lookup(&hostname, &servname, family).await }.boxed()
             })
             .collect::<FuturesUnordered<_>>();
         async move {
-            let mut error = io::Error::new(io::ErrorKind::NotFound, "no resolvers registered");
+            let mut error = io::Error::new(io::ErrorKind::NotFound, "no name services registered");
             while let Some(result) = pending.next().await {
                 match result {
                     Ok(first) => {
@@ -143,6 +151,28 @@ impl Resolve for Resolver {
                 }
             }
             Err(error)
+        }
+        .boxed()
+    }
+}
+
+impl Publish for NameService {
+    /// Publish the complete list to every service concurrently, including empty
+    /// lists used to withdraw records. Wait for all services even if one fails;
+    /// return the last error if any failed. With no services this is a no-op.
+    /// Dropping the future cancels pending publications.
+    fn publish<'a>(&'a self, endpoints: &mut dyn Iterator<Item = EndpointAddr>) -> PublishFuture<'a> {
+        let endpoints: SmallVec<[EndpointAddr; 8]> = endpoints.collect();
+        let mut pending =
+            self.services.iter().map(|service| service.publish(&mut endpoints.iter().copied())).collect::<FuturesUnordered<_>>();
+        async move {
+            let mut error = None;
+            while let Some(result) = pending.next().await {
+                if let Err(failed) = result {
+                    error = Some(failed);
+                }
+            }
+            error.map_or(Ok(()), Err)
         }
         .boxed()
     }

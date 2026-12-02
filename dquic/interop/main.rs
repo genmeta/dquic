@@ -11,8 +11,8 @@ use std::{
 
 use clap::Parser;
 use dquic::{
-    ArcAddrBook, ArcConnection, CertificateDer, Dock, Endpoint, ParameterId, PrivateKeyDer, QuicEndpoint, Resolver, Role, RootCerts,
-    Scopes, ServerRegistry, SystemResolver, qtls::PemObject,
+    ArcAddrBook, ArcConnection, CertificateDer, Dock, Endpoint, NameService, ParameterId, PrivateKeyDer, QuicEndpoint, Role, RootCerts,
+    Scopes, ServerRegistry, SystemDNS, qtls::PemObject,
 };
 use http09::Request;
 use tokio::{fs, task::JoinSet};
@@ -67,7 +67,7 @@ async fn run(options: Options, testcase: &str) -> Result<(), Error> {
     };
     let ca = fs::read(options.certs.join("ca.pem")).await?;
     RootCerts::set(CertificateDer::pem_slice_iter(&ca).collect::<Result<Vec<_>, _>>()?)?;
-    Resolver::add(Arc::new(SystemResolver));
+    NameService::add(Arc::new(SystemDNS));
     let binds = if options.bind.is_empty() {
         let defaults = match role {
             Role::Client => ["193.167.0.100:0", "[fd00:cafe:cafe:0::100]:0"],

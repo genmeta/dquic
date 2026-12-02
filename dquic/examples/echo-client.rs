@@ -3,7 +3,7 @@
 //! Omit it to let the OS choose the outgoing interface.
 use std::{error::Error, sync::Arc};
 
-use dquic::{CertificateDer, Dock, QuicEndpoint, Resolver, RootCerts, SystemResolver, UdpSocket};
+use dquic::{CertificateDer, Dock, NameService, QuicEndpoint, RootCerts, SystemDNS, UdpSocket};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[tokio::main(flavor = "current_thread")]
@@ -21,7 +21,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     RootCerts::set([CertificateDer::from(include_bytes!("keychain/ca.der").as_slice())])?;
     Dock::global().with_socket_factory(Arc::new(move |addr| UdpSocket::bind(addr, ifindex)));
     let _socket = Dock::global().use_socket("127.0.0.1:0".parse()?)?;
-    Resolver::add(Arc::new(SystemResolver));
+    NameService::add(Arc::new(SystemDNS));
 
     let endpoint = QuicEndpoint::anonymous();
     let (_, _, connection) = endpoint.connect("localhost:4433".into()).await?;

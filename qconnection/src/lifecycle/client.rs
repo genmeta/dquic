@@ -52,9 +52,9 @@ pub async fn client_growing(
     tokio::spawn({
         let paths = paths.clone();
         let terminator = terminator.clone();
-        let resolver = qdns::Resolver::get();
+        let service = qdns::NameService::get();
         async move {
-            if let Err(error) = resolve_name_and_match_path(&paths, resolver, &server_name).await {
+            if let Err(error) = resolve_name_and_match_path(&paths, service, &server_name).await {
                 terminator.close(error.into(), paths.closing_pto());
             }
         }

@@ -6,7 +6,7 @@
 `ServerRegistry`.
 
 The crate also exports endpoint identities, stream types and errors, `Role`, transport
-parameters, `Dock`, `UdpSocket`, `ArcAddrBook`, `Resolver`, `SystemResolver`,
+parameters, `Dock`, `UdpSocket`, `ArcAddrBook`, `NameService`, `SystemDNS`,
 `RootCerts`, `CertificateDer`, `PrivateKeyDer`, and `default_provider` at its root. The `qbase`, `qconnection`,
 `qprotocol`, `qdns`, `qtls`, and `qtransport` crates are available through
 their own namespaces for parameter configuration, network registration,
@@ -49,8 +49,11 @@ The iterators yield `SocketAddrV4` and `SocketAddrV6` respectively; all addresse
 Dock publishes local endpoints and, when nodes are configured, discovers STUN
 Direct/Mediate mappings and measured NAT candidates automatically. Configure
 interface selection through `with_socket_factory`; the default uses index zero.
-Add name resolution sources through `qdns::Resolver::add`; the global resolver
-starts empty. Omit bootstrap when STUN discovery is not needed.
+Register name services through `qdns::NameService::add`; the registry starts empty.
+Each backend implements both `qdns::Resolve` and `qdns::Publish`, combined by
+`qdns::Service`. `SystemDNS` resolves through the system and has no-op publication.
+`NameService::get()` returns a snapshot supporting both lookup and publication.
+Omit bootstrap when STUN discovery is not needed.
 
 See the [connection API documentation](../qconnection/README.md) and the
 [runnable traversal examples](../qconnection/examples/traversal/README.md)
