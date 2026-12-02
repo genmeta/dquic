@@ -46,6 +46,7 @@ impl Sender {
             ConnectionId::from_slice(b"original"),
             self.bytes.as_mut(),
             PacketContent::EffectivePayload,
+            credit.is_some_and(|credit| credit.saturating_sub(overhead) < 1200),
             &mut Vec::new(),
             &mut [&mut ack, &mut validation, &mut ping],
         );

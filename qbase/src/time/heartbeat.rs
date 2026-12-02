@@ -50,13 +50,13 @@ impl Heartbeat {
     }
 
     pub fn on_sent_at(&mut self, content: PacketContent, now: Instant) {
-        if content == PacketContent::EffectivePayload && self.metric.on_sent_at(now) {
+        if content.is_effective_payload() && self.metric.on_sent_at(now) {
             self.counter = 0;
         }
     }
 
     pub fn on_rcvd_at(&mut self, content: PacketContent, now: Instant) {
-        if content == PacketContent::EffectivePayload && self.metric.on_rcvd_at(now) {
+        if content.is_effective_payload() && self.metric.on_rcvd_at(now) {
             self.counter = 0;
         }
     }

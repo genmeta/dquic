@@ -87,17 +87,24 @@ pub enum PacketContent {
     NonAckEliciting,
     JustPing,
     EffectivePayload,
+    /// Contains PATH_CHALLENGE or PATH_RESPONSE, possibly alongside other payload.
+    PathValidate,
 }
 
 impl PacketContent {
     pub fn is_ack_eliciting(self) -> bool {
         self != Self::NonAckEliciting
     }
+
+    pub fn is_effective_payload(self) -> bool {
+        self >= Self::EffectivePayload
+    }
 }
 
 impl From<FrameType> for PacketContent {
     fn from(frame_type: FrameType) -> Self {
         match frame_type {
+            FrameType::PathChallenge | FrameType::PathResponse => Self::PathValidate,
             FrameType::Ping => Self::JustPing,
             fty if !fty.specs().contain(Spec::NonAckEliciting) => Self::EffectivePayload,
             _ => Self::NonAckEliciting,
@@ -107,21 +114,13 @@ impl From<FrameType> for PacketContent {
 
 impl ops::AddAssign<FrameType> for PacketContent {
     fn add_assign(&mut self, rhs: FrameType) {
-        match rhs {
-            FrameType::Ping if *self == PacketContent::NonAckEliciting => *self = Self::JustPing,
-            fty if !fty.specs().contain(Spec::NonAckEliciting) => *self = Self::EffectivePayload,
-            _ => (),
-        }
+        *self += Self::from(rhs);
     }
 }
 
 impl ops::AddAssign for PacketContent {
     fn add_assign(&mut self, rhs: Self) {
-        match rhs {
-            PacketContent::EffectivePayload => *self = PacketContent::EffectivePayload,
-            PacketContent::JustPing if *self == PacketContent::NonAckEliciting => *self = PacketContent::JustPing,
-            _ => {}
-        }
+        *self = (*self).max(rhs);
     }
 }
 

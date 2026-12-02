@@ -206,3 +206,26 @@ fn metadata_records_actual_content_instead_of_the_requested_range() {
         assert!(!buffer.meta.in_flight);
     });
 }
+
+#[test]
+fn effective_payload_includes_path_validation_but_ping_only_does_not() {
+    use qbase::packet::OneRttHeader;
+
+    for content in [PacketContent::JustPing, PacketContent::EffectivePayload, PacketContent::PathValidate] {
+        buffer_test(|buffer, cx| {
+            buffer.meta.pktype = OneRttHeader::new(Default::default(), Default::default()).get_type();
+            let mut source = Some(PathChallengeFrame::from_slice(&[7; 8]));
+            let mut borrowed = &mut source;
+            let expected = if content.is_effective_payload() {
+                Poll::Ready(1)
+            } else {
+                Poll::Pending
+            };
+            assert_eq!(buffer.assemble(cx, content, &mut [&mut borrowed]), expected);
+            assert_eq!(source.is_none(), content.is_effective_payload());
+            if content.is_effective_payload() {
+                assert_eq!(buffer.meta.content, PacketContent::PathValidate);
+            }
+        });
+    }
+}

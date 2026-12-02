@@ -159,6 +159,7 @@ impl Encapsulate for DataSpace {
         dcid: ConnectionId,
         datagram: &mut Cursor<&mut [u8]>,
         packet_content: PacketContent,
+        allow_small_validation: bool,
         frames: &mut Vec<GuaranteedFrame>,
         sources: &mut [&mut dyn for<'b> Package<&'b mut [u8]>],
     ) -> Poll<(Option<Packet>, usize)> {
@@ -172,11 +173,15 @@ impl Encapsulate for DataSpace {
         let offset = datagram.position() as usize;
         let mut probe = (cc.need_send_ack_eliciting(self.epoch()) > 0).then_some(PingFrame);
         let quota = cc.send_quota().max(if probe.is_some() { 1200 } else { 0 });
+        let validation_fits = allow_small_validation || (datagram.get_ref().len() >= 1200 && quota >= 1200usize.saturating_sub(offset));
         let mut crypto = self.crypto().outgoing();
         let mut reliable = self.reliable_frames.clone();
         let mut streams = self.streams.clone();
-        let mut sources: SmallVec<[&mut dyn Package<&mut [u8]>; 12]> =
-            sources.iter_mut().map(|source| &mut **source as &mut dyn Package<&mut [u8]>).collect();
+        let mut sources: SmallVec<[&mut dyn Package<&mut [u8]>; 12]> = sources
+            .iter_mut()
+            .filter(|source| validation_fits || source.content() != PacketContent::PathValidate)
+            .map(|source| &mut **source as &mut dyn Package<&mut [u8]>)
+            .collect();
         sources.push(&mut probe);
         sources.push(&mut crypto);
         sources.push(&mut reliable);
@@ -184,9 +189,11 @@ impl Encapsulate for DataSpace {
         let result = packet.assemble(cx, datagram, quota, packet_content, frames, &mut sources);
         drop(sources);
         match result {
-            Poll::Ready((mut size, min_size)) if size > 0 => {
-                let padlen = min_size.saturating_sub(size);
-                size += packet.padding(&mut datagram.get_mut()[offset..], padlen);
+            Poll::Ready((mut size, _)) if size > 0 => {
+                if packet.meta.content == PacketContent::PathValidate && !allow_small_validation {
+                    let padlen = 1200usize.saturating_sub(offset + size);
+                    size += packet.padding(&mut datagram.get_mut()[offset..], padlen);
+                }
                 datagram.set_position((offset + size) as u64);
                 Poll::Ready((Some(packet), size))
             }

@@ -55,9 +55,6 @@ pub struct PacketBuffer<'a, B: ?Sized> {
     nwrote: usize,
     end: usize,
     pub meta: Metadata,
-    min_size: usize,
-    validation_min_size: usize,
-    pn_offset: usize,
     finished: bool,
 }
 
@@ -104,7 +101,10 @@ impl<B: BufMut + ?Sized> Assemble for PacketBuffer<'_, B> {
         sources.sort_by_key(|source| std::cmp::Reverse(source.priority()));
         let start = self.meta.nframes;
         let mut result = Poll::Pending;
-        for source in sources.iter_mut().filter(|source| source.belongs_to(packet_type) && source.content() <= packet_content) {
+        for source in sources
+            .iter_mut()
+            .filter(|source| source.belongs_to(packet_type) && (packet_content.is_effective_payload() || source.content() <= packet_content))
+        {
             if self.finished {
                 break;
             }
@@ -138,19 +138,11 @@ impl<'a, B: BufMut + ?Sized> PacketBuffer<'a, B> {
             nwrote,
             end,
             meta: Metadata::new(packet_type),
-            min_size: 0,
-            validation_min_size: 0,
-            pn_offset: 0,
             finished: false,
         }
     }
 
-    /// Minimum packet size when this datagram contains path-validation frames.
-    pub fn scope(&mut self, validation_min_size: usize) {
-        self.validation_min_size = validation_min_size;
-    }
-
-    /// Encode a header and PN, remembering the layout without retaining the header.
+    /// Encode a header and PN without retaining the header.
     pub fn begin<H: super::HeaderSize + super::GetType>(&mut self, header: &H, pn: super::PacketNumber) -> bool
     where
         for<'b> &'b mut Self: super::header::io::WriteHeader<H>,
@@ -158,9 +150,8 @@ impl<'a, B: BufMut + ?Sized> PacketBuffer<'a, B> {
         use super::{WritePacketNumber, header::io::WriteHeader};
         self.meta.pktype = header.get_type();
         let long = matches!(self.meta.pktype, Type::Long(_));
-        self.pn_offset = header.size() + if long { 2 } else { 0 };
-        self.min_size = self.pn_offset + 4 + 16;
-        if self.pn_offset + pn.size() > self.remaining_mut() || self.nwrote.saturating_add(self.buffer.remaining_mut()) < self.min_size {
+        let pn_offset = header.size() + if long { 2 } else { 0 };
+        if pn_offset + pn.size() > self.remaining_mut() {
             return false;
         }
         let mut writer = self;
@@ -172,11 +163,7 @@ impl<'a, B: BufMut + ?Sized> PacketBuffer<'a, B> {
         true
     }
 
-    pub fn pn_offset(&self) -> usize {
-        self.pn_offset
-    }
-
-    /// Restrict a candidate frame by its packet's budget and datagram requirements.
+    /// Restrict a candidate frame by its packet's budget.
     pub fn for_frame(&mut self, frame_type: FrameType) {
         if !frame_type.belongs_to(self.meta.pktype) || self.finished {
             self.end = self.nwrote;
@@ -188,24 +175,13 @@ impl<'a, B: BufMut + ?Sized> PacketBuffer<'a, B> {
         } else {
             limit
         };
-        let mut min_size = self.min_size;
-        if matches!(frame_type, FrameType::PathChallenge | FrameType::PathResponse) {
-            min_size = min_size.max(self.validation_min_size);
-        }
-        self.end = if limit < min_size {
-            self.nwrote
-        } else {
-            limit.saturating_sub(self.tag_len)
-        };
+        self.end = limit.saturating_sub(self.tag_len);
     }
 
     /// Account for a written frame, retaining only descriptors that need recovery.
     pub fn record(&mut self, frame: Frame) {
         self.meta.record(&frame);
         match frame.frame_type() {
-            FrameType::PathChallenge | FrameType::PathResponse => {
-                self.min_size = self.min_size.max(self.validation_min_size);
-            }
             FrameType::ConnectionClose(_) | FrameType::Stream(_, Len::Omit, _) | FrameType::Datagram(0) => {
                 self.finished = true;
             }
@@ -224,18 +200,12 @@ impl<'a, B: BufMut + ?Sized> PacketBuffer<'a, B> {
         self.finished
     }
 
-    pub fn min_size(&self) -> usize {
-        self.min_size
-    }
-
     pub fn written(&self) -> usize {
         self.nwrote
     }
 
-    /// Padding needed to reach the minimum size consumes congestion quota too.
     pub fn can_fit(&self, size: usize) -> bool {
         size <= self.remaining_mut()
-            && (self.nwrote.saturating_add(size).saturating_add(self.tag_len) >= self.min_size || self.credit >= self.min_size)
     }
 }
 
