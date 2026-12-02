@@ -47,7 +47,7 @@ async fn main() -> Result<(), Error> {
 
     // This example uses a private bind, so its bound address is Direct(inner).
     let raw = dock.use_socket("127.0.0.1:0".parse().unwrap())?;
-    let bound = raw.local_addr()?;
+    let bound = raw.address();
     let inner = EndpointAddr::direct(bound);
     forward.serve(inner.addr(), &raw);
 
@@ -59,7 +59,7 @@ async fn main() -> Result<(), Error> {
 
     // A second raw socket demonstrates the complete independent receive path.
     let peer_raw = dock.use_socket("127.0.0.1:0".parse().unwrap())?;
-    let peer = EndpointAddr::direct(peer_raw.local_addr()?);
+    let peer = EndpointAddr::direct(peer_raw.address());
 
     let packet = [0x40, 1, 2, 3];
     quic.send(Pathway::new(inner, peer), &[IoSlice::new(&packet)]).await?;
@@ -76,7 +76,7 @@ async fn main() -> Result<(), Error> {
     let mut target = bound;
     target.set_port(0);
     let ephemeral = dock.ephemeral_socket(target)?;
-    let ephemeral_bound = ephemeral.socket().local_addr()?;
+    let ephemeral_bound = ephemeral.socket().address();
     let punched_endpoint = EndpointAddr::direct(ephemeral_bound);
     let punched = ephemeral;
     println!("punched Direct endpoint: {punched_endpoint}");

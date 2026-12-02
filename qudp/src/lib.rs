@@ -35,8 +35,35 @@ cfg_if::cfg_if! {
     }
 }
 
+/// Whether an error means the socket or its selected interface is no longer usable.
+/// Packet, peer and temporary routing errors leave the shared UDP socket usable.
+pub fn is_fetal(error: &io::Error) -> bool {
+    match error.kind() {
+        io::ErrorKind::NotConnected | io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionAborted => true,
+        // ErrorKind::Uncategorized is unstable; check native codes in the fallback.
+        _ => {
+            let Some(code) = error.raw_os_error() else {
+                return false;
+            };
+            #[cfg(unix)]
+            let fatal = matches!(code, libc::EBADF | libc::ENOTSOCK | libc::ENODEV | libc::ENXIO);
+            #[cfg(all(unix, not(target_os = "espidf")))]
+            let fatal = fatal || code == libc::ESHUTDOWN;
+            #[cfg(windows)]
+            let fatal = {
+                use windows_sys::Win32::Networking::WinSock;
+
+                matches!(code, WinSock::WSAEBADF | WinSock::WSAENOTSOCK)
+            };
+            fatal
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct UdpSocket {
+    /// Actual local binding recorded when the socket is created.
+    sock_addr: SocketAddr,
     io: tokio::net::UdpSocket,
     send_wakers: Arc<Wakers>,
     ttl: AtomicI32,
@@ -82,7 +109,8 @@ impl UdpSocket {
         Self::setsockopt(&socket, addr)?;
         socket.bind(&addr.into())?;
         let io = tokio::net::UdpSocket::from_std(socket.into())?;
-        let usc = Self { io, send_wakers: Arc::new(Wakers::new()), ttl: AtomicI32::new(Line::DEFAULT_TTL as i32), ifindex };
+        let sock_addr = io.local_addr()?;
+        let usc = Self { sock_addr, io, send_wakers: Arc::new(Wakers::new()), ttl: AtomicI32::new(Line::DEFAULT_TTL as i32), ifindex };
         Ok(usc)
     }
 
@@ -91,8 +119,8 @@ impl UdpSocket {
         self.ifindex
     }
 
-    pub fn local_addr(&self) -> io::Result<SocketAddr> {
-        self.io.local_addr()
+    pub fn address(&self) -> SocketAddr {
+        self.sock_addr
     }
 
     /// Wake all concurrent senders through Tokio's single send-readiness waker.

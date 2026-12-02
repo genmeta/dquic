@@ -19,7 +19,7 @@ async fn receive_delivers_every_segment_including_a_short_tail() -> io::Result<(
         let dock = Dock::new(topology);
         let socket = dock.use_socket(bind.parse().unwrap())?;
         let peer = UdpSocket::bind(bind.parse().unwrap(), 0)?;
-        let link = Link::new(peer.local_addr()?, socket.local_addr()?);
+        let link = Link::new(peer.address(), socket.address());
         let payload = b"\x40one\x40two\x40x";
         peer.send(&[IoSlice::new(payload)], Line::new(link, Line::DEFAULT_TTL, None, 4)).await?;
 
@@ -48,7 +48,7 @@ async fn receive_delivers_quic_with_spin_bit_set() -> io::Result<()> {
     let dock = Dock::new(topology);
     let socket = dock.use_socket("127.0.0.1:0".parse().unwrap())?;
     let peer = UdpSocket::bind("127.0.0.1:0".parse().unwrap(), 0)?;
-    let link = Link::new(peer.local_addr()?, socket.local_addr()?);
+    let link = Link::new(peer.address(), socket.address());
     // Short header, Spin Bit = 1, then an eight-byte marked dquic CID.
     let mut packet = [0; 40];
     packet[0] = 0x60;
@@ -70,7 +70,7 @@ async fn receive_accepts_a_full_burst_and_reuses_buffers() -> io::Result<()> {
     let dock = Dock::new(topology);
     let socket = dock.use_socket("127.0.0.1:0".parse().unwrap())?;
     let peer = UdpSocket::bind("127.0.0.1:0".parse().unwrap(), 0)?;
-    let link = Link::new(peer.local_addr()?, socket.local_addr()?);
+    let link = Link::new(peer.address(), socket.address());
     for byte in [0x40, 0x41] {
         let payload = vec![byte; 1536 * 8];
         for packet in payload.chunks(1536) {
@@ -101,7 +101,7 @@ async fn receive_delivers_gro_aggregates_larger_than_a_send_burst() -> io::Resul
         let dock = Dock::new(topology);
         let socket = dock.use_socket(bind.parse().unwrap())?;
         let peer = UdpSocket::bind(bind.parse().unwrap(), 0)?;
-        let link = Link::new(peer.local_addr()?, socket.local_addr()?);
+        let link = Link::new(peer.address(), socket.address());
         for (segments, segment_size) in [(15, 1536), (32, 1536), (64, 1000)] {
             let mut payload = vec![0x40; segments * segment_size];
             for (index, packet) in payload.chunks_mut(segment_size).enumerate() {

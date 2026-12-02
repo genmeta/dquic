@@ -27,7 +27,7 @@ fn receiver() -> StdUdpSocket {
 #[tokio::test]
 async fn register_and_deliver_by_endpoint() {
     let raw = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap());
-    let endpoint = EndpointAddr::direct(raw.local_addr().unwrap());
+    let endpoint = EndpointAddr::direct(raw.address());
     let protocol = QuicProtocol::new();
     let delivered = Arc::new(AtomicUsize::new(0));
     protocol.on_receive({
@@ -51,7 +51,7 @@ async fn register_and_deliver_by_endpoint() {
 async fn direct_pathway_sends_a_batch_without_splitting_datagrams() {
     let raw = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap());
     let receiver = receiver();
-    let local = EndpointAddr::direct(raw.local_addr().unwrap());
+    let local = EndpointAddr::direct(raw.address());
     let remote = EndpointAddr::direct(receiver.local_addr().unwrap());
     let protocol = QuicProtocol::new();
     protocol.register(local, &raw).unwrap();
@@ -68,7 +68,7 @@ async fn direct_pathway_sends_a_batch_without_splitting_datagrams() {
     for packet in packets {
         let (len, source) = receiver.recv_from(&mut received).unwrap();
         assert_eq!(&received[..len], packet);
-        assert_eq!(source, raw.local_addr().unwrap());
+        assert_eq!(source, raw.address());
     }
 }
 
@@ -76,7 +76,7 @@ async fn direct_pathway_sends_a_batch_without_splitting_datagrams() {
 async fn mediated_pathway_sends_a_batch_of_forward_datagrams_to_agent() {
     let raw = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap());
     let receiver = receiver();
-    let local = EndpointAddr::direct(raw.local_addr().unwrap());
+    let local = EndpointAddr::direct(raw.address());
     let remote = EndpointAddr::mediate(receiver.local_addr().unwrap(), "127.0.0.1:4433".parse().unwrap());
     let pathway = Pathway::new(local, remote);
     let protocol = QuicProtocol::new();
@@ -98,7 +98,7 @@ async fn mediated_pathway_sends_a_batch_of_forward_datagrams_to_agent() {
         };
         assert_eq!(decoded_pathway, pathway);
         assert_eq!(payload.into_raw().as_ref(), packet);
-        assert_eq!(source, raw.local_addr().unwrap());
+        assert_eq!(source, raw.address());
     }
 }
 
@@ -118,7 +118,7 @@ async fn reclaimed_udp_socket_fails_to_send_and_clears_registration() {
     let protocol = QuicProtocol::new();
     let local = {
         let raw = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap());
-        let local = EndpointAddr::direct(raw.local_addr().unwrap());
+        let local = EndpointAddr::direct(raw.address());
         protocol.register(local, &raw).unwrap();
         local
     };
@@ -135,10 +135,10 @@ async fn unregister_endpoint_only_removes_the_owned_endpoint() {
     let protocol = QuicProtocol::new();
     let first = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap());
     let second = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap());
-    let bound = first.local_addr().unwrap();
+    let bound = first.address();
     let direct = EndpointAddr::direct(bound);
     let mediated = EndpointAddr::mediate("127.0.0.1:3478".parse().unwrap(), "8.8.8.8:4567".parse().unwrap());
-    let other = EndpointAddr::direct(second.local_addr().unwrap());
+    let other = EndpointAddr::direct(second.address());
     protocol.register(direct, &first).unwrap();
     protocol.register(mediated, &first).unwrap();
     protocol.register(other, &second).unwrap();

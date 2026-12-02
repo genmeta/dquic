@@ -91,7 +91,7 @@ pub(super) fn recvmsg(socket: &UdpSocket, bufs: &mut [IoSliceMut<'_>], recv_line
                         parse_cmsg(cmsg, &mut recv_lines[0]);
                     }
                 }
-                recv_lines[0].dst.set_port(socket.local_addr()?.port());
+                recv_lines[0].dst.set_port(socket.address().port());
                 recv_lines[0].src = recv_msg.address.unwrap().inner();
                 let len = if recv_msg.flags.contains(MsgFlags::MSG_TRUNC) {
                     0

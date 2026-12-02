@@ -121,8 +121,8 @@ impl UdpSocket {
         Ok(Self { io: tokio::net::UdpSocket::from_std(socket.into())?, ifindex: 0, ttl: AtomicI32::new(Line::DEFAULT_TTL as i32) })
     }
 
-    fn local_addr(&self) -> io::Result<SocketAddr> {
-        self.io.local_addr()
+    fn address(&self) -> SocketAddr {
+        self.io.local_addr().unwrap()
     }
 }
 
@@ -132,7 +132,7 @@ async fn interrupted_second_datagram_is_retried_without_losing_the_prefix() -> i
     for bind in ["127.0.0.1:0", "[::1]:0"] {
         let socket = UdpSocket::bind(bind.parse().unwrap())?;
         let peer = tokio::net::UdpSocket::bind(bind).await?;
-        let line = Line::new(Link::new(socket.local_addr()?, peer.local_addr()?), 64, None, 5);
+        let line = Line::new(Link::new(socket.address(), peer.local_addr()?), 64, None, 5);
         SEND_CALLS.set(0);
 
         assert_eq!(socket.sendmsg(&[IoSlice::new(b"first"), IoSlice::new(b"other")], &line)?, 2);
@@ -141,7 +141,7 @@ async fn interrupted_second_datagram_is_retried_without_losing_the_prefix() -> i
         for expected in [b"first", b"other"] {
             let (len, source) = tokio::time::timeout(Duration::from_secs(1), peer.recv_from(&mut bytes)).await??;
             assert_eq!(&bytes[..len], expected);
-            assert_eq!(source, socket.local_addr()?);
+            assert_eq!(source, socket.address());
         }
         assert_eq!(peer.try_recv_from(&mut bytes).unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
@@ -154,7 +154,7 @@ async fn interrupted_receive_is_retried_at_the_syscall() -> io::Result<()> {
     for bind in ["127.0.0.1:0", "[::1]:0"] {
         let socket = UdpSocket::bind(bind.parse().unwrap())?;
         let peer = tokio::net::UdpSocket::bind(bind).await?;
-        peer.send_to(b"live", socket.local_addr()?).await?;
+        peer.send_to(b"live", socket.address()).await?;
         socket.io.readable().await?;
         let mut bytes = [0; 16];
         let mut lines = [Line::default()];
@@ -177,7 +177,7 @@ async fn interrupted_batch_is_retried_without_duplicate_datagrams() -> io::Resul
     for bind in ["127.0.0.1:0", "[::1]:0"] {
         let socket = UdpSocket::bind(bind.parse().unwrap())?;
         let peer = tokio::net::UdpSocket::bind(bind).await?;
-        let line = Line::new(Link::new(socket.local_addr()?, peer.local_addr()?), 64, None, 5);
+        let line = Line::new(Link::new(socket.address(), peer.local_addr()?), 64, None, 5);
         SEND_CALLS.set(0);
         SEND_ERROR.set(Some(real_nix::errno::Errno::EINTR));
 
@@ -187,7 +187,7 @@ async fn interrupted_batch_is_retried_without_duplicate_datagrams() -> io::Resul
             let mut bytes = [0; 16];
             let (len, source) = tokio::time::timeout(Duration::from_secs(1), peer.recv_from(&mut bytes)).await??;
             assert_eq!(&bytes[..len], expected);
-            assert_eq!(source, socket.local_addr()?);
+            assert_eq!(source, socket.address());
         }
         assert_eq!(peer.try_recv_from(&mut [0; 16]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
@@ -200,7 +200,7 @@ async fn batch_backpressure_returns_would_block_without_submitting_packets() -> 
     for bind in ["127.0.0.1:0", "[::1]:0"] {
         let socket = UdpSocket::bind(bind.parse().unwrap())?;
         let peer = tokio::net::UdpSocket::bind(bind).await?;
-        let line = Line::new(Link::new(socket.local_addr()?, peer.local_addr()?), 64, None, 4);
+        let line = Line::new(Link::new(socket.address(), peer.local_addr()?), 64, None, 4);
         for error in [real_nix::errno::Errno::EAGAIN, real_nix::errno::Errno::ENOBUFS] {
             SEND_CALLS.set(0);
             SEND_ERROR.set(Some(error));
@@ -218,8 +218,8 @@ async fn interrupted_batch_receive_restores_capacities_before_retrying() -> io::
     for bind in ["127.0.0.1:0", "[::1]:0"] {
         let socket = UdpSocket::bind(bind.parse().unwrap())?;
         let peer = tokio::net::UdpSocket::bind(bind).await?;
-        peer.send_to(b"first", socket.local_addr()?).await?;
-        peer.send_to(b"other", socket.local_addr()?).await?;
+        peer.send_to(b"first", socket.address()).await?;
+        peer.send_to(b"other", socket.address()).await?;
         socket.io.readable().await?;
         let mut packets = [[0; 16]; 2];
         let mut buffers = packets.each_mut().map(|packet| IoSliceMut::new(packet));
@@ -232,7 +232,7 @@ async fn interrupted_batch_receive_restores_capacities_before_retrying() -> io::
         for (index, expected) in [b"first", b"other"].iter().enumerate() {
             assert_eq!(&buffers[index][..lines[index].seg_size as usize], *expected);
             assert_eq!(lines[index].src, peer.local_addr()?);
-            assert_eq!(lines[index].dst, socket.local_addr()?);
+            assert_eq!(lines[index].dst, socket.address());
         }
         assert_eq!(socket.recvmsg(&mut buffers, &mut lines).unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
@@ -248,17 +248,17 @@ async fn truncated_control_returns_an_error_and_allows_later_receives() -> io::R
         let mut bytes = [0; 16];
         let mut buffers = [IoSliceMut::new(&mut bytes)];
         let mut lines = [Line::default()];
-        peer.send_to(b"lost", socket.local_addr()?).await?;
+        peer.send_to(b"lost", socket.address()).await?;
         socket.io.readable().await?;
         TRUNCATE_CONTROL.set(true);
         assert_eq!(socket.recvmsg(&mut buffers, &mut lines).unwrap_err().raw_os_error(), Some(ENOBUFS));
 
-        peer.send_to(b"next", socket.local_addr()?).await?;
+        peer.send_to(b"next", socket.address()).await?;
         socket.io.readable().await?;
         assert_eq!(socket.recvmsg(&mut buffers, &mut lines)?, 1);
         assert_eq!(&buffers[0][..lines[0].seg_size as usize], b"next");
         assert_eq!(lines[0].src, peer.local_addr()?);
-        assert_eq!(lines[0].dst, socket.local_addr()?);
+        assert_eq!(lines[0].dst, socket.address());
     }
     Ok(())
 }

@@ -29,7 +29,7 @@ async fn wait_until(mut ready: impl FnMut() -> bool) {
 async fn fail_reception(dock: &Dock, socket: &Arc<UdpSocket>) {
     use qbase::{datagram::forward::Payload, net::route::Pathway};
 
-    let bound = socket.local_addr().unwrap();
+    let bound = socket.address();
     dock.topology().forward().serve(bound, socket);
     let peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     // An IPv6 destination cannot be reached through this IPv4 forwarding socket.
@@ -80,12 +80,7 @@ async fn heartbeat_response(
 
     dock.topology()
         .stun()
-        .on_datagram(
-            socket,
-            id,
-            Message::Response(Response::with(vec![Attr::MappedAddress(outer)])),
-            Link::new(socket.local_addr().unwrap(), node),
-        )
+        .on_datagram(socket, id, Message::Response(Response::with(vec![Attr::MappedAddress(outer)])), Link::new(socket.address(), node))
         .await
         .unwrap();
     tokio::task::yield_now().await;
@@ -174,13 +169,13 @@ async fn bootstrap_uses_each_sockets_family_and_keeps_its_initial_agent() {
     };
     dock.bootstrap4([node4]);
     dock.bootstrap6([node6]);
-    heartbeat_request(&server4, socket4.local_addr().unwrap()).await;
-    heartbeat_request(&server6, socket6.local_addr().unwrap()).await;
+    heartbeat_request(&server4, socket4.address()).await;
+    heartbeat_request(&server6, socket6.address()).await;
 
     let socket4 = dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap();
     let socket6 = dock.use_socket("[::1]:0".parse().unwrap()).unwrap();
-    heartbeat_request(&next4, socket4.local_addr().unwrap()).await;
-    heartbeat_request(&next6, socket6.local_addr().unwrap()).await;
+    heartbeat_request(&next4, socket4.address()).await;
+    heartbeat_request(&next6, socket6.address()).await;
 }
 
 #[tokio::test]
@@ -193,7 +188,7 @@ async fn bootstrap_for_the_other_family_does_not_start_discovery() {
             SocketAddr::V6(node) => dock.bootstrap6([node]),
         }
         let socket = dock.use_socket(socket_bind.parse().unwrap()).unwrap();
-        let bound = socket.local_addr().unwrap();
+        let bound = socket.address();
         let mut bytes = [0; 512];
         assert!(timeout(Duration::from_millis(20), server.recv_from(&mut bytes)).await.is_err());
         assert!(Arc::ptr_eq(&dock.find_socket(bound).unwrap(), &socket));
@@ -209,7 +204,7 @@ async fn default_factory_binds_with_zero_index_and_starts_reception() -> io::Res
             sent.send((packet, pathway)).unwrap();
         });
         let socket = dock.use_socket(bind.parse().unwrap())?;
-        let bound = socket.local_addr()?;
+        let bound = socket.address();
         assert_eq!(socket.ifindex(), 0);
         assert_ne!(bound.port(), 0);
         assert!(Arc::ptr_eq(&dock.find_socket(bound).unwrap(), &socket));
@@ -237,7 +232,7 @@ async fn external_factory_selects_the_interface_for_both_socket_types() {
     dock.on_socket_closed(Arc::new(move |bound| sent.send(bound).unwrap()));
     let socket = dock.use_socket(addr).unwrap();
     let ephemeral: EphemeralSocket = dock.ephemeral_socket(addr).unwrap();
-    let bound = ephemeral.socket().local_addr().unwrap();
+    let bound = ephemeral.socket().address();
     assert_eq!(created.try_recv().unwrap(), addr);
     assert_eq!(created.try_recv().unwrap(), addr);
     assert!(created.try_recv().is_err());
@@ -280,7 +275,7 @@ async fn factory_failure_leaves_no_registration_or_close_notification() {
 async fn failed_registration_rolls_back_stun_and_preserves_the_existing_alias() {
     let dock = isolated_dock();
     let reservation = UdpSocket::bind("127.0.0.1:0".parse().unwrap(), 0).unwrap();
-    let bound = reservation.local_addr().unwrap();
+    let bound = reservation.address();
     let existing = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap(), 0).unwrap());
     let endpoint = EndpointAddr::direct(bound);
     dock.topology().quic().register(endpoint, &existing).unwrap();
@@ -292,7 +287,7 @@ async fn failed_registration_rolls_back_stun_and_preserves_the_existing_alias() 
     assert!(dock.is_empty());
     assert!(closed.try_recv().is_err());
     assert!(Arc::ptr_eq(&dock.topology().quic().find_socket(endpoint).unwrap(), &existing));
-    let error = dock.topology().stun().detect_outer(bound, existing.local_addr().unwrap()).await.unwrap_err();
+    let error = dock.topology().stun().detect_outer(bound, existing.address()).await.unwrap_err();
     assert!(matches!(error, qprotocol::protocol::stun::StunError::Io(error) if error.kind() == io::ErrorKind::NotFound));
 }
 
@@ -300,7 +295,7 @@ async fn failed_registration_rolls_back_stun_and_preserves_the_existing_alias() 
 async fn concurrent_creations_only_start_one_receiver_for_a_bound_address() {
     let dock = isolated_dock();
     let reservation = UdpSocket::bind("127.0.0.1:0".parse().unwrap(), 0).unwrap();
-    let bound = reservation.local_addr().unwrap();
+    let bound = reservation.address();
     drop(reservation);
     let (sent, mut closed) = tokio::sync::mpsc::unbounded_channel();
     dock.on_socket_closed(Arc::new(move |bound| sent.send(bound).unwrap()));
@@ -333,7 +328,7 @@ async fn dropping_a_regular_socket_handle_does_not_stop_its_receiver() {
     let (sent, mut closed) = tokio::sync::mpsc::unbounded_channel();
     dock.on_socket_closed(Arc::new(move |bound| sent.send(bound).unwrap()));
     let socket = dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap();
-    let bound = socket.local_addr().unwrap();
+    let bound = socket.address();
     drop(socket);
     tokio::task::yield_now().await;
     assert!(dock.find_socket(bound).is_some());
@@ -347,7 +342,7 @@ async fn ephemeral_drop_stops_reception_even_before_the_first_poll() {
         let (sent, mut closed) = tokio::sync::mpsc::unbounded_channel();
         dock.on_socket_closed(Arc::new(move |bound| sent.send(bound).unwrap()));
         let socket = dock.ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
-        let bound = socket.socket().local_addr().unwrap();
+        let bound = socket.socket().address();
         let weak = Arc::downgrade(socket.socket());
         if started {
             tokio::task::yield_now().await;
@@ -365,6 +360,50 @@ async fn ephemeral_drop_stops_reception_even_before_the_first_poll() {
 }
 
 #[tokio::test]
+async fn reception_exit_removes_forward_aliases_while_udp_handle_is_live() {
+    use qbase::{
+        datagram::forward::Payload,
+        net::route::{Link, Pathway},
+    };
+
+    for temporary in [false, true] {
+        let dock = isolated_dock();
+        let owner = if temporary {
+            Some(dock.ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap())
+        } else {
+            None
+        };
+        let socket = match &owner {
+            Some(owner) => owner.socket().clone(),
+            None => dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap(),
+        };
+        let sock_addr = socket.address();
+        let alias = SocketAddr::new(sock_addr.ip(), 1);
+        let other = dock.ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
+        let forward = dock.topology().forward();
+        forward.serve(sock_addr, &socket);
+        forward.serve(alias, &socket);
+        forward.serve(other.socket().address(), other.socket());
+        if temporary {
+            drop(owner);
+        } else {
+            fail_reception(&dock, &socket).await;
+        }
+        wait_until(|| dock.find_socket(sock_addr).is_none()).await;
+        let peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        for (source, expected) in [(sock_addr, 0), (alias, 0), (other.socket().address(), 1)] {
+            let link = Link::new(source, peer.local_addr().unwrap());
+            let pathway: Pathway = Pathway::from(link);
+            let offset = 2 + pathway.local().encoding_size() + pathway.remote().encoding_size();
+            let mut bytes = bytes::BytesMut::zeroed(offset + 1);
+            bytes[offset] = 0x40;
+            let payload = Payload::from_raw(&pathway, bytes, offset).unwrap();
+            assert_eq!(forward.on_datagram(link, pathway, payload).await.unwrap(), expected);
+        }
+    }
+}
+
+#[tokio::test]
 async fn receive_error_cleans_up_and_notifies_the_bound_address() {
     let dock = isolated_dock();
     let (sent, mut closed) = tokio::sync::mpsc::unbounded_channel();
@@ -377,7 +416,7 @@ async fn receive_error_cleans_up_and_notifies_the_bound_address() {
         sent.send(bound).unwrap();
     }));
     let socket = dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap();
-    let bound = socket.local_addr().unwrap();
+    let bound = socket.address();
     fail_reception(&dock, &socket).await;
     assert_eq!(timeout(Duration::from_secs(1), closed.recv()).await.unwrap().unwrap(), bound);
     assert!(dock.is_empty());
@@ -403,7 +442,7 @@ async fn fatal_stun_send_error_cleans_up_and_notifies_the_bound_address() {
     let (sent, mut closed) = tokio::sync::mpsc::unbounded_channel();
     dock.on_socket_closed(Arc::new(move |bound| sent.send(bound).unwrap()));
     let socket = dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap();
-    let bound = socket.local_addr().unwrap();
+    let bound = socket.address();
     assert_eq!(timeout(Duration::from_secs(1), closed.recv()).await.unwrap().unwrap(), bound);
     assert!(dock.is_empty());
     assert!(dock.topology().quic().find_socket(EndpointAddr::direct(bound)).is_none());
@@ -417,7 +456,7 @@ async fn ephemeral_receive_error_cleans_up_without_a_close_callback() {
     let (sent, mut closed) = tokio::sync::mpsc::unbounded_channel();
     dock.on_socket_closed(Arc::new(move |bound| sent.send(bound).unwrap()));
     let socket = dock.ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
-    let bound = socket.socket().local_addr().unwrap();
+    let bound = socket.socket().address();
     let weak = Arc::downgrade(socket.socket());
     fail_reception(&dock, socket.socket()).await;
     wait_until(|| dock.is_empty()).await;
@@ -435,7 +474,7 @@ async fn ephemeral_owner_closes_after_dock_drop_and_releases_its_endpoint() {
     let (sent, mut closed) = tokio::sync::mpsc::unbounded_channel();
     dock.on_socket_closed(Arc::new(move |bound| sent.send(bound).unwrap()));
     let ephemeral = dock.ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
-    let bound = ephemeral.socket().local_addr().unwrap();
+    let bound = ephemeral.socket().address();
     let weak = Arc::downgrade(ephemeral.socket());
     let raw = ephemeral.socket().clone();
     drop(dock);
@@ -454,7 +493,7 @@ async fn ephemeral_drop_releases_the_port_without_a_close_callback() {
     let (sent, mut closed) = tokio::sync::mpsc::unbounded_channel();
     dock.on_socket_closed(Arc::new(move |bound| sent.send(bound).unwrap()));
     let socket = dock.ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
-    let bound = socket.socket().local_addr().unwrap();
+    let bound = socket.socket().address();
     let weak = Arc::downgrade(socket.socket());
     drop(socket);
     timeout(Duration::from_secs(1), async {
@@ -468,7 +507,7 @@ async fn ephemeral_drop_releases_the_port_without_a_close_callback() {
     assert!(dock.topology().quic().find_socket(EndpointAddr::direct(bound)).is_none());
     assert!(closed.try_recv().is_err());
     let rebound = UdpSocket::bind(bound, 0).unwrap();
-    assert_eq!(rebound.local_addr().unwrap(), bound);
+    assert_eq!(rebound.address(), bound);
 }
 
 #[tokio::test]
@@ -477,7 +516,7 @@ async fn regular_socket_publishes_its_local_endpoint_and_candidate_and_withdraws
 
     let dock = isolated_dock();
     let socket = dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap();
-    let bound = socket.local_addr().unwrap();
+    let bound = socket.address();
     let endpoint = EndpointAddr::direct(bound);
     let book = qprotocol::ArcAddrBook::global();
     let peer = EndpointAddr::direct(SocketAddr::new(bound.ip(), 9));
@@ -514,7 +553,7 @@ async fn bootstrap_drives_mapping_publication_and_nat_candidate_discovery() {
     let (closed, mut closures) = tokio::sync::mpsc::unbounded_channel();
     dock.on_socket_closed(Arc::new(move |bound| closed.send(bound).unwrap()));
     let socket = dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap();
-    let bound = socket.local_addr().unwrap();
+    let bound = socket.address();
     let outer = SocketAddr::new("198.51.100.1".parse().unwrap(), bound.port());
     let changed = SocketAddr::new("127.0.0.2".parse().unwrap(), node.port() ^ 1);
     let book = qprotocol::ArcAddrBook::global();
@@ -670,7 +709,7 @@ async fn reception_error_cancels_pending_discovery_before_withdrawal() {
     };
     dock.bootstrap4([node4]);
     let socket = dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap();
-    let bound = socket.local_addr().unwrap();
+    let bound = socket.address();
     let mut bytes = [0; 512];
     let (len, _) = timeout(Duration::from_secs(1), server.recv_from(&mut bytes)).await.unwrap().unwrap();
     let Datagram::Stun(id, _) = be_datagram(bytes::BytesMut::from(&bytes[..len])).unwrap() else {
@@ -702,7 +741,7 @@ async fn temporary_sockets_do_not_start_discovery_or_publish_local_candidates() 
     };
     dock.bootstrap4([node]);
     let socket = dock.ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
-    let bound = socket.socket().local_addr().unwrap();
+    let bound = socket.socket().address();
     let mut bytes = [0; 512];
     assert!(timeout(Duration::from_millis(20), server.recv_from(&mut bytes)).await.is_err());
     assert_eq!(qprotocol::ArcAddrBook::global().try_get_nat_type(Link::new(bound, bound)), None);

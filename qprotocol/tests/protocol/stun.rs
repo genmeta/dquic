@@ -38,7 +38,7 @@ async fn new_transactions_do_not_overwrite_each_other() {
     let dock = isolated_dock(&protocol);
     let client = dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap();
     let server = UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap();
-    let link = Link::new(client.local_addr().unwrap(), server.local_addr().unwrap());
+    let link = Link::new(client.address(), server.address());
     let mut first = protocol.new_transaction();
     let mut second = protocol.new_transaction();
     assert_ne!(first.id(), second.id());
@@ -64,8 +64,8 @@ async fn transaction_retries_with_the_same_id_after_timeout() {
     let dock = Dock::new(topology);
     let client = dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap();
     let agent = dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap();
-    let client_addr = client.local_addr().unwrap();
-    let link = Link::new(client_addr, agent.local_addr().unwrap());
+    let client_addr = client.address();
+    let link = Link::new(client_addr, agent.address());
 
     let mut transaction = protocol.new_transaction();
     let transaction_id = transaction.id();

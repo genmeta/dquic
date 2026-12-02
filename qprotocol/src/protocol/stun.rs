@@ -185,7 +185,7 @@ impl StunProtocol {
             return Ok(());
         }
 
-        let bound = socket.local_addr()?;
+        let bound = socket.address();
         let config = self.change_servers.get(&bound).map(|entry| *entry.value());
         let source_addr = config.map_or(link.src, |config| config.outer_address);
         let changes = request.change_request().unwrap_or(0);
@@ -449,7 +449,13 @@ async fn send_datagram(socket: &UdpSocket, transaction_id: TransactionId, messag
     let buffer = encode_datagram(transaction_id, &message)?;
     let line = Line::new(link, Line::DEFAULT_TTL, None, buffer.len().min(u16::MAX as usize) as u16);
     let slices = [IoSlice::new(&buffer)];
-    if socket.send(&slices, line).await? == 1 {
+    let result = socket.send(&slices, line).await;
+    if let Err(error) = &result
+        && qudp::is_fetal(error)
+    {
+        crate::Dock::global().recycle(socket.address());
+    }
+    if result? == 1 {
         Ok(())
     } else {
         Err(io::Error::new(io::ErrorKind::WriteZero, "STUN socket sent zero datagrams"))

@@ -15,7 +15,7 @@ async fn receive_preserves_segment_boundaries_and_short_tails() -> io::Result<()
         let socket = UdpSocket::bind(bind.parse().unwrap(), 0)?;
         let peer = std::net::UdpSocket::bind(peer_bind)?;
         let other = std::net::UdpSocket::bind(peer_bind)?;
-        let destination = SocketAddr::new(peer.local_addr()?.ip(), socket.local_addr()?.port());
+        let destination = SocketAddr::new(peer.local_addr()?.ip(), socket.address().port());
         offload::send_segmented(&peer, destination, b"abcdEFGHij", 4)?;
         offload::send_segmented(&peer, destination, b"klmNOPqr", 3)?;
         other.send_to(b"ordinary", destination)?;
@@ -57,14 +57,14 @@ async fn truncated_gro_aggregate_is_discarded_and_later_datagrams_are_received()
         let peer = std::net::UdpSocket::bind(bind)?;
         let mut bytes = [0; 7];
         let mut lines = [Line::default()];
-        offload::send_segmented(&peer, socket.local_addr()?, b"firstotherend", 5)?;
+        offload::send_segmented(&peer, socket.address(), b"firstotherend", 5)?;
         {
             let mut buffers = [IoSliceMut::new(&mut bytes)];
             assert_eq!(socket.recvmsg(&mut buffers, &mut lines)?, 1);
             assert!(buffers[0].is_empty());
             assert_eq!(lines[0].seg_size, 5);
         }
-        peer.send_to(b"live", socket.local_addr()?)?;
+        peer.send_to(b"live", socket.address())?;
         let mut buffers = [IoSliceMut::new(&mut bytes)];
         assert_eq!(socket.recvmsg(&mut buffers, &mut lines)?, 1);
         assert_eq!(&buffers[0][..], b"live");

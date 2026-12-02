@@ -10,7 +10,7 @@ struct Network {
     client: Arc<UdpSocket>,
     _listener: UdpSocket,
     servers: [SocketAddr; 3],
-    local: SocketAddr,
+    sock_addr: SocketAddr,
     outer: SocketAddr,
 }
 
@@ -33,10 +33,10 @@ impl Network {
     fn new() -> Self {
         let protocol = Arc::new(StunProtocol::new());
         let client = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap());
-        let local = client.local_addr().unwrap();
-        protocol.register_socket(local, &client);
+        let sock_addr = client.address();
+        protocol.register_socket(sock_addr, &client);
         let listener = UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let port = listener.address().port();
         Self {
             protocol,
             client,
@@ -46,7 +46,7 @@ impl Network {
                 SocketAddr::from(([127, 0, 0, 2], port ^ 1)),
                 SocketAddr::from(([127, 0, 0, 3], port)),
             ],
-            local,
+            sock_addr,
             outer: "203.0.113.1:40000".parse().unwrap(),
         }
     }
@@ -91,7 +91,7 @@ impl Network {
                 }
                 if let Some(response) = &step.response {
                     self.protocol
-                        .on_datagram(&self.client, id, Message::Response(response.clone()), Link::new(self.local, step.source))
+                        .on_datagram(&self.client, id, Message::Response(response.clone()), Link::new(self.sock_addr, step.source))
                         .await
                         .unwrap();
                 } else {
@@ -130,7 +130,7 @@ async fn detects_cone_types_and_probes_third_server_last() {
             },
             network.binding(2, network.outer),
         ];
-        assert_eq!(network.run(network.protocol.detect_nat(network.local, network.servers[0]), steps).await.unwrap(), nat);
+        assert_eq!(network.run(network.protocol.detect_nat(network.sock_addr, network.servers[0]), steps).await.unwrap(), nat);
     }
 }
 
@@ -138,7 +138,7 @@ async fn detects_cone_types_and_probes_third_server_last() {
 async fn symmetric_nat_needs_only_two_mapping_probes() {
     let network = Network::new();
     let steps = vec![network.binding(0, network.outer), network.binding(1, "203.0.113.1:40001".parse().unwrap())];
-    assert_eq!(network.run(network.protocol.detect_nat(network.local, network.servers[0]), steps).await.unwrap(), NatType::Symmetric);
+    assert_eq!(network.run(network.protocol.detect_nat(network.sock_addr, network.servers[0]), steps).await.unwrap(), NatType::Symmetric);
 }
 
 #[tokio::test(start_paused = true)]
@@ -157,7 +157,7 @@ async fn detects_dynamic_mapping_and_unanswered_third_probe() {
                 last
             },
         ];
-        assert_eq!(network.run(network.protocol.detect_nat(network.local, network.servers[0]), steps).await.unwrap(), NatType::Dynamic);
+        assert_eq!(network.run(network.protocol.detect_nat(network.sock_addr, network.servers[0]), steps).await.unwrap(), NatType::Dynamic);
     }
 }
 
@@ -174,7 +174,7 @@ async fn invalid_third_server_topology_is_an_error() {
         second.response = Some(Response::with(vec![Attr::MappedAddress(network.outer), Attr::ChangedAddress(changed)]));
         assert!(
             network
-                .run(network.protocol.detect_nat(network.local, network.servers[0]), vec![network.binding(0, network.outer), second])
+                .run(network.protocol.detect_nat(network.sock_addr, network.servers[0]), vec![network.binding(0, network.outer), second])
                 .await
                 .is_err()
         );
@@ -184,8 +184,8 @@ async fn invalid_third_server_topology_is_an_error() {
 #[tokio::test(start_paused = true)]
 async fn cancelling_detection_removes_the_pending_transaction() {
     let network = Network::new();
-    assert!(timeout(Duration::from_millis(20), network.protocol.detect_nat(network.local, network.servers[0])).await.is_err());
+    assert!(timeout(Duration::from_millis(20), network.protocol.detect_nat(network.sock_addr, network.servers[0])).await.is_err());
     assert!(network.protocol.transactions.is_empty());
-    assert!(timeout(Duration::from_millis(20), network.protocol.detect_outer(network.local, network.servers[0])).await.is_err());
+    assert!(timeout(Duration::from_millis(20), network.protocol.detect_outer(network.sock_addr, network.servers[0])).await.is_err());
     assert!(network.protocol.transactions.is_empty());
 }

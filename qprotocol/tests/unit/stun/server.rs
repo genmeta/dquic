@@ -17,7 +17,7 @@ async fn configurations_follow_registration_identity() {
     let protocol = StunProtocol::new();
     let original = socket();
     let replacement = socket();
-    let bound = original.local_addr().unwrap();
+    let bound = original.address();
     protocol.register_socket(bound, &original);
     protocol.set_change_server(bound, config(bound)).unwrap();
     protocol.register_socket(bound, &original);
@@ -72,7 +72,7 @@ async fn response_address_uses_the_original_client_and_receiving_socket_configur
 
     for _ in 0..2 {
         let server = socket();
-        let bound = server.local_addr().unwrap();
+        let bound = server.address();
         let config = config(bound);
         // Register directly because this protocol test reads forwarded packets itself.
         protocol.register_socket(bound, &server);
@@ -82,8 +82,8 @@ async fn response_address_uses_the_original_client_and_receiving_socket_configur
             .on_datagram(
                 &server,
                 id,
-                Message::Request(Request::with_response_addr(client.local_addr().unwrap())),
-                Link::new(bound, intermediary.local_addr().unwrap()),
+                Message::Request(Request::with_response_addr(client.address())),
+                Link::new(bound, intermediary.address()),
             )
             .await
             .unwrap();
@@ -92,7 +92,7 @@ async fn response_address_uses_the_original_client_and_receiving_socket_configur
         };
         assert_eq!(received_id, id);
         assert_eq!(link.src, bound);
-        assert_eq!(response.map_addr().unwrap(), client.local_addr().unwrap());
+        assert_eq!(response.map_addr().unwrap(), client.address());
         assert_eq!(response.source_addr().unwrap(), config.outer_address);
         assert_eq!(response.changed_addr().unwrap(), config.change_address);
     }
@@ -105,13 +105,9 @@ async fn change_requests_forward_only_response_address_with_the_original_id() {
     let server = socket();
     let alternate = socket();
     let client = socket();
-    let bound = server.local_addr().unwrap();
+    let bound = server.address();
     // Simulate a public mapping while keeping all actual traffic on loopback.
-    let config = ChangeServer {
-        change_port: alternate.local_addr().unwrap().port(),
-        change_address: alternate.local_addr().unwrap(),
-        ..config(bound)
-    };
+    let config = ChangeServer { change_port: alternate.address().port(), change_address: alternate.address(), ..config(bound) };
     // Register directly because this protocol test reads forwarded packets itself.
     protocol.register_socket(bound, &server);
     protocol.set_change_server(bound, config).unwrap();
@@ -121,7 +117,7 @@ async fn change_requests_forward_only_response_address_with_the_original_id() {
         let mut request = change_request(flags);
         request.add_response_address("203.0.113.1:45000".parse().unwrap());
         let id = TransactionId::random();
-        protocol.on_datagram(&server, id, Message::Request(request), Link::new(bound, client.local_addr().unwrap())).await.unwrap();
+        protocol.on_datagram(&server, id, Message::Request(request), Link::new(bound, client.address())).await.unwrap();
         let target = if flags == CHANGE_IP {
             &server
         } else {
@@ -131,8 +127,8 @@ async fn change_requests_forward_only_response_address_with_the_original_id() {
             panic!("expected forwarded binding request");
         };
         assert_eq!(received_id, id);
-        assert_eq!(link, Link::new(bound, target.local_addr().unwrap()));
-        assert_eq!(request, Request::with_response_addr(client.local_addr().unwrap()));
+        assert_eq!(link, Link::new(bound, target.address()));
+        assert_eq!(request, Request::with_response_addr(client.address()));
     }
     no_response(&client).await;
 }

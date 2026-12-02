@@ -66,11 +66,11 @@ async fn unknown_receiving_address_is_dropped() {
     let outer = receiver();
     let pathway = Pathway::new(
         EndpointAddr::direct("127.0.0.1:4433".parse().unwrap()),
-        EndpointAddr::mediate(agent.local_addr().unwrap(), outer.local_addr().unwrap()),
+        EndpointAddr::mediate(agent.address(), outer.local_addr().unwrap()),
     );
     let payload = forward_payload(pathway);
     let protocol = ForwardProtocol::new();
-    protocol.serve(agent.local_addr().unwrap(), &agent);
+    protocol.serve(agent.address(), &agent);
 
     let unknown = Link::new("127.0.0.1:1".parse().unwrap(), "127.0.0.1:2".parse().unwrap());
     assert_eq!(protocol.on_datagram(unknown, pathway, payload).await.unwrap(), 0);
@@ -80,7 +80,7 @@ async fn unknown_receiving_address_is_dropped() {
 async fn destination_agent_forwards_to_outer() {
     let socket = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap());
     let outer = receiver();
-    let inner = socket.local_addr().unwrap();
+    let inner = socket.address();
     let agent = "127.0.0.1:4434".parse().unwrap();
     let pathway =
         Pathway::new(EndpointAddr::direct("127.0.0.1:4433".parse().unwrap()), EndpointAddr::mediate(agent, outer.local_addr().unwrap()));
@@ -102,7 +102,7 @@ async fn destination_agent_forwards_to_outer() {
 async fn intermediate_forwards_to_destination_agent() {
     let socket = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap());
     let agent = receiver();
-    let local = socket.local_addr().unwrap();
+    let sock_addr = socket.address();
     let pathway = Pathway::new(
         EndpointAddr::direct("127.0.0.1:4433".parse().unwrap()),
         EndpointAddr::mediate(agent.local_addr().unwrap(), "127.0.0.1:4435".parse().unwrap()),
@@ -110,33 +110,33 @@ async fn intermediate_forwards_to_destination_agent() {
     let payload = forward_payload(pathway);
     let encoded = payload.as_ref().to_vec();
     let protocol = ForwardProtocol::new();
-    protocol.serve(local, &socket);
+    protocol.serve(sock_addr, &socket);
 
-    let link = Link::new(local, "127.0.0.1:4433".parse().unwrap());
+    let link = Link::new(sock_addr, "127.0.0.1:4433".parse().unwrap());
     assert_eq!(protocol.on_datagram(link, pathway, payload).await.unwrap(), 1);
 
     let (received, source) = receive(&agent);
     assert_eq!(received, encoded);
-    assert_eq!(source, local);
+    assert_eq!(source, sock_addr);
 }
 
 #[tokio::test]
 async fn intermediate_forwards_to_direct_destination() {
     let socket = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap());
     let direct = receiver();
-    let local = socket.local_addr().unwrap();
+    let sock_addr = socket.address();
     let pathway = Pathway::new(EndpointAddr::direct("127.0.0.1:4433".parse().unwrap()), EndpointAddr::direct(direct.local_addr().unwrap()));
     let payload = forward_payload(pathway);
     let encoded = payload.as_ref().to_vec();
     let protocol = ForwardProtocol::new();
-    protocol.serve(local, &socket);
+    protocol.serve(sock_addr, &socket);
 
-    let link = Link::new(local, "127.0.0.1:4433".parse().unwrap());
+    let link = Link::new(sock_addr, "127.0.0.1:4433".parse().unwrap());
     assert_eq!(protocol.on_datagram(link, pathway, payload).await.unwrap(), 1);
 
     let (received, source) = receive(&direct);
     assert_eq!(received, encoded);
-    assert_eq!(source, local);
+    assert_eq!(source, sock_addr);
 }
 
 #[cfg(debug_assertions)]
@@ -145,16 +145,16 @@ async fn intermediate_forwards_to_direct_destination() {
 async fn inconsistent_destination_agent_panics() {
     let receiving = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap());
     let agent = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap());
-    let local = receiving.local_addr().unwrap();
+    let sock_addr = receiving.address();
     let pathway = Pathway::new(
         EndpointAddr::direct("127.0.0.1:4433".parse().unwrap()),
-        EndpointAddr::mediate(agent.local_addr().unwrap(), "127.0.0.1:4435".parse().unwrap()),
+        EndpointAddr::mediate(agent.address(), "127.0.0.1:4435".parse().unwrap()),
     );
     let payload = forward_payload(pathway);
     let protocol = ForwardProtocol::new();
-    protocol.serve(local, &receiving);
-    protocol.serve(agent.local_addr().unwrap(), &agent);
+    protocol.serve(sock_addr, &receiving);
+    protocol.serve(agent.address(), &agent);
 
-    let link = Link::new(local, "127.0.0.1:4433".parse().unwrap());
+    let link = Link::new(sock_addr, "127.0.0.1:4433".parse().unwrap());
     let _ = protocol.on_datagram(link, pathway, payload).await;
 }

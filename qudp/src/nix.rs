@@ -101,9 +101,9 @@ impl Io for UdpSocket {
         if ttl == self.ttl.load(Acquire) {
             return Ok(());
         }
-        let local = self.local_addr()?;
+        let sock_addr = self.address();
         let io = self.io.as_raw_fd();
-        let ret = match local.ip() {
+        let ret = match sock_addr.ip() {
             IpAddr::V4(_) => unsafe {
                 libc::setsockopt(
                     io,

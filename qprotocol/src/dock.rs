@@ -74,11 +74,26 @@ impl Dock {
         *self.factory.write().unwrap() = factory;
     }
 
-    /// Called after a regular socket's reception exits, with its actual bound address.
-    /// Temporary sockets do not invoke this callback.
+    /// Called when reception exits or a fatal send requests recycling, with the bound address.
+    /// Dropping a temporary socket does not invoke this callback.
     /// No Dock locks are held while the callback runs.
     pub fn on_socket_closed(&self, callback: Arc<CloseSocket>) {
         *self.recycle.write().unwrap() = callback;
+    }
+
+    /// Remove this binding and its protocol records, then notify the owner to recycle it.
+    pub fn recycle(&self, address: SocketAddr) {
+        let Entry::Occupied(entry) = self.sockets.entry(address) else {
+            return;
+        };
+        let socket = entry.get();
+        ArcAddrBook::global().del_sock_addr(address);
+        self.topology.quic().unregister_socket(socket);
+        self.topology.forward().unregister_socket(socket);
+        self.topology.stun().unregister_socket(address, socket);
+        entry.remove();
+        let callback = self.recycle.read().unwrap().clone();
+        callback(address);
     }
 
     pub fn topology(&self) -> &Arc<Topology> {
@@ -104,7 +119,7 @@ impl Dock {
     fn create_socket(self: &Arc<Self>, addr: SocketAddr, permanent: bool) -> io::Result<(Arc<UdpSocket>, AbortHandle)> {
         let factory = self.factory.read().unwrap().clone();
         let socket = Arc::new(factory(addr)?);
-        let sock_addr = socket.local_addr()?;
+        let sock_addr = socket.address();
         let entry = self.sockets.entry(sock_addr);
         if let Entry::Occupied(entry) = &entry
             && entry.get().upgrade().is_some()
@@ -162,6 +177,12 @@ impl Dock {
             if let Ok(Err(error)) = result {
                 tracing::error!(%sock_addr, %error, "UDP socket stopped");
             }
+            let Entry::Occupied(entry) = dock.sockets.entry(sock_addr) else {
+                return;
+            };
+            if !Weak::ptr_eq(entry.get(), &registered) {
+                return;
+            }
             if permanent {
                 addresses.del_sock_addr(sock_addr);
             }
@@ -169,8 +190,9 @@ impl Dock {
             if endpoint != directed {
                 topology.quic().unregister(directed, &receiving);
             }
+            topology.forward().unregister_socket(&registered);
             topology.stun().unregister_socket(sock_addr, &registered);
-            dock.sockets.remove(&sock_addr);
+            entry.remove();
             drop(receiving);
             if permanent {
                 let callback = dock.recycle.read().unwrap().clone();
@@ -201,7 +223,7 @@ async fn pave_out(
     agent: SocketAddr,
     endpoint: &mut EndpointAddr,
 ) -> io::Result<()> {
-    let sock_addr = socket.local_addr()?;
+    let sock_addr = socket.address();
     let directed = EndpointAddr::direct(sock_addr);
     // Routing failures can recover without replacing the socket.
     let fatal_socket_error = |error: &io::Error| {

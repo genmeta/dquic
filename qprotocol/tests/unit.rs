@@ -2,6 +2,8 @@
 
 include!("../src/protocol/stun.rs");
 
+use qprotocol::Dock;
+
 #[path = "../../qudp/tests/common/mod.rs"]
 mod common;
 

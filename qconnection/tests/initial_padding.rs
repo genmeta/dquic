@@ -23,8 +23,8 @@ async fn server_sends_server_hello_when_initial_padding_is_outside_the_packet() 
     common::quic_endpoint().listen(Scope::Loopback, |_| {}).unwrap();
     let server = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap(), common::loopback_ifindex()).unwrap());
     let client = UdpSocket::bind("127.0.0.1:0".parse().unwrap(), common::loopback_ifindex()).unwrap();
-    let local = EndpointAddr::direct(server.local_addr().unwrap());
-    let remote = EndpointAddr::direct(client.local_addr().unwrap());
+    let local = EndpointAddr::direct(server.address());
+    let remote = EndpointAddr::direct(client.address());
     QuicProtocol::global().register(local, &server).unwrap();
 
     let tls_client = common::anonymous_client();
@@ -60,12 +60,7 @@ async fn server_sends_server_hello_when_initial_padding_is_outside_the_packet() 
     assert!(packet.len() <= 600);
     packet.padding(&mut bytes, 600 - packet.len());
     packet.seal(&mut bytes[..600]);
-    QuicRouter::global().receive(
-        bytes,
-        Pathway::new(local, remote),
-        Link::new(server.local_addr().unwrap(), client.local_addr().unwrap()),
-        8,
-    );
+    QuicRouter::global().receive(bytes, Pathway::new(local, remote), Link::new(server.address(), client.address()), 8);
 
     let mut received_bytes = 0;
     let hello = tokio::time::timeout(Duration::from_secs(2), async {

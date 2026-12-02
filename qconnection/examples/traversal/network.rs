@@ -72,12 +72,12 @@ async fn scan(relay: Option<SocketAddr>) -> Result<Network, Error> {
                     println!(
                         "STUN: interface={}\n  Local:  {}\n  Public: {}\n  Relay:  {relay}",
                         socket.ifindex(),
-                        socket.local_addr()?,
+                        socket.address(),
                         endpoint.addr()
                     );
                     return Ok::<_, std::io::Error>(endpoint);
                 }
-                if Dock::global().find_socket(socket.local_addr()?).is_none() {
+                if Dock::global().find_socket(socket.address()).is_none() {
                     return Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "UDP reception stopped"));
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;

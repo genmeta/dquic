@@ -32,8 +32,8 @@ impl Io for UdpSocket {
         let Some(buffer) = bufs.first() else {
             return Ok(0);
         };
-        let local = self.local_addr()?;
-        if !line.src.ip().is_unspecified() && line.src != local {
+        let sock_addr = self.address();
+        if !line.src.ip().is_unspecified() && line.src != sock_addr {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "ESP-IDF source address must match the bound socket"));
         }
         let socket = SockRef::from(&self.io);
@@ -52,7 +52,7 @@ impl Io for UdpSocket {
         let (Some(buffer), Some(line)) = (bufs.first_mut(), lines.first_mut()) else {
             return Ok(0);
         };
-        let local = self.local_addr()?;
+        let sock_addr = self.address();
         let mut iovec = libc::iovec { iov_base: buffer.as_mut_ptr().cast(), iov_len: buffer.len() };
         let ((length, flags), source) = loop {
             // Address storage and the writable payload live through recvmsg. There is
@@ -84,7 +84,7 @@ impl Io for UdpSocket {
         } else {
             length.min(buffer.len())
         };
-        *line = Line { link: Link::new(source, local), ttl: 0, ecn: None, seg_size: length as u16 };
+        *line = Line { link: Link::new(source, sock_addr), ttl: 0, ecn: None, seg_size: length as u16 };
         // The new view is within the original exclusive payload slice. The old view
         // is immediately replaced and cannot be accessed again.
         *buffer = IoSliceMut::new(unsafe { std::slice::from_raw_parts_mut(buffer.as_mut_ptr(), length) });
@@ -96,7 +96,7 @@ impl Io for UdpSocket {
             return Ok(());
         }
         let socket = SockRef::from(&self.io);
-        if self.local_addr()?.is_ipv4() {
+        if self.address().is_ipv4() {
             socket.set_ttl_v4(ttl as u32)?;
         } else {
             socket.set_unicast_hops_v6(ttl as u32)?;

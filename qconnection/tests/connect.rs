@@ -60,7 +60,7 @@ impl Registration {
         let owner = Dock::global().ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
         let socket = owner.socket().clone();
         if publish {
-            ArcAddrBook::global().add_sock_addr(socket.local_addr().unwrap());
+            ArcAddrBook::global().add_sock_addr(socket.address());
         }
         Self(socket, Some(owner))
     }
@@ -68,7 +68,7 @@ impl Registration {
 
 impl Drop for Registration {
     fn drop(&mut self) {
-        ArcAddrBook::global().del_sock_addr(self.0.local_addr().unwrap());
+        ArcAddrBook::global().del_sock_addr(self.0.address());
         self.1.take();
     }
 }
@@ -99,10 +99,10 @@ async fn connect_case(anonymous: bool, alpn: &[u8]) {
             let _ = accepted.send(result);
         })
         .unwrap();
-    let server_name = format!("localhost:{}", server_socket.0.local_addr().unwrap().port());
+    let server_name = format!("localhost:{}", server_socket.0.address().port());
     let (send, records) = mpsc::unbounded();
     NameService::add(Arc::new(StreamingResolver { hostname: server_name.clone(), records: Mutex::new(Some(records)) }));
-    send.unbounded_send((qdns::Source::System, server_socket.0.local_addr().unwrap().into())).unwrap();
+    send.unbounded_send((qdns::Source::System, server_socket.0.address().into())).unwrap();
     let ((_, _, client_conn), (_, _, server_conn)) = timeout(Duration::from_secs(5), async {
         let connected = connect(anonymous, server_name, alpn).await.unwrap();
         let accepted = incoming.recv().await.unwrap();
@@ -304,10 +304,10 @@ async fn cancel_queued_connection() {
             let _ = send_accepted.send(result);
         })
         .unwrap();
-    let hostname = format!("localhost:{}", server_socket.0.local_addr().unwrap().port());
+    let hostname = format!("localhost:{}", server_socket.0.address().port());
     let (send, records) = mpsc::unbounded();
     NameService::add(Arc::new(StreamingResolver { hostname: hostname.clone(), records: Mutex::new(Some(records)) }));
-    send.unbounded_send((qdns::Source::System, server_socket.0.local_addr().unwrap().into())).unwrap();
+    send.unbounded_send((qdns::Source::System, server_socket.0.address().into())).unwrap();
     let mut connecting = Box::pin(connect(true, hostname, b"h3"));
     // Poll once to start the lifecycle, then leave the delivery receiver unpolled.
     let ready = Arc::new(WakeFlag(AtomicBool::new(false)));
@@ -347,7 +347,7 @@ async fn reject_wrong_server_identity() {
         .unwrap();
     let (send, records) = mpsc::unbounded();
     NameService::add(Arc::new(StreamingResolver { hostname: "wrong.test".into(), records: Mutex::new(Some(records)) }));
-    send.unbounded_send((qdns::Source::System, server_socket.0.local_addr().unwrap().into())).unwrap();
+    send.unbounded_send((qdns::Source::System, server_socket.0.address().into())).unwrap();
     assert!(timeout(Duration::from_secs(5), connect(true, "wrong.test".into(), b"h3")).await.unwrap().is_err());
     drop(send);
     assert!(!accepted.load(Ordering::SeqCst), "wrong-name handshake must not be accepted");
@@ -377,10 +377,10 @@ async fn reject_invalid_client_certificate() {
     for (id, value) in qbase::param::ClientParameters::default().iter() {
         client.set_parameters(Role::Client, *id, value.clone()).unwrap();
     }
-    let hostname = format!("localhost:{}", server_socket.0.local_addr().unwrap().port());
+    let hostname = format!("localhost:{}", server_socket.0.address().port());
     let (send, records) = mpsc::unbounded();
     NameService::add(Arc::new(StreamingResolver { hostname: hostname.clone(), records: Mutex::new(Some(records)) }));
-    send.unbounded_send((qdns::Source::System, server_socket.0.local_addr().unwrap().into())).unwrap();
+    send.unbounded_send((qdns::Source::System, server_socket.0.address().into())).unwrap();
     timeout(Duration::from_secs(5), async {
         if let Ok((_, _, connection)) = client.connect(hostname).await {
             // TLS can finish locally before the server rejects the client certificate.

@@ -102,7 +102,7 @@ async fn submitting_an_ack_only_packet_starts_the_connection_idle_timer() {
 
     let socket = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap());
     let peer = UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap();
-    let local = EndpointAddr::direct(socket.local_addr().unwrap());
+    let local = EndpointAddr::direct(socket.address());
     QuicProtocol::global().register(local, &socket).unwrap();
     let paths = crate::common::initial_paths_with_timeouts(
         Role::Server,
@@ -114,7 +114,7 @@ async fn submitting_an_ack_only_packet_starts_the_connection_idle_timer() {
         crate::common::handshake_facts(Role::Server, true),
     );
     let space = crate::common::initial_space(&paths.spaces);
-    let path = paths.add_path(Pathway::new(local, EndpointAddr::direct(peer.local_addr().unwrap())));
+    let path = paths.add_path(Pathway::new(local, EndpointAddr::direct(peer.address())));
     path.validation.grant().unwrap();
     paths.progress.on_initial_received(crate::common::cid_value(&paths.cid_registry.remote.apply_dcid()));
     paths.progress.on_path_selected(&paths, &path);
@@ -122,7 +122,7 @@ async fn submitting_an_ack_only_packet_starts_the_connection_idle_timer() {
     path.cc.on_pkt_rcvd(Epoch::Initial, 0, true);
     let start = Instant::now();
     let mut buffers = [BytesMut::zeroed(1500)];
-    let mut lines = [Line::new(Link::new(local.addr(), peer.local_addr().unwrap()), 64, None, 1500)];
+    let mut lines = [Line::new(Link::new(local.addr(), peer.address()), 64, None, 1500)];
     tokio::time::timeout(Duration::from_secs(1), peer.receive(&mut buffers, &mut lines)).await.unwrap().unwrap();
     let received = Instant::now();
     buffers[0].truncate(lines[0].seg_size as usize);
@@ -183,7 +183,7 @@ async fn closed_source_does_not_stop_sending_close_responses_before_termination(
 
     let socket = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap());
     let peer = UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap();
-    let local = EndpointAddr::direct(socket.local_addr().unwrap());
+    let local = EndpointAddr::direct(socket.address());
     QuicProtocol::global().register(local, &socket).unwrap();
     let paths = crate::common::initial_paths(
         Role::Client,
@@ -191,7 +191,7 @@ async fn closed_source_does_not_stop_sending_close_responses_before_termination(
         ConnectionId::from_slice(b"original"),
         keys(false),
     );
-    let path = paths.add_path(Pathway::new(local, EndpointAddr::direct(peer.local_addr().unwrap())));
+    let path = paths.add_path(Pathway::new(local, EndpointAddr::direct(peer.address())));
     paths.progress.on_initial_received(crate::common::cid_value(&paths.cid_registry.remote.apply_dcid()));
     paths.progress.on_path_selected(&paths, &path);
     let terminator = paths.terminator.clone();
@@ -210,7 +210,7 @@ async fn closed_source_does_not_stop_sending_close_responses_before_termination(
             }
         }
         let mut bytes = [BytesMut::zeroed(1500)];
-        let mut lines = [Line::new(Link::new(local.addr(), peer.local_addr().unwrap()), 64, None, 1500)];
+        let mut lines = [Line::new(Link::new(local.addr(), peer.address()), 64, None, 1500)];
         tokio::time::timeout(Duration::from_secs(1), peer.receive(&mut bytes, &mut lines)).await.unwrap().unwrap();
         bytes[0].truncate(lines[0].seg_size as usize);
         let ParsedPacket::Data(packet) = PacketReader::new(bytes[0].clone(), 8).next().unwrap().unwrap() else {
@@ -245,7 +245,7 @@ async fn sending_runs_again_when_woken_and_exits_on_path_failure() {
 
     let socket = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap());
     let peer = UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap();
-    let local = EndpointAddr::direct(socket.local_addr().unwrap());
+    let local = EndpointAddr::direct(socket.address());
     QuicProtocol::global().register(local, &socket).unwrap();
     let paths = crate::common::initial_paths_with_timeouts(
         Role::Client,
@@ -257,7 +257,7 @@ async fn sending_runs_again_when_woken_and_exits_on_path_failure() {
         crate::common::handshake_facts(Role::Client, false),
     );
     let space = crate::common::initial_space(&paths.spaces);
-    let path = paths.add_path(Pathway::new(local, EndpointAddr::direct(peer.local_addr().unwrap())));
+    let path = paths.add_path(Pathway::new(local, EndpointAddr::direct(peer.address())));
     paths.progress.on_initial_received(crate::common::cid_value(&paths.cid_registry.remote.apply_dcid()));
     paths.progress.on_path_selected(&paths, &path);
     for message in [b"first".as_slice(), b"second".as_slice()] {
@@ -265,7 +265,7 @@ async fn sending_runs_again_when_woken_and_exits_on_path_failure() {
         assert!(paths.entries.lock().unwrap().contains_key(&path.pathway));
         space.crypto.writer().write_all(message).await.unwrap();
         let mut bytes = [BytesMut::zeroed(1500)];
-        let mut lines = [Line::new(Link::new(local.addr(), peer.local_addr().unwrap()), 64, None, 1500)];
+        let mut lines = [Line::new(Link::new(local.addr(), peer.address()), 64, None, 1500)];
         tokio::time::timeout(Duration::from_secs(1), peer.receive(&mut bytes, &mut lines)).await.unwrap().unwrap();
         bytes[0].truncate(lines[0].seg_size as usize);
         let ParsedPacket::Data(packet) = PacketReader::new(bytes[0].clone(), 8).next().unwrap().unwrap() else {

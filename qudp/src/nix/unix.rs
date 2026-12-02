@@ -150,7 +150,7 @@ pub(super) fn recvmsg(socket: &UdpSocket, bufs: &mut [IoSliceMut<'_>], recv_line
             Err(e) => return Err(e.into()),
         }
     };
-    let local_port = socket.local_addr()?.port();
+    let local_port = socket.address().port();
     for index in 0..received {
         let header = &messages[index].msg_hdr;
         if header.msg_flags & libc::MSG_CTRUNC != 0 {

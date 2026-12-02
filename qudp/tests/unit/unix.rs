@@ -11,7 +11,7 @@ async fn batches_stop_at_eight_and_resume_without_duplicates() -> std::io::Resul
         let peer = std::net::UdpSocket::bind(bind)?;
         peer.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
         let socket = UdpSocket::bind(bind.parse().unwrap(), 0)?;
-        let line = Line::new(qbase::net::route::Link::new(socket.local_addr()?, peer.local_addr()?), 64, None, 1);
+        let line = Line::new(qbase::net::route::Link::new(socket.address(), peer.local_addr()?), 64, None, 1);
         let packets = std::array::from_fn::<_, 9, _>(|i| [i as u8]);
         let buffers = packets.each_ref().map(|packet| IoSlice::new(packet));
 
@@ -25,7 +25,7 @@ async fn batches_stop_at_eight_and_resume_without_duplicates() -> std::io::Resul
                 let mut bytes = [0; 4];
                 let (len, source) = peer.recv_from(&mut bytes)?;
                 assert_eq!(&bytes[..len], expected);
-                assert_eq!(source, socket.local_addr()?);
+                assert_eq!(source, socket.address());
             }
             peer.set_nonblocking(true)?;
             assert_eq!(peer.recv_from(&mut [0; 4]).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
@@ -43,7 +43,7 @@ async fn receive_batches_respect_buffer_and_metadata_capacity() -> std::io::Resu
             let socket = UdpSocket::bind(bind.parse().unwrap(), 0)?;
             let peer = std::net::UdpSocket::bind(bind)?;
             for index in 0..9 {
-                peer.send_to(&[index], socket.local_addr()?)?;
+                peer.send_to(&[index], socket.address())?;
             }
             let mut packets = [[0; 4]; 9];
             let mut buffers = packets.each_mut().map(|packet| IoSliceMut::new(packet));
@@ -57,7 +57,7 @@ async fn receive_batches_respect_buffer_and_metadata_capacity() -> std::io::Resu
                 for index in 0..count {
                     assert_eq!(&buffers[index][..lines[index].seg_size as usize], &[(first + index) as u8]);
                     assert_eq!(lines[index].src, peer.local_addr()?);
-                    assert_eq!(lines[index].dst, socket.local_addr()?);
+                    assert_eq!(lines[index].dst, socket.address());
                 }
                 first += count;
             }
@@ -73,8 +73,8 @@ async fn receive_preserves_empty_datagrams_and_discards_truncated_payloads() -> 
     for bind in ["127.0.0.1:0", "[::1]:0"] {
         let socket = UdpSocket::bind(bind.parse().unwrap(), 0)?;
         let peer = std::net::UdpSocket::bind(bind)?;
-        peer.send_to(b"", socket.local_addr()?)?;
-        peer.send_to(b"longer than the buffer", socket.local_addr()?)?;
+        peer.send_to(b"", socket.address())?;
+        peer.send_to(b"longer than the buffer", socket.address())?;
         let mut packets = [[0; 4]; 2];
         let mut buffers = packets.each_mut().map(|packet| IoSliceMut::new(packet));
         let mut lines = [Line::default(); 2];
@@ -85,7 +85,7 @@ async fn receive_preserves_empty_datagrams_and_discards_truncated_payloads() -> 
         assert!(buffers[1].is_empty());
         for line in lines {
             assert_eq!(line.src, peer.local_addr()?);
-            assert_eq!(line.dst, socket.local_addr()?);
+            assert_eq!(line.dst, socket.address());
         }
     }
     Ok(())
@@ -98,8 +98,8 @@ async fn packet_info_sends_batches_with_explicit_or_bound_source_addresses() {
             let peer = std::net::UdpSocket::bind(bind).unwrap();
             peer.set_read_timeout(Some(std::time::Duration::from_secs(1))).unwrap();
             let socket = UdpSocket::bind(bind.parse().unwrap(), index).unwrap();
-            let local = socket.local_addr().unwrap();
-            for source in [local, unspecified.parse().unwrap()] {
+            let sock_addr = socket.address();
+            for source in [sock_addr, unspecified.parse().unwrap()] {
                 let link = qbase::net::route::Link::new(source, peer.local_addr().unwrap());
                 let line = Line::new(link, 64, None, 5);
                 let buffers = [IoSlice::new(b"first"), IoSlice::new(b"other")];
@@ -108,7 +108,7 @@ async fn packet_info_sends_batches_with_explicit_or_bound_source_addresses() {
                     let mut bytes = [0; 16];
                     let (size, source) = peer.recv_from(&mut bytes).unwrap();
                     assert_eq!(&bytes[..size], expected);
-                    assert_eq!(source, local);
+                    assert_eq!(source, sock_addr);
                 }
             }
         }
@@ -120,7 +120,7 @@ async fn partial_batch_preserves_the_successful_prefix() -> std::io::Result<()> 
     for bind in ["127.0.0.1:0", "[::1]:0"] {
         let peer = tokio::net::UdpSocket::bind(bind).await?;
         let socket = UdpSocket::bind(bind.parse().unwrap(), 0)?;
-        let link = qbase::net::route::Link::new(socket.local_addr()?, peer.local_addr()?);
+        let link = qbase::net::route::Link::new(socket.address(), peer.local_addr()?);
         let line = Line::new(link, 64, None, 4);
         let oversized = vec![0; u16::MAX as usize + 1];
         let buffers = [IoSlice::new(b"live"), IoSlice::new(&oversized)];
@@ -129,7 +129,7 @@ async fn partial_batch_preserves_the_successful_prefix() -> std::io::Result<()> 
         let mut bytes = [0; 16];
         let (len, source) = tokio::time::timeout(std::time::Duration::from_secs(1), peer.recv_from(&mut bytes)).await??;
         assert_eq!(&bytes[..len], b"live");
-        assert_eq!(source, socket.local_addr()?);
+        assert_eq!(source, socket.address());
         assert_eq!(peer.try_recv_from(&mut bytes).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
     }
     Ok(())

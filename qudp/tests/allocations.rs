@@ -65,7 +65,7 @@ async fn sending_packet_info_batches_does_not_allocate() -> io::Result<()> {
             let socket = UdpSocket::bind(bind.parse().unwrap(), ifindex)?;
             let peer = std::net::UdpSocket::bind(peer_bind)?;
             peer.set_read_timeout(Some(Duration::from_secs(1)))?;
-            let line = Line::new(Link::new(socket.local_addr()?, peer.local_addr()?), 64, None, 4);
+            let line = Line::new(Link::new(socket.address(), peer.local_addr()?), 64, None, 4);
             let buffers = [IoSlice::new(b"live"); 8];
             for width in [1, 8] {
                 ALLOCATIONS.set(Some(0));
@@ -78,7 +78,7 @@ async fn sending_packet_info_batches_does_not_allocate() -> io::Result<()> {
                     let (len, source) = peer.recv_from(&mut bytes)?;
                     assert_eq!(&bytes[..len], b"live");
                     assert_eq!(source.ip(), peer.local_addr()?.ip());
-                    assert_eq!(source.port(), socket.local_addr()?.port());
+                    assert_eq!(source.port(), socket.address().port());
                 }
             }
         }
@@ -94,7 +94,7 @@ async fn gso_batches_split_payloads_without_allocating() -> io::Result<()> {
             let socket = UdpSocket::bind(bind.parse().unwrap(), ifindex)?;
             let peer = std::net::UdpSocket::bind(bind)?;
             peer.set_read_timeout(Some(Duration::from_secs(1)))?;
-            let line = Line::new(Link::new(socket.local_addr()?, peer.local_addr()?), 64, None, 5);
+            let line = Line::new(Link::new(socket.address(), peer.local_addr()?), 64, None, 5);
             let buffers = [IoSlice::new(b"firstother"), IoSlice::new(b"thirdfinal")];
 
             ALLOCATIONS.set(Some(0));
@@ -106,7 +106,7 @@ async fn gso_batches_split_payloads_without_allocating() -> io::Result<()> {
                 let mut bytes = [0; 16];
                 let (len, source) = peer.recv_from(&mut bytes)?;
                 assert_eq!(&bytes[..len], expected);
-                assert_eq!(source, socket.local_addr()?);
+                assert_eq!(source, socket.address());
             }
         }
     }
@@ -122,7 +122,7 @@ async fn receiving_packet_info_batches_does_not_allocate() -> io::Result<()> {
         {
             let socket = UdpSocket::bind(bind.parse().unwrap(), ifindex)?;
             let peers = [std::net::UdpSocket::bind(peer_bind)?, std::net::UdpSocket::bind(peer_bind)?];
-            let destination = std::net::SocketAddr::new(peers[0].local_addr()?.ip(), socket.local_addr()?.port());
+            let destination = std::net::SocketAddr::new(peers[0].local_addr()?.ip(), socket.address().port());
             let mut packets = [[0; 16]; 8];
             let mut buffers = packets.each_mut().map(|packet| IoSliceMut::new(packet));
             let mut lines = [Line::default(); 8];
@@ -161,7 +161,7 @@ async fn receiving_gro_batches_does_not_allocate() -> io::Result<()> {
         {
             let socket = UdpSocket::bind(bind.parse().unwrap(), ifindex)?;
             let peers = [std::net::UdpSocket::bind(peer_bind)?, std::net::UdpSocket::bind(peer_bind)?];
-            let destination = std::net::SocketAddr::new(peers[0].local_addr()?.ip(), socket.local_addr()?.port());
+            let destination = std::net::SocketAddr::new(peers[0].local_addr()?.ip(), socket.address().port());
             for width in [1, 8] {
                 for index in 0..width {
                     offload::send_segmented(&peers[index % 2], destination, &[index as u8; 13], 5)?;

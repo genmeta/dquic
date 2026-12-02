@@ -339,10 +339,10 @@ where
     }
 
     async fn dynamic_socket(&self, source: &UdpSocket) -> io::Result<(EphemeralSocket, SocketAddr)> {
-        let mut target = source.local_addr()?;
+        let mut target = source.address();
         target.set_port(0);
         let ephemeral = Dock::global().ephemeral_socket(target)?;
-        let sock_addr = ephemeral.socket().local_addr()?;
+        let sock_addr = ephemeral.socket().address();
         let topology = Dock::global().topology();
         let server = match sock_addr {
             SocketAddr::V4(_) => topology.stun().stun_servers4().first().copied().map(SocketAddr::V4),
@@ -359,7 +359,7 @@ where
     }
 
     fn retain_temporary(&self, socket: EphemeralSocket) -> io::Result<()> {
-        let sock_addr = socket.socket().local_addr()?;
+        let sock_addr = socket.socket().address();
         self.0.temporary_sockets.insert(EndpointAddr::direct(sock_addr), socket);
         Ok(())
     }
@@ -387,7 +387,7 @@ where
         let socket = Dock::global()
             .find_socket(local.link.src)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "local socket unavailable"))?;
-        let link = Link::new(socket.local_addr()?, dst);
+        let link = Link::new(socket.address(), dst);
         let mut now = PunchMeNowFrame::new(id.local_seq, id.remote_seq, *local.frame, local.frame.tire(), local_nat);
 
         match (local_nat, remote_nat) {
@@ -395,7 +395,7 @@ where
             (_, FullCone) => self.retry_hello(&socket, link, id, &tx, true).await,
             (Dynamic, Symmetric) => {
                 let (temporary, outer) = self.dynamic_socket(&socket).await?;
-                let temp_addr = temporary.socket().local_addr()?;
+                let temp_addr = temporary.socket().address();
                 let temp_socket = temporary.socket().clone();
                 let temp_endpoint = EndpointAddr::direct(temp_addr);
                 self.retain_temporary(temporary)?;
@@ -426,7 +426,7 @@ where
             }
             (Dynamic, _) => {
                 let (temporary, outer) = self.dynamic_socket(&socket).await?;
-                let temp_addr = temporary.socket().local_addr()?;
+                let temp_addr = temporary.socket().address();
                 let temp_socket = temporary.socket().clone();
                 let temp_endpoint = EndpointAddr::direct(temp_addr);
                 self.retain_temporary(temporary)?;
@@ -473,7 +473,7 @@ where
         let socket = Dock::global()
             .find_socket(local.link.src)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "local socket unavailable"))?;
-        let link = Link::new(socket.local_addr()?, remote.address());
+        let link = Link::new(socket.address(), remote.address());
         let now = PunchMeNowFrame::new(id.local_seq, id.remote_seq, *local.frame, local.frame.tire(), local_nat);
         if matches!((local_nat, remote_nat), (Blocked, _) | (_, Blocked) | (Symmetric, Symmetric)) {
             return Err(io::Error::other("unsupported NAT pair"));

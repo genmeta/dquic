@@ -41,17 +41,17 @@ impl Socket {
     }
 
     fn endpoint(&self) -> EndpointAddr {
-        self.0.local_addr().unwrap().into()
+        self.0.address().into()
     }
 
     fn publish(&self) {
-        let bound = self.0.local_addr().unwrap();
+        let bound = self.0.address();
         ArcAddrBook::global().add_sock_addr(bound);
         ArcAddrBook::global().add_candidate(Link::new(bound, bound), NatType::FullCone);
     }
 
     fn withdraw(&mut self) {
-        ArcAddrBook::global().del_sock_addr(self.0.local_addr().unwrap());
+        ArcAddrBook::global().del_sock_addr(self.0.address());
         self.1.take();
     }
 }
@@ -159,7 +159,7 @@ async fn connect(server_socket: &Socket) -> (Peer, Peer) {
     let tick = qconnection::recv::tick(paths.clone());
     let growing = client_growing(
         initial_space,
-        format!("localhost:{}", server_socket.0.local_addr().unwrap().port()),
+        format!("localhost:{}", server_socket.0.address().port()),
         parameters,
         paths.clone(),
         received,
@@ -300,9 +300,9 @@ async fn added_address_punches_validates_and_keeps_the_stream_alive_after_old_so
 
     // Remove the old socket, not the Path. Its sender must detect the failure itself.
     old_socket.withdraw();
-    assert!(wait_for(|| Dock::global().find_socket(old_socket.0.local_addr().unwrap()).is_none()).await);
+    assert!(wait_for(|| Dock::global().find_socket(old_socket.0.address()).is_none()).await);
     assert!(QuicProtocol::global().find_socket(old_socket.endpoint()).is_none());
-    assert!(Dock::global().find_socket(old_socket.0.local_addr().unwrap()).is_none());
+    assert!(Dock::global().find_socket(old_socket.0.address()).is_none());
     let payload: Vec<_> = (0..64 * 1024).map(|i| (i % 251) as u8).collect();
     if let Err(error) = echo(&mut client_stream, &mut server_stream, &payload).await {
         panic!(
