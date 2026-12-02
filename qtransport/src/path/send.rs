@@ -60,8 +60,10 @@ impl Path {
             let buffer = &mut datagram.bytes;
             let length = credit.map_or(1200, |credit| 1200.min(credit.saturating_sub(overhead)));
             buffer.resize(length, 0);
-            let (size, packets) =
-                self.spaces.poll_dump(cx, &self.cc, overhead, dcid, buffer.as_mut(), packet_content, frames, &mut sources);
+            let allow_small_validation = credit.is_some_and(|credit| credit.saturating_sub(overhead) < 1200);
+            let (size, packets) = self.spaces.poll_dump(
+                cx, &self.cc, overhead, dcid, buffer.as_mut(), packet_content, allow_small_validation, frames, &mut sources,
+            );
             datagram.packets.extend(packets);
             buffer.truncate(size);
             if size == 0 {
@@ -126,7 +128,7 @@ impl Path {
                     && datagrams[first..]
                         .iter()
                         .flat_map(|datagram| &datagram.packets)
-                        .any(|meta| meta.content == PacketContent::EffectivePayload)
+                        .any(|meta| meta.content.is_effective_payload())
                 {
                     return Poll::Ready(Ok(None));
                 }

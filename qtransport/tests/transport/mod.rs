@@ -414,6 +414,51 @@ fn header_protection_padding_obeys_quota_and_the_write_window() {
     }
 }
 
+#[tokio::test]
+async fn validation_waits_for_padding_budget_without_blocking_later_sources() {
+    use qbase::frame::PathChallengeFrame;
+    use qcongestion::Transport as _;
+    use qtransport::space::Encapsulate;
+
+    for (quota, length, offset, allow_small, fits) in [
+        (1199, 1200, 0, false, false),
+        (1200, 1199, 0, false, false),
+        (1200, 1200, 0, false, true),
+        (800, 1200, 400, false, true),
+        (799, 1200, 400, false, false),
+        (1200, 384, 0, true, true),
+        (1200, 384, 0, false, false),
+    ] {
+        let [(_client, transport, path), _] = pair(1);
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        path.cc.prepare_burst_budget(&mut cx).unwrap();
+        path.cc.on_pkt_sealed(path.cc.send_quota() - quota);
+        let mut source = (Epoch::Data, Some(PathChallengeFrame::from_slice(&[7; 8])));
+        let mut borrowed = &mut source;
+        let mut recorded = Vec::new();
+        let mut bytes = vec![0; length];
+        let mut datagram = std::io::Cursor::new(bytes.as_mut_slice());
+        datagram.set_position(offset as u64);
+        let result = transport.data.poll_dump(
+            &mut cx,
+            &path.cc,
+            ConnectionId::from_slice(b"original"),
+            &mut datagram,
+            PacketContent::EffectivePayload,
+            allow_small,
+            &mut recorded,
+            &mut [&mut borrowed, &mut PingFrame],
+        );
+        let Poll::Ready((Some(packet), size)) = result else { panic!("later PING must still fit") };
+        assert_eq!(source.1.is_none(), fits);
+        assert_eq!(packet.meta.content == PacketContent::PathValidate, fits);
+        assert_eq!(offset + size == 1200, fits && !allow_small);
+        assert_eq!(datagram.position() as usize, offset + size);
+        assert!(size <= quota && offset + size <= length);
+        assert!(recorded.is_empty());
+    }
+}
+
 // Router tests only inspect headers; payload authentication belongs to the receive engine.
 fn initial_datagram(cid: ConnectionId, size: usize) -> BytesMut {
     use qbase::{

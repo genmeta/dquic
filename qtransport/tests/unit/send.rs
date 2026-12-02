@@ -87,13 +87,13 @@ async fn inactive_paths_keep_acks_and_heartbeats_without_consuming_payload() {
         path.cc.do_tick().unwrap();
         assert!(matches!(poll_collect(&path, &mut datagrams, &mut frames, &mut cx), Poll::Ready(Ok(1))));
         for meta in metadata(&datagrams) {
-            assert_ne!(meta.content, PacketContent::EffectivePayload);
+            assert!(!meta.content.is_effective_payload());
         }
         assert!(metadata(&datagrams).any(|meta| meta.content == PacketContent::JustPing));
         path.refresh(&mut datagrams, &mut frames);
         path.enable();
         assert!(matches!(poll_collect(&path, &mut datagrams, &mut frames, &mut cx), Poll::Ready(Ok(1))));
-        assert!(metadata(&datagrams).any(|meta| meta.content == PacketContent::EffectivePayload));
+        assert!(metadata(&datagrams).any(|meta| meta.content.is_effective_payload()));
         assert!(data.spaces.data.streams.fresh_bytes() < b"queued stream".len());
         path.refresh(&mut datagrams, &mut frames);
         path.disable();
@@ -1311,6 +1311,10 @@ async fn path_validation_respects_small_amplification_credit() {
                     assert_eq!(size, 1200);
                 }
                 let journal = mature.spaces.data.sent_journal.lock_guard();
+                assert_eq!(
+                    datagram_metadata(&datagrams[0], Epoch::Data).unwrap().content,
+                    qbase::packet::PacketContent::PathValidate
+                );
                 assert!(journal.packet(datagram_metadata(&datagrams[0], Epoch::Data).unwrap().pn).unwrap().in_flight);
                 assert!(super::take_validation_frames(&path).is_empty(), "validation frame was not encoded");
             }

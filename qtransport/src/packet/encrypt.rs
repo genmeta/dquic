@@ -45,16 +45,23 @@ impl<K: Seal> Packet<K> {
         }
         let tag = self.keys.tag_len();
         let offset = datagram.position() as usize;
+        let long = matches!(self.header.get_type(), Type::Long(_));
+        let pn_offset = self.header.size() + if long { 2 } else { 0 };
+        let required = pn_offset + 4 + 16;
         let mut bytes = &mut datagram.get_mut()[offset + self.cursor..];
+        let capacity = self.cursor + bytes.len();
+        if capacity < required {
+            return Poll::Ready((0, 0));
+        }
+        // A congestion-controlled packet must also have credit for sample padding.
+        let credit = if credit < required { 0 } else { credit };
         let mut buffer = PacketBuffer::new(&mut bytes, credit, frames, self.header.get_type(), self.cursor, tag);
         buffer.meta = self.meta;
-        buffer.scope(1200usize.saturating_sub(offset));
         if self.cursor == 0 && !buffer.begin(&self.header, self.pn.1) {
             return Poll::Ready((0, 0));
         }
         let result = buffer.assemble(cx, packet_content, sources);
         if matches!(result, Poll::Ready(n) if n > 0) {
-            let required = buffer.pn_offset() + 4 + 16;
             let padding = required.saturating_sub(buffer.written() + tag);
             assert!(padding <= buffer.remaining_mut(), "packet padding exceeds write window");
             if padding > 0 {
@@ -62,13 +69,12 @@ impl<K: Seal> Packet<K> {
                 buffer.meta.record(&Frame::Padding(PaddingFrame));
             }
         }
-        let min_size = buffer.min_size();
         self.cursor = buffer.written();
         self.meta = buffer.meta;
         self.finished = buffer.is_finished();
         result.map(|n| {
             if n > 0 {
-                (self.len(), min_size)
+                (self.len(), required)
             } else {
                 (0, 0)
             }

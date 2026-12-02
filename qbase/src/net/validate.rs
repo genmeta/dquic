@@ -16,7 +16,7 @@ use crate::{
         io::{ReceiveFrame, SendFrame},
     },
     net::route::Pathway,
-    packet::{Package, PacketBuffer, Type},
+    packet::{Package, PacketBuffer, PacketContent, Type},
 };
 
 /// Minimum amplification credit required to resume sending.
@@ -41,6 +41,10 @@ impl PathValidateFrames {
 }
 
 impl<B: BufMut + ?Sized> Package<B> for PathValidateFrames {
+    fn content(&self) -> PacketContent {
+        PacketContent::PathValidate
+    }
+
     fn belongs_to(&self, packet_type: Type) -> bool {
         matches!(packet_type, Type::Short(_))
     }
@@ -302,14 +306,15 @@ impl Validation {
 }
 
 impl<B: BufMut + ?Sized> Package<B> for Validation {
+    fn content(&self) -> PacketContent {
+        PacketContent::PathValidate
+    }
+
     fn belongs_to(&self, packet_type: Type) -> bool {
         matches!(packet_type, Type::Short(_))
     }
 
     fn poll_dump(&mut self, cx: &mut Context<'_>, buffer: &mut PacketBuffer<'_, B>) -> Poll<usize> {
-        if matches!(self.credit(), Ok(Some(credit)) if credit < 1200) {
-            buffer.scope(0);
-        }
         match self {
             Self::Validating { frames, .. } | Self::Validated { frames, .. } => frames.poll_dump(cx, buffer),
             Self::Cancelled { .. } => Poll::Ready(0),
@@ -509,6 +514,10 @@ impl ReceiveFrame<PathResponseFrame> for ArcValidation {
 }
 
 impl<B: BufMut + ?Sized> Package<B> for ArcValidation {
+    fn content(&self) -> PacketContent {
+        PacketContent::PathValidate
+    }
+
     fn belongs_to(&self, packet_type: Type) -> bool {
         matches!(packet_type, Type::Short(_))
     }

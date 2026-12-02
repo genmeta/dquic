@@ -81,6 +81,16 @@ fn heartbeat(defer: u64, interval: u64) -> Heartbeat {
 }
 
 #[tokio::test(start_paused = true)]
+async fn path_validation_starts_and_extends_heartbeat() {
+    let mut heartbeat = heartbeat(30, 10);
+    heartbeat.on_sent_at(PacketContent::PathValidate, Instant::now());
+    tokio::time::advance(Duration::from_secs(5)).await;
+    assert_eq!(heartbeat.time_to_heartbeat(), Duration::from_secs(5));
+    heartbeat.on_rcvd_at(PacketContent::PathValidate, Instant::now());
+    assert_eq!(heartbeat.time_to_heartbeat(), Duration::from_secs(10));
+}
+
+#[tokio::test(start_paused = true)]
 async fn revising_idle_timeout_only_wakes_when_the_interval_shortens() {
     let mut heartbeat = heartbeat(60, 10);
     heartbeat.on_sent_at(PacketContent::EffectivePayload, Instant::now());

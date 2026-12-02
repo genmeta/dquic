@@ -3,8 +3,37 @@ use std::task::{Context, Poll, Waker};
 use bytes::{BufMut, BytesMut};
 use qbase::{
     frame::*,
-    packet::{GetType, OneRttHeader, PacketNumber, assemble::*},
+    packet::{GetType, OneRttHeader, assemble::*},
 };
+
+#[test]
+fn path_validation_content_survives_mixed_frames_in_either_order() {
+    use qbase::packet::PacketContent;
+
+    assert!(PacketContent::PathValidate > PacketContent::EffectivePayload);
+    assert!(PacketContent::PathValidate.is_effective_payload());
+    assert!(PacketContent::PathValidate.is_ack_eliciting());
+    for validation in [FrameType::PathChallenge, FrameType::PathResponse] {
+        for other in [
+            FrameType::Ack(Ecn::None),
+            FrameType::Padding,
+            FrameType::Ping,
+            FrameType::Crypto,
+            FrameType::Stream(Offset::Zero, Len::Explicit, Fin::No),
+        ] {
+            for frames in [[validation, other], [other, validation]] {
+                let mut sent = PacketContent::default();
+                let mut received = PacketContent::default();
+                for frame in frames {
+                    sent += frame;
+                    received += PacketContent::from(frame);
+                }
+                assert_eq!(sent, PacketContent::PathValidate);
+                assert_eq!(received, sent);
+            }
+        }
+    }
+}
 
 #[test]
 fn metadata_accounts_for_unrecorded_frames_and_stops_after_close() {
@@ -77,25 +106,4 @@ fn ack_bypasses_zero_quota_but_ping_charges_the_entire_packet() {
     let mut writer = (&mut bytes).limit(1200 - 16);
     let mut buffer = PacketBuffer::new(&mut writer, 32, &mut frames, ty, 16, 16);
     assert!(matches!(PingFrame.poll_dump(&mut cx, &mut buffer), Poll::Ready(0)));
-}
-
-#[test]
-fn validation_waits_for_padding_quota_before_consuming_the_frame() {
-    let mut bytes = [0; 1200];
-    let mut frames = Vec::new();
-    let header = OneRttHeader::new(Default::default(), Default::default());
-    let mut source = Some(PathChallengeFrame::random());
-    let mut cx = Context::from_waker(Waker::noop());
-    for quota in [1199, 1200] {
-        let mut writer = bytes.as_mut_slice();
-        let mut buffer = PacketBuffer::new(&mut writer, quota, &mut frames, header.get_type(), 0, 16);
-        buffer.scope(1200);
-        assert!(buffer.begin(&header, PacketNumber::U8(0)));
-        assert_eq!(source.poll_dump(&mut cx, &mut buffer), Poll::Ready(usize::from(quota == 1200)));
-        assert_eq!(source.is_none(), quota == 1200);
-        assert!(buffer.frames.is_empty());
-        if quota == 1200 {
-            assert_eq!(buffer.min_size(), 1200);
-        }
-    }
 }
