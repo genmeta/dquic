@@ -320,7 +320,7 @@ fn encode_packet<const N: usize>(
         &mut Context::from_waker(std::task::Waker::noop()),
         &mut std::io::Cursor::new(bytes.as_mut()),
         quota,
-        PacketContent::EffectivePayload,
+        PacketContent::PathValidate,
         frames,
         &mut sources.map(|source| source as &mut dyn Package<&mut [u8]>),
     );
@@ -415,21 +415,24 @@ fn header_protection_padding_obeys_quota_and_the_write_window() {
 }
 
 #[tokio::test]
-async fn validation_waits_for_padding_budget_without_blocking_later_sources() {
+async fn address_validation_uses_available_budget_without_forcing_padding() {
     use qbase::frame::PathChallengeFrame;
     use qcongestion::Transport as _;
-    use qtransport::space::Encapsulate;
+    use qtransport::space::ArcSpaces;
 
-    for (quota, length, offset, allow_small, fits) in [
-        (1199, 1200, 0, false, false),
-        (1200, 1199, 0, false, false),
-        (1200, 1200, 0, false, true),
-        (800, 1200, 400, false, true),
-        (799, 1200, 400, false, false),
-        (1200, 384, 0, true, true),
-        (1200, 384, 0, false, false),
+    for (quota, length, fits) in [
+        (1199, 1200, true),
+        (1200, 1199, true),
+        (1200, 1200, true),
+        (800, 1200, true),
+        (1200, 384, true),
+        (300, 384, true),
+        (29, 1200, false),
     ] {
         let [(_client, transport, path), _] = pair(1);
+        let spaces = ArcSpaces::default();
+        spaces.retire(Epoch::Handshake);
+        spaces.add(transport.data.clone());
         let mut cx = Context::from_waker(std::task::Waker::noop());
         path.cc.prepare_burst_budget(&mut cx).unwrap();
         path.cc.on_pkt_sealed(path.cc.send_quota() - quota);
@@ -437,26 +440,64 @@ async fn validation_waits_for_padding_budget_without_blocking_later_sources() {
         let mut borrowed = &mut source;
         let mut recorded = Vec::new();
         let mut bytes = vec![0; length];
-        let mut datagram = std::io::Cursor::new(bytes.as_mut_slice());
-        datagram.set_position(offset as u64);
-        let result = transport.data.poll_dump(
+        let (size, packets) = spaces.poll_dump(
             &mut cx,
             &path.cc,
+            0,
             ConnectionId::from_slice(b"original"),
-            &mut datagram,
-            PacketContent::EffectivePayload,
-            allow_small,
+            &mut bytes,
+            PacketContent::PathValidate,
             &mut recorded,
             &mut [&mut borrowed, &mut PingFrame],
         );
-        let Poll::Ready((Some(packet), size)) = result else { panic!("later PING must still fit") };
+        assert_eq!(packets.len(), 1, "later PING must still fit");
         assert_eq!(source.1.is_none(), fits);
-        assert_eq!(packet.meta.content == PacketContent::PathValidate, fits);
-        assert_eq!(offset + size == 1200, fits && !allow_small);
-        assert_eq!(datagram.position() as usize, offset + size);
-        assert!(size <= quota && offset + size <= length);
+        assert_eq!(packets[0].content == PacketContent::PathValidate, fits);
+        assert!(size < 1200);
+        assert!(size <= quota.min(length));
         assert!(recorded.is_empty());
     }
+}
+
+#[tokio::test]
+async fn address_validation_coalesces_without_forcing_minimum_mtu() {
+    use qbase::frame::PathChallengeFrame;
+    use qtransport::{
+        keys::ArcKeys,
+        space::{ArcSpaces, HandshakeSpace},
+    };
+    use tokio::io::AsyncWriteExt;
+
+    let [(_client, transport, path), _] = pair(1);
+    let handshake = Arc::new(HandshakeSpace::new(
+        Default::default(),
+        ArcKeys::new(Arc::new(fixed_keys())),
+        confirmed_handshake(Role::Client),
+    ));
+    handshake.crypto.writer().write_all(b"handshake").await.unwrap();
+    let spaces = ArcSpaces::default();
+    spaces.retire(Epoch::Initial);
+    spaces.add(handshake);
+    spaces.add(transport.data.clone());
+    let mut source = Some(PathChallengeFrame::from_slice(&[7; 8]));
+    let mut bytes = [0; 1200];
+    let (size, packets) = spaces.poll_dump(
+        &mut Context::from_waker(std::task::Waker::noop()),
+        &path.cc,
+        0,
+        ConnectionId::from_slice(b"original"),
+        &mut bytes,
+        PacketContent::PathValidate,
+        &mut Vec::new(),
+        &mut [&mut source],
+    );
+    assert!(source.is_none());
+    assert!(size < 1200);
+    assert_eq!(packets.len(), 2);
+    assert_eq!(packets[0].epoch(), Epoch::Handshake);
+    assert_eq!(packets[1].content, PacketContent::PathValidate);
+    assert_eq!(packets[0].pktlen + packets[1].pktlen, size);
+    assert!(packets[1].pktlen < 1200);
 }
 
 // Router tests only inspect headers; payload authentication belongs to the receive engine.
@@ -1396,17 +1437,18 @@ async fn path_validation_replies_on_ingress_and_allows_data_within_credit() {
     let mut cs = Sender::new(ct.clone(), cp.clone());
     let mut ss = Sender::new(st.clone(), sp.clone());
     let challenge = emit(&mut cs);
-    assert_eq!(challenge.len(), 1200);
+    assert!(challenge.len() < 1200);
     assert_eq!(sp.validation.credit().unwrap(), Some(0));
     receive(&st, &sp, &challenge);
     let (_, mut reader) = server.accept_uni_stream().await.unwrap();
     let response = emit(&mut ss);
-    assert_eq!(response.len(), 1200);
-    assert_eq!(sp.validation.credit().unwrap(), Some(2400));
+    assert!(response.len() < 1200);
+    assert_eq!(sp.validation.credit().unwrap(), Some(challenge.len() * 3 - response.len()));
     receive(&ct, &cp, &response);
     assert_eq!(waiting.await.unwrap(), Some(challenge_frame.into()));
     cp.validation.grant().unwrap();
     assert!(cp.validation.is_validated());
+    assert!(!cp.validation.is_min_mtu_validated());
     use tokio::io::AsyncReadExt;
     let mut body = [0; 9];
     reader.read_exact(&mut body).await.unwrap();

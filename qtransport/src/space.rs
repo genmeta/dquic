@@ -278,7 +278,6 @@ where
 pub trait Encapsulate: Transmit {
     fn packet(&self, dcid: ConnectionId) -> Option<Packet>;
 
-    /// `allow_small_validation` applies only when anti-amplification prevents a 1200-byte datagram.
     #[allow(clippy::too_many_arguments)]
     fn poll_dump(
         &self,
@@ -287,7 +286,6 @@ pub trait Encapsulate: Transmit {
         dcid: ConnectionId,
         datagram: &mut Cursor<&mut [u8]>,
         packet_content: PacketContent,
-        _allow_small_validation: bool,
         frames: &mut Vec<GuaranteedFrame>,
         sources: &mut [&mut dyn for<'b> Package<&'b mut [u8]>],
     ) -> Poll<(Option<Packet>, usize)> {

@@ -101,10 +101,7 @@ impl<B: BufMut + ?Sized> Assemble for PacketBuffer<'_, B> {
         sources.sort_by_key(|source| std::cmp::Reverse(source.priority()));
         let start = self.meta.nframes;
         let mut result = Poll::Pending;
-        for source in sources
-            .iter_mut()
-            .filter(|source| source.belongs_to(packet_type) && (packet_content.is_effective_payload() || source.content() <= packet_content))
-        {
+        for source in sources.iter_mut().filter(|source| source.belongs_to(packet_type) && source.content() <= packet_content) {
             if self.finished {
                 break;
             }

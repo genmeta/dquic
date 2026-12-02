@@ -382,13 +382,52 @@ fn exemption_grants_unlimited_credit_and_revalidation_revokes_it() {
     validation.recv_frame(challenge(7)).unwrap();
     validation.exempt().unwrap();
     assert!(validation.is_validated());
+    assert!(!validation.is_min_mtu_validated());
     validation.on_received(usize::MAX);
     validation.on_sent(usize::MAX);
     assert!(matches!(credit(&validation), Poll::Ready(Ok(None))));
     validation.revalidate(|| {}, || {}).unwrap();
     assert!(!validation.is_validated());
+    assert!(!validation.is_min_mtu_validated());
     assert!(credit(&validation).is_pending());
     assert_eq!(dump(&mut validation, 64, Waker::noop()).1, vec![Frame::PathResponse(challenge(7).into())]);
+}
+
+#[test]
+fn minimum_mtu_validation_is_shared_and_does_not_grant_address_credit() {
+    let validation = ArcValidation::new();
+    let shared = validation.clone();
+    shared.on_min_mtu_validated().unwrap();
+    assert!(validation.is_min_mtu_validated());
+    assert!(!validation.is_validated());
+    assert_eq!(validation.credit().unwrap(), Some(0));
+    assert!(validation.is_blocking());
+
+    validation.grant().unwrap();
+    assert!(shared.is_validated());
+    assert!(shared.is_min_mtu_validated());
+    assert_eq!(shared.credit().unwrap(), None);
+}
+
+#[test]
+fn revalidation_and_cancellation_clear_both_validation_results() {
+    for cancel in [false, true] {
+        let validation = ArcValidation::new();
+        validation.grant().unwrap();
+        assert!(!validation.is_min_mtu_validated());
+        validation.on_min_mtu_validated().unwrap();
+        assert!(validation.is_validated());
+        assert!(validation.is_min_mtu_validated());
+        if cancel {
+            validation.cancel();
+            assert!(validation.on_min_mtu_validated().is_err());
+        } else {
+            validation.revalidate(|| {}, || {}).unwrap();
+            assert_eq!(validation.credit().unwrap(), Some(0));
+        }
+        assert!(!validation.is_validated());
+        assert!(!validation.is_min_mtu_validated());
+    }
 }
 
 #[test]
@@ -626,7 +665,7 @@ fn assembly_filters_validation_out_of_long_header_packets() {
     let ty = LongHeaderBuilder::with_cid(Default::default(), Default::default()).initial(vec![]).get_type();
     let mut writer_1 = bytes::BufMut::limit(&mut bytes, limits_length);
     let mut buffer = PacketBuffer::new(&mut writer_1, limits_quota, &mut frames, ty, 0, 0);
-    assert!(buffer.assemble(&mut Context::from_waker(Waker::noop()), PacketContent::EffectivePayload, &mut [&mut validation]).is_pending());
+    assert!(buffer.assemble(&mut Context::from_waker(Waker::noop()), PacketContent::PathValidate, &mut [&mut validation]).is_pending());
     assert_eq!(buffer.written(), 0);
     assert_eq!(dump(&mut validation, 64, Waker::noop()).0, Poll::Ready(2));
 }

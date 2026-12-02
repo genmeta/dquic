@@ -58,7 +58,7 @@ impl PunchPacketEncoder for ProbeEncoder {
             &mut Context::from_waker(Waker::noop()),
             &mut std::io::Cursor::new(bytes.as_mut()),
             usize::MAX,
-            PacketContent::EffectivePayload,
+            PacketContent::PathValidate,
             &mut frames,
             &mut [&mut frame],
         ) {
