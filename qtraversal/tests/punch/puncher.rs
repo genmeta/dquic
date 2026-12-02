@@ -61,8 +61,8 @@ fn local_addresses_are_announced_when_added_on_the_reliable_queue() {
 async fn adding_another_default_group_binding_probes_that_specific_socket() {
     let first = Dock::global().ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
     let second = Dock::global().ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
-    let first_addr = first.socket().local_addr().unwrap();
-    let second_addr = second.socket().local_addr().unwrap();
+    let first_addr = first.socket().address();
+    let second_addr = second.socket().address();
     let peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let puncher = ArcPuncher::new(RecordedFrames::default(), support::Encoder::default());
     puncher.on_local_added(Link::new(first_addr, first_addr), 0, NatType::FullCone);

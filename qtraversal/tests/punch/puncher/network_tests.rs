@@ -59,7 +59,7 @@ impl Peer {
         Dock::global().bootstrap4([STUN.parse().unwrap()]);
         Dock::global().with_socket_factory(Arc::new(|addr| UdpSocket::bind(addr, crate::common::interface_index(addr.ip()))));
         let socket = Dock::global().ephemeral_socket(format!("{ip}:0").parse().unwrap()).unwrap();
-        let bound = socket.socket().local_addr().unwrap();
+        let bound = socket.socket().address();
         let stun = StunProtocol::global();
         let nat = timeout(Duration::from_secs(15), stun.detect_nat(bound, STUN.parse().unwrap())).await.unwrap().unwrap();
         assert_eq!(nat, expected, "NAT classification for {bound}");
@@ -77,7 +77,7 @@ impl Peer {
     }
 
     fn bound(&self) -> SocketAddr {
-        self.socket.socket().local_addr().unwrap()
+        self.socket.socket().address()
     }
 }
 

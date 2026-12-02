@@ -63,6 +63,10 @@ impl QuicProtocol {
         self.sockets.remove_if(&endpoint, |_, registered| Weak::ptr_eq(registered, &Arc::downgrade(socket)));
     }
 
+    pub(crate) fn unregister_socket(&self, socket: &Weak<UdpSocket>) {
+        self.sockets.retain(|_, registered| !Weak::ptr_eq(registered, socket));
+    }
+
     pub fn find_socket(&self, endpoint_addr: EndpointAddr) -> Option<Arc<UdpSocket>> {
         let registered = self.sockets.get(&endpoint_addr)?.clone();
         let socket = registered.upgrade();
@@ -118,9 +122,15 @@ impl QuicProtocol {
             EndpointAddr::Direct { addr } => addr,
             EndpointAddr::Mediate { agent, .. } => agent,
         };
-        let link = Link::new(socket.local_addr()?, destination);
+        let link = Link::new(socket.address(), destination);
         let segment_size = packets.iter().map(|packet| packet.len()).max().unwrap();
-        socket.poll_send(cx, packets, &line(link, segment_size))
+        let result = socket.poll_send(cx, packets, &line(link, segment_size));
+        if let Poll::Ready(Err(error)) = &result
+            && qudp::is_fetal(error)
+        {
+            crate::Dock::global().recycle(socket.address());
+        }
+        result
     }
 
     /// Bytes added by qprotocol outside the QUIC packet.

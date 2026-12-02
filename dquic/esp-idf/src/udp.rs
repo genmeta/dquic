@@ -10,7 +10,7 @@ use tokio::time::timeout;
 pub async fn check() -> Result<(), dquic_esp_idf::Error> {
     let socket = UdpSocket::bind("127.0.0.1:0".parse()?, 0)?;
     let peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
-    let line = Line::new(Link::new(socket.local_addr()?, peer.local_addr()?), 64, None, 3);
+    let line = Line::new(Link::new(socket.address(), peer.local_addr()?), 64, None, 3);
     let messages = [IoSlice::new(b"one"), IoSlice::new(b"two")];
     let mut sent = 0;
     while sent < messages.len() {
@@ -23,14 +23,14 @@ pub async fn check() -> Result<(), dquic_esp_idf::Error> {
     }
     let mut packets = [BytesMut::zeroed(32)];
     let mut lines = [Line::default()];
-    peer.send_to(&[7; 64], socket.local_addr()?).await?;
+    peer.send_to(&[7; 64], socket.address()).await?;
     assert_eq!(timeout(Duration::from_secs(5), socket.receive(&mut packets, &mut lines)).await??, 1);
     assert!(packets[0].is_empty(), "truncated datagram must be dropped");
     packets[0].resize(32, 0);
-    peer.send_to(b"after truncation", socket.local_addr()?).await?;
+    peer.send_to(b"after truncation", socket.address()).await?;
     assert_eq!(timeout(Duration::from_secs(5), socket.receive(&mut packets, &mut lines)).await??, 1);
     assert_eq!(packets[0].as_ref(), b"after truncation");
-    assert_eq!(lines[0].link, Link::new(peer.local_addr()?, socket.local_addr()?));
+    assert_eq!(lines[0].link, Link::new(peer.local_addr()?, socket.address()));
     println!("PASS: qudp datagram boundaries, truncation and buffer reuse");
     Ok(())
 }

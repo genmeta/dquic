@@ -228,9 +228,9 @@ impl Io for UdpSocket {
             cmsg = unsafe { next_cmsg(&wsa_msg, cur_cmsg).as_mut() };
         }
         let dst = if let Some(ip) = dst_ip {
-            crate::SocketAddr::new(ip, self.local_addr()?.port())
+            crate::SocketAddr::new(ip, self.address().port())
         } else {
-            self.local_addr()?
+            self.address()
         };
         lines[0] = Line { link: Link::new(addr.unwrap(), dst), ttl: Line::DEFAULT_TTL, ecn: Some(ecn_bits as u8), seg_size: len as u16 };
         // WSARecvMsg wrote at most the supplied buffer length.
@@ -246,10 +246,10 @@ impl Io for UdpSocket {
             return Ok(());
         }
 
-        let local = self.local_addr()?;
+        let sock_addr = self.address();
         let socket = self.io.as_raw_socket() as usize;
 
-        match local.ip() {
+        match sock_addr.ip() {
             IpAddr::V4(_) => setsockopt(socket, WinSock::IPPROTO_IP, WinSock::IP_TTL, ttl),
             IpAddr::V6(_) => setsockopt(socket, WinSock::IPPROTO_IPV6, WinSock::IPV6_UNICAST_HOPS, ttl),
         };

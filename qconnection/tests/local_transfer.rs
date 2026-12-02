@@ -70,7 +70,7 @@ impl LocalSocket {
     fn bind(publish: bool) -> Result<Self, Error> {
         Dock::global().with_socket_factory(Arc::new(|addr| UdpSocket::bind(addr, crate::common::loopback_ifindex())));
         let owner = Dock::global().ephemeral_socket("127.0.0.1:0".parse()?)?;
-        let socket = Self { addr: owner.socket().local_addr()?, owner: Some(owner) };
+        let socket = Self { addr: owner.socket().address(), owner: Some(owner) };
         if publish {
             ArcAddrBook::global().add_sock_addr(socket.addr);
         }

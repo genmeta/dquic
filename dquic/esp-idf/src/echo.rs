@@ -21,7 +21,7 @@ pub async fn run() -> Result<(), Error> {
     let dock = Dock::global();
     let server_socket = dock.ephemeral_socket("127.0.0.1:0".parse()?)?;
     let client_socket = dock.use_socket("127.0.0.1:0".parse()?)?;
-    let server_addr = server_socket.socket().local_addr()?;
+    let server_addr = server_socket.socket().address();
     NameService::add(Arc::new(SystemDNS));
     let mut server = QuicEndpoint::from(identity);
     let mut client = QuicEndpoint::anonymous();
@@ -37,7 +37,7 @@ pub async fn run() -> Result<(), Error> {
             return Err("unexpected verified peer identity".into());
         }
         let (_, _, server) = incoming.recv().await.ok_or("listener stopped")?;
-        println!("PASS: verified QUIC handshake {} -> {server_addr}", client_socket.local_addr()?);
+        println!("PASS: verified QUIC handshake {} -> {server_addr}", client_socket.address());
         let request = async {
             let (_, (mut reader, mut writer)) = client.open_bi_stream().await?.ok_or("stream IDs exhausted")?;
             writer.write_all(MESSAGE).await?;

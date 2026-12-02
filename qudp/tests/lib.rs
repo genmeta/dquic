@@ -19,7 +19,7 @@ async fn receive_returns_the_filled_length_and_allows_buffer_reuse() -> io::Resu
         let mut lines = [Line::default(); 2];
         for payload in [b"tiny".as_slice(), b"a longer datagram", b""] {
             packets[0].resize(128, 0);
-            peer.send_to(payload, socket.local_addr()?)?;
+            peer.send_to(payload, socket.address())?;
             let received = tokio::time::timeout(Duration::from_secs(1), socket.receive(&mut packets[..1], &mut lines)).await??;
             assert_eq!(received, 1);
             assert_eq!(packets[0].as_ref(), payload);
@@ -42,9 +42,9 @@ async fn interface_selection_sends_and_receives_from_bound_or_wildcard_addresses
             let socket = UdpSocket::bind(bind.parse().unwrap(), ifindex)?;
             assert_eq!(socket.ifindex(), ifindex);
             let peer = tokio::net::UdpSocket::bind(peer_bind).await?;
-            let local = socket.local_addr()?;
-            let source = SocketAddr::new(peer.local_addr()?.ip(), local.port());
-            let line = Line::new(Link::new(local, peer.local_addr()?), 64, None, 5);
+            let sock_addr = socket.address();
+            let source = SocketAddr::new(peer.local_addr()?.ip(), sock_addr.port());
+            let line = Line::new(Link::new(sock_addr, peer.local_addr()?), 64, None, 5);
             assert_eq!(socket.send(&[IoSlice::new(b"first"), IoSlice::new(b"other")], line).await?, 2);
             for expected in [b"first", b"other"] {
                 let mut bytes = [0; 16];
@@ -52,7 +52,8 @@ async fn interface_selection_sends_and_receives_from_bound_or_wildcard_addresses
                 assert_eq!(&bytes[..size], expected);
                 // Windows loopback can report an unspecified source for index-only pktinfo.
                 assert!(
-                    received_source == source || (cfg!(windows) && local.ip().is_unspecified() && ifindex != 0 && received_source == local),
+                    received_source == source
+                        || (cfg!(windows) && sock_addr.ip().is_unspecified() && ifindex != 0 && received_source == sock_addr),
                     "bind={bind}, ifindex={ifindex}: unexpected source {received_source}, expected {source}"
                 );
             }
@@ -75,15 +76,15 @@ async fn invalid_egress_does_not_filter_reception_or_fall_back_when_sending() ->
 
     for bind in ["127.0.0.1:0", "[::1]:0"] {
         let socket = UdpSocket::bind(bind.parse().unwrap(), u32::MAX)?;
-        let local = socket.local_addr()?;
+        let sock_addr = socket.address();
         let peer = tokio::net::UdpSocket::bind(bind).await?;
-        peer.send_to(b"live", local).await?;
+        peer.send_to(b"live", sock_addr).await?;
         let mut packets = [BytesMut::zeroed(1500)];
         let mut lines = [Line::default()];
         assert_eq!(tokio::time::timeout(Duration::from_secs(1), socket.receive(&mut packets, &mut lines)).await??, 1);
         assert_eq!(&packets[0][..lines[0].seg_size as usize], b"live");
 
-        let line = Line::new(Link::new(local, peer.local_addr()?), 64, None, 5);
+        let line = Line::new(Link::new(sock_addr, peer.local_addr()?), 64, None, 5);
         let buffers = [IoSlice::new(b"probe")];
         let result = tokio::time::timeout(Duration::from_secs(1), socket.send(&buffers, line)).await?;
         assert!(result.is_err(), "{bind}: a missing interface must not fall back to another egress: {result:?}");
@@ -94,7 +95,7 @@ async fn invalid_egress_does_not_filter_reception_or_fall_back_when_sending() ->
 #[tokio::test(flavor = "current_thread")]
 async fn ipv6_wildcard_socket_does_not_receive_ipv4_packets() -> io::Result<()> {
     let socket4 = UdpSocket::bind(SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, 0, 0, 0)), crate::common::loopback_ifindex())?;
-    let port = socket4.local_addr()?.port();
+    let port = socket4.address().port();
 
     let socket6 = std::net::UdpSocket::bind(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)))?;
     socket6.send_to(b"ping", SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)))?;
@@ -109,12 +110,12 @@ async fn ipv6_wildcard_socket_does_not_receive_ipv4_packets() -> io::Result<()> 
 #[tokio::test(flavor = "current_thread")]
 async fn ipv4_and_ipv6_wildcard_sockets_can_bind_same_port() -> io::Result<()> {
     let v6 = UdpSocket::bind(SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, 0, 0, 0)), crate::common::loopback_ifindex())?;
-    let port = v6.local_addr()?.port();
+    let port = v6.address().port();
 
     let v4 = UdpSocket::bind(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port)), crate::common::loopback_ifindex())?;
 
-    assert!(matches!(v6.local_addr()?, SocketAddr::V6(_)));
-    assert!(matches!(v4.local_addr()?, SocketAddr::V4(_)));
+    assert!(matches!(v6.address(), SocketAddr::V6(_)));
+    assert!(matches!(v4.address(), SocketAddr::V4(_)));
     Ok(())
 }
 
@@ -124,25 +125,25 @@ async fn unreachable_peer_does_not_stop_reception_on_the_shared_socket() -> io::
 
     for bind in ["127.0.0.1:0", "[::1]:0"] {
         let socket = UdpSocket::bind(bind.parse().unwrap(), crate::common::loopback_ifindex())?;
-        let local = socket.local_addr()?;
+        let sock_addr = socket.address();
         let closed = std::net::UdpSocket::bind(bind)?;
         let unreachable = closed.local_addr()?;
         drop(closed);
 
         // A failed probe must not turn the peer's ICMP reply into a socket failure.
         let probe = [IoSlice::new(b"probe")];
-        assert_eq!(socket.send(&probe, Line::new(Link::new(local, unreachable), 64, None, 5)).await?, 1);
+        assert_eq!(socket.send(&probe, Line::new(Link::new(sock_addr, unreachable), 64, None, 5)).await?, 1);
         let mut packets = [BytesMut::zeroed(1500)];
         let mut lines = [Line::default()];
         let result = tokio::time::timeout(Duration::from_millis(100), socket.receive(&mut packets, &mut lines)).await;
         assert!(result.is_err(), "an unreachable peer must leave reception pending: {result:?}");
 
         let peer = tokio::net::UdpSocket::bind(bind).await?;
-        peer.send_to(b"live", local).await?;
+        peer.send_to(b"live", sock_addr).await?;
         let received = tokio::time::timeout(Duration::from_secs(1), socket.receive(&mut packets, &mut lines)).await??;
         assert_eq!(received, 1);
         assert_eq!(&packets[0][..lines[0].seg_size as usize], b"live");
-        assert_eq!(lines[0].link, Link::new(peer.local_addr()?, local));
+        assert_eq!(lines[0].link, Link::new(peer.local_addr()?, sock_addr));
     }
     Ok(())
 }

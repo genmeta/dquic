@@ -391,7 +391,7 @@ async fn authenticated_packets_start_validation_on_new_post_handshake_paths() {
         let paths = empty_paths(receiver);
         paths.progress.on_initial_received(receiver.peer_cid());
         let socket = Arc::new(qprotocol::UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap());
-        let local = EndpointAddr::direct(socket.local_addr().unwrap());
+        let local = EndpointAddr::direct(socket.address());
         qprotocol::QuicProtocol::global().register(local, &socket).unwrap();
         let original = paths.add_path(Pathway::new(local, "127.0.0.1:44502".parse().unwrap()));
         paths.progress.on_path_selected(&paths, &original);
@@ -462,7 +462,7 @@ async fn hello_replies_on_received_link_using_connection_keys_and_packet_numbers
     let [receiver, sender] = pair();
     let local = qprotocol::Dock::global().ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
     let peer = qprotocol::UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap();
-    let link = Link::new(local.socket().local_addr().unwrap(), peer.local_addr().unwrap());
+    let link = Link::new(local.socket().address(), peer.address());
     // The advertised peer differs from the datagram source. Replies must use Link.
     let pathway = Pathway::new(link.src.into(), EndpointAddr::direct("192.0.2.1:9".parse().unwrap()));
     let hello = PunchHelloFrame::new(1, 2, 3);

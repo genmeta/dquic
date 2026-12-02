@@ -15,7 +15,7 @@ struct Network {
     listener: std::net::UdpSocket,
     _dock: Arc<Dock>,
     servers: [SocketAddr; 3],
-    local: SocketAddr,
+    sock_addr: SocketAddr,
     outer: SocketAddr,
 }
 
@@ -39,7 +39,7 @@ impl Network {
         let protocol = Arc::new(StunProtocol::new());
         let dock = isolated_dock(&protocol);
         let client = dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap();
-        let local = client.local_addr().unwrap();
+        let sock_addr = client.address();
         let listener = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         listener.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -53,7 +53,7 @@ impl Network {
                 SocketAddr::from(([127, 0, 0, 2], port ^ 1)),
                 SocketAddr::from(([127, 0, 0, 3], port)),
             ],
-            local,
+            sock_addr,
             outer: "203.0.113.1:40000".parse().unwrap(),
         }
     }
@@ -90,7 +90,7 @@ impl Network {
                 .await;
                 let mut bytes = [0; 512];
                 let (len, source) = self.listener.recv_from(&mut bytes).unwrap();
-                assert_eq!(source, self.local);
+                assert_eq!(source, self.sock_addr);
                 let Datagram::Stun(id, Message::Request(_)) = be_datagram(BytesMut::from(&bytes[..len])).unwrap() else {
                     panic!("expected STUN binding request");
                 };
@@ -102,7 +102,7 @@ impl Network {
                 }
                 if let Some(response) = &step.response {
                     self.protocol
-                        .on_datagram(&self.client, id, Message::Response(response.clone()), Link::new(self.local, step.source))
+                        .on_datagram(&self.client, id, Message::Response(response.clone()), Link::new(self.sock_addr, step.source))
                         .await
                         .unwrap();
                 } else {
@@ -122,10 +122,10 @@ impl Network {
 async fn public_filtering_targets_the_first_server() {
     for nat in [NatType::FullCone, NatType::RestrictedCone, NatType::RestrictedPort] {
         let network = Network::new();
-        let ip_filter = network.filter(0, true, network.local);
-        let port_filter = network.filter(0, false, network.local);
+        let ip_filter = network.filter(0, true, network.sock_addr);
+        let port_filter = network.filter(0, false, network.sock_addr);
         let steps = vec![
-            network.binding(0, network.local),
+            network.binding(0, network.sock_addr),
             if nat == NatType::FullCone {
                 ip_filter
             } else {
@@ -137,7 +137,7 @@ async fn public_filtering_targets_the_first_server() {
                 port_filter
             },
         ];
-        assert_eq!(network.run(network.protocol.detect_nat(network.local, network.servers[0]), steps).await.unwrap(), nat);
+        assert_eq!(network.run(network.protocol.detect_nat(network.sock_addr, network.servers[0]), steps).await.unwrap(), nat);
     }
 }
 
@@ -161,14 +161,14 @@ async fn invalid_input_and_unregistered_socket_are_errors() {
 async fn rejects_unchanged_source_and_inconsistent_source_attribute() {
     for unchanged in [true, false] {
         let network = Network::new();
-        let mut filter = network.filter(0, true, network.local);
+        let mut filter = network.filter(0, true, network.sock_addr);
         if unchanged {
             filter.source = network.servers[0];
         } else {
-            filter.response = Some(Response::with(vec![Attr::MappedAddress(network.local), Attr::SourceAddress(network.servers[0])]));
+            filter.response = Some(Response::with(vec![Attr::MappedAddress(network.sock_addr), Attr::SourceAddress(network.servers[0])]));
         }
         let result = network
-            .run(network.protocol.detect_nat(network.local, network.servers[0]), vec![network.binding(0, network.local), filter])
+            .run(network.protocol.detect_nat(network.sock_addr, network.servers[0]), vec![network.binding(0, network.sock_addr), filter])
             .await;
         assert!(matches!(result, Err(StunError::Io(error)) if error.kind() == io::ErrorKind::InvalidData));
     }
@@ -179,11 +179,11 @@ async fn outer_discovery_needs_only_a_mapped_address() {
     let network = Network::new();
     let mut first = network.binding(0, network.outer);
     first.response = Some(Response::with(vec![Attr::MappedAddress(network.outer)]));
-    let outer = network.run(network.protocol.detect_outer(network.local, network.servers[0]), vec![first.clone()]).await.unwrap();
+    let outer = network.run(network.protocol.detect_outer(network.sock_addr, network.servers[0]), vec![first.clone()]).await.unwrap();
     assert_eq!(outer, Some(network.outer));
 
     // Classification makes its own first request and can fail independently.
-    assert!(network.run(network.protocol.detect_nat(network.local, network.servers[0]), vec![first]).await.is_err());
+    assert!(network.run(network.protocol.detect_nat(network.sock_addr, network.servers[0]), vec![first]).await.is_err());
     assert_eq!(outer, Some(network.outer));
 }
 
@@ -192,7 +192,7 @@ async fn outer_discovery_timeout_and_invalid_response() {
     let network = Network::new();
     let result = network
         .run(
-            network.protocol.detect_outer(network.local, network.servers[0]),
+            network.protocol.detect_outer(network.sock_addr, network.servers[0]),
             vec![network.binding(0, network.outer).unanswered(PROBE_ATTEMPTS)],
         )
         .await;
@@ -200,14 +200,14 @@ async fn outer_discovery_timeout_and_invalid_response() {
 
     let mut first = network.binding(0, network.outer);
     first.response = Some(Response::with(vec![]));
-    assert!(network.run(network.protocol.detect_outer(network.local, network.servers[0]), vec![first],).await.is_err());
+    assert!(network.run(network.protocol.detect_outer(network.sock_addr, network.servers[0]), vec![first],).await.is_err());
 }
 
 #[tokio::test(start_paused = true)]
 async fn nat_detection_uses_a_fresh_mapping_after_outer_discovery() {
     let network = Network::new();
     let outer = network
-        .run(network.protocol.detect_outer(network.local, network.servers[0]), vec![network.binding(0, network.outer)])
+        .run(network.protocol.detect_outer(network.sock_addr, network.servers[0]), vec![network.binding(0, network.outer)])
         .await
         .unwrap();
     assert_eq!(outer, Some(network.outer));
@@ -217,8 +217,12 @@ async fn nat_detection_uses_a_fresh_mapping_after_outer_discovery() {
     assert_eq!(
         network
             .run(
-                network.protocol.detect_nat(network.local, network.servers[0]),
-                vec![network.binding(0, network.local), network.filter(0, true, network.local), network.filter(0, false, network.local),]
+                network.protocol.detect_nat(network.sock_addr, network.servers[0]),
+                vec![
+                    network.binding(0, network.sock_addr),
+                    network.filter(0, true, network.sock_addr),
+                    network.filter(0, false, network.sock_addr),
+                ]
             )
             .await
             .unwrap(),
@@ -232,7 +236,7 @@ async fn initial_timeout_is_blocked() {
     assert_eq!(
         network
             .run(
-                network.protocol.detect_nat(network.local, network.servers[0]),
+                network.protocol.detect_nat(network.sock_addr, network.servers[0]),
                 vec![network.binding(0, network.outer).unanswered(PROBE_ATTEMPTS)]
             )
             .await
@@ -247,7 +251,7 @@ async fn missing_attributes_and_invalid_first_server_topology_are_errors() {
         let network = Network::new();
         let mut first = network.binding(0, network.outer);
         first.response = Some(Response::with(attrs));
-        assert!(network.run(network.protocol.detect_nat(network.local, network.servers[0]), vec![first]).await.is_err());
+        assert!(network.run(network.protocol.detect_nat(network.sock_addr, network.servers[0]), vec![first]).await.is_err());
     }
     for wrong_family in [false, true] {
         let network = Network::new();
@@ -258,7 +262,7 @@ async fn missing_attributes_and_invalid_first_server_topology_are_errors() {
         };
         let mut first = network.binding(0, network.outer);
         first.response = Some(Response::with(vec![Attr::MappedAddress(network.outer), Attr::ChangedAddress(changed)]));
-        assert!(network.run(network.protocol.detect_nat(network.local, network.servers[0]), vec![first]).await.is_err());
+        assert!(network.run(network.protocol.detect_nat(network.sock_addr, network.servers[0]), vec![first]).await.is_err());
     }
 }
 
@@ -267,7 +271,7 @@ async fn mapping_timeout_is_an_error() {
     let protocol = Arc::new(StunProtocol::new());
     let dock = isolated_dock(&protocol);
     let client = dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap();
-    let local = client.local_addr().unwrap();
+    let sock_addr = client.address();
     let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let first = server.local_addr().unwrap();
     // Listen without replying. An unbound port can produce an ICMP error on
@@ -277,7 +281,7 @@ async fn mapping_timeout_is_an_error() {
     let reply = async {
         let mut bytes = [0; 512];
         let (len, source) = server.recv_from(&mut bytes).await.unwrap();
-        assert_eq!(source, local);
+        assert_eq!(source, sock_addr);
         let Datagram::Stun(id, Message::Request(_)) = be_datagram(BytesMut::from(&bytes[..len])).unwrap() else {
             panic!("expected STUN binding request");
         };
@@ -289,16 +293,16 @@ async fn mapping_timeout_is_an_error() {
                     Attr::MappedAddress("203.0.113.1:40000".parse().unwrap()),
                     Attr::ChangedAddress(second),
                 ])),
-                Link::new(local, first),
+                Link::new(sock_addr, first),
             )
             .await
             .unwrap();
     };
     // Only the first server answers; the second mapping probe must time out.
-    let (result, ()) = tokio::join!(protocol.detect_nat(local, first), reply);
+    let (result, ()) = tokio::join!(protocol.detect_nat(sock_addr, first), reply);
     assert!(
         matches!(&result, Err(StunError::Io(error)) if error.kind() == io::ErrorKind::TimedOut),
         "expected the second mapping probe to time out, got {result:?}"
     );
-    assert!(dock.find_socket(local).is_some());
+    assert!(dock.find_socket(sock_addr).is_some());
 }

@@ -52,10 +52,10 @@ async fn dns_records_are_consumed_in_order_without_delaying_relays() {
     let book = ArcAddrBook::global();
     let local = LocalSocket::new();
     let public = EndpointAddr::direct("8.8.8.8:41000".parse().unwrap());
-    book.add_endpoint_addr(local.0.local_addr().unwrap(), public).unwrap();
+    book.add_endpoint_addr(local.0.address(), public).unwrap();
     QuicProtocol::global().register(public, &local.0).unwrap();
     let local_relay = EndpointAddr::mediate("127.0.0.1:20003".parse().unwrap(), public.addr());
-    book.add_endpoint_addr(local.0.local_addr().unwrap(), local_relay).unwrap();
+    book.add_endpoint_addr(local.0.address(), local_relay).unwrap();
     QuicProtocol::global().register(local_relay, &local.0).unwrap();
     let paths = paths();
     let direct = EndpointAddr::direct("127.0.0.1:8443".parse().unwrap());
@@ -86,10 +86,10 @@ async fn relay_only_dns_creates_a_path_without_waiting() {
     let book = ArcAddrBook::global();
     let local = LocalSocket::new();
     let public = EndpointAddr::direct("8.8.8.8:42000".parse().unwrap());
-    book.add_endpoint_addr(local.0.local_addr().unwrap(), public).unwrap();
+    book.add_endpoint_addr(local.0.address(), public).unwrap();
     QuicProtocol::global().register(public, &local.0).unwrap();
     let local_relay = EndpointAddr::mediate("127.0.0.1:20003".parse().unwrap(), public.addr());
-    book.add_endpoint_addr(local.0.local_addr().unwrap(), local_relay).unwrap();
+    book.add_endpoint_addr(local.0.address(), local_relay).unwrap();
     QuicProtocol::global().register(local_relay, &local.0).unwrap();
     let paths = paths();
     let relay = EndpointAddr::mediate("127.0.0.1:20002".parse().unwrap(), "127.0.0.1:8443".parse().unwrap());
@@ -109,7 +109,7 @@ async fn relay_only_dns_without_a_local_relay_reports_no_viable_path() {
     let book = ArcAddrBook::global();
     let local = LocalSocket::new();
     let public = EndpointAddr::direct("8.8.8.8:43000".parse().unwrap());
-    book.add_endpoint_addr(local.0.local_addr().unwrap(), public).unwrap();
+    book.add_endpoint_addr(local.0.address(), public).unwrap();
     QuicProtocol::global().register(public, &local.0).unwrap();
     let paths = paths();
     let relay = EndpointAddr::mediate("127.0.0.1:20002".parse().unwrap(), "127.0.0.1:8443".parse().unwrap());
@@ -147,19 +147,19 @@ impl LocalSocket {
         Dock::global().with_socket_factory(Arc::new(|addr| UdpSocket::bind(addr, crate::common::loopback_ifindex())));
         let owner = Dock::global().ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
         let socket = owner.socket().clone();
-        let bound = socket.local_addr().unwrap();
+        let bound = socket.address();
         ArcAddrBook::global().add_sock_addr(bound);
         Self(socket, Some(owner))
     }
 
     fn endpoint(&self) -> EndpointAddr {
-        EndpointAddr::direct(self.0.local_addr().unwrap())
+        EndpointAddr::direct(self.0.address())
     }
 }
 
 impl Drop for LocalSocket {
     fn drop(&mut self) {
-        ArcAddrBook::global().del_sock_addr(self.0.local_addr().unwrap());
+        ArcAddrBook::global().del_sock_addr(self.0.address());
         self.1.take();
     }
 }
@@ -244,7 +244,7 @@ async fn discovery_completion_does_not_report_an_error_after_its_path_is_removed
 async fn dns_discovery_preserves_mdns_source_when_adding_paths() {
     let _guard = DISCOVERY_TESTS.lock().await;
     let local = LocalSocket::new();
-    let nic_ip = local.0.local_addr().unwrap().ip();
+    let nic_ip = local.0.address().ip();
     let paths = paths();
     let (send, records) = mpsc::unbounded();
     let mut discovery = Box::pin(resolve_name_and_match_path(&paths, resolver(Ok(records.boxed())), "example.test:8443"));
@@ -271,7 +271,7 @@ async fn loopback_dns_excludes_non_loopback_local_endpoints() {
     let bridge = EndpointAddr::direct("192.168.215.0:65096".parse().unwrap());
     // Publish a controlled private alias on a live socket to exercise selection
     // without creating a host bridge or changing the operating system's routes.
-    book.add_endpoint_addr(local.0.local_addr().unwrap(), bridge).unwrap();
+    book.add_endpoint_addr(local.0.address(), bridge).unwrap();
     QuicProtocol::global().register(bridge, &local.0).unwrap();
     let paths = paths();
     let peer = EndpointAddr::direct("127.0.0.1:8443".parse().unwrap());
@@ -289,7 +289,7 @@ async fn loopback_dns_excludes_non_loopback_local_endpoints() {
 async fn discovery_creates_paths_after_socket_registration_has_disappeared() {
     let _guard = DISCOVERY_TESTS.lock().await;
     let mut local = LocalSocket::new();
-    let bound = local.0.local_addr().unwrap();
+    let bound = local.0.address();
     local.1.take();
     while Dock::global().find_socket(bound).is_some() {
         tokio::task::yield_now().await;

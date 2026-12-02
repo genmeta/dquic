@@ -33,7 +33,7 @@ async fn main() {
     let socket = UdpSocket::bind(addr, args.ifindex).expect("failed to create socket");
     let dst = args.dst.parse().unwrap();
 
-    let send_hdr = Line::new(Link::new(socket.local_addr().expect("failed to get local addr"), dst), 64, None, args.msg_size as u16);
+    let send_hdr = Line::new(Link::new(socket.address(), dst), 64, None, args.msg_size as u16);
 
     let payload = vec![8u8; args.msg_size];
     let payloads = vec![IoSlice::new(&payload[..]); args.msg_count];

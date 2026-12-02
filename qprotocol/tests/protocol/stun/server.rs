@@ -53,7 +53,7 @@ async fn service_is_enabled_by_default_and_replies_without_configuration() {
     let protocol = StunProtocol::new();
     let server = socket();
     let client = socket();
-    let link = Link::new(server.local_addr().unwrap(), client.local_addr().unwrap());
+    let link = Link::new(server.address(), client.address());
     for request in [Request::default(), change_request(0)] {
         let id = TransactionId::random();
         protocol.on_datagram(&server, id, Message::Request(request), link).await.unwrap();
@@ -74,7 +74,7 @@ async fn disabled_server_and_unconfigured_change_requests_are_silent() {
     protocol.disable_service();
     let server = socket();
     let client = socket();
-    let link = Link::new(server.local_addr().unwrap(), client.local_addr().unwrap());
+    let link = Link::new(server.address(), client.address());
     protocol.on_datagram(&server, TransactionId::random(), Message::Request(Request::default()), link).await.unwrap();
     no_response(&client).await;
 
@@ -95,29 +95,24 @@ async fn change_port_replies_from_the_alternate_socket_through_dock() {
     let alternate = owner.socket().clone();
     let client = dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap();
     for (socket, other) in [(&server, &alternate), (&alternate, &server)] {
-        let bound = socket.local_addr().unwrap();
+        let bound = socket.address();
         protocol
-            .set_change_server(
-                bound,
-                ChangeServer { change_port: other.local_addr().unwrap().port(), outer_address: bound, ..config(bound) },
-            )
+            .set_change_server(bound, ChangeServer { change_port: other.address().port(), outer_address: bound, ..config(bound) })
             .unwrap();
     }
     protocol.enable_service();
     let mut transaction = protocol.new_transaction();
-    let (link, response) = timeout(
-        Duration::from_secs(1),
-        transaction.request(Link::new(client.local_addr().unwrap(), server.local_addr().unwrap()), Request::change_port()),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(link.dst, alternate.local_addr().unwrap());
-    assert_eq!(response.map_addr().unwrap(), client.local_addr().unwrap());
-    assert_eq!(response.source_addr().unwrap(), alternate.local_addr().unwrap());
-    assert_eq!(response.changed_addr().unwrap(), config(alternate.local_addr().unwrap()).change_address);
+    let (link, response) =
+        timeout(Duration::from_secs(1), transaction.request(Link::new(client.address(), server.address()), Request::change_port()))
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(link.dst, alternate.address());
+    assert_eq!(response.map_addr().unwrap(), client.address());
+    assert_eq!(response.source_addr().unwrap(), alternate.address());
+    assert_eq!(response.changed_addr().unwrap(), config(alternate.address()).change_address);
     drop(transaction);
-    let bound = alternate.local_addr().unwrap();
+    let bound = alternate.address();
     drop(alternate);
     drop(owner);
     while dock.find_socket(bound).is_some() {
@@ -125,14 +120,12 @@ async fn change_port_replies_from_the_alternate_socket_through_dock() {
     }
     let alternate = dock.use_socket(bound).unwrap();
     let mut transaction = protocol.new_transaction();
-    let (_, response) = timeout(
-        Duration::from_secs(1),
-        transaction.request(Link::new(client.local_addr().unwrap(), alternate.local_addr().unwrap()), Request::default()),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(response.source_addr().unwrap(), alternate.local_addr().unwrap());
+    let (_, response) =
+        timeout(Duration::from_secs(1), transaction.request(Link::new(client.address(), alternate.address()), Request::default()))
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(response.source_addr().unwrap(), alternate.address());
     assert!(response.changed_addr().is_err());
 }
 
@@ -145,7 +138,7 @@ async fn send_error_does_not_stop_the_dock_receive_loop() {
     let client = socket();
     protocol.enable_service();
     let request = Request::with_response_addr("[::1]:10000".parse().unwrap());
-    let link = Link::new(client.local_addr().unwrap(), server.local_addr().unwrap());
+    let link = Link::new(client.address(), server.address());
     send(&client, TransactionId::random(), Message::Request(request), link).await;
     let id = TransactionId::random();
     send(&client, id, Message::Request(Request::default()), link).await;
@@ -159,7 +152,7 @@ async fn configuration_rejects_invalid_addresses_and_requires_registration() {
     let protocol = Arc::new(StunProtocol::new());
     let dock = isolated_dock(&protocol);
     let reservation = socket();
-    let bound = reservation.local_addr().unwrap();
+    let bound = reservation.address();
     let valid = config(bound);
     assert_eq!(protocol.set_change_server(bound, valid).unwrap_err().kind(), io::ErrorKind::NotFound);
     drop(reservation);
@@ -180,7 +173,7 @@ async fn configuration_rejects_invalid_addresses_and_requires_registration() {
     }
     let client = socket();
     protocol
-        .on_datagram(server, TransactionId::random(), Message::Request(Request::default()), Link::new(bound, client.local_addr().unwrap()))
+        .on_datagram(server, TransactionId::random(), Message::Request(Request::default()), Link::new(bound, client.address()))
         .await
         .unwrap();
     let (_, Message::Response(response), _) = receive(&client).await else {
@@ -200,7 +193,7 @@ async fn configuration_follows_registration_even_after_the_socket_expires() {
     let dock = isolated_dock(&protocol);
     let owner = dock.ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
     let server = owner.socket().clone();
-    let bound = server.local_addr().unwrap();
+    let bound = server.address();
     let valid = config(bound);
     protocol.set_change_server(bound, valid).unwrap();
     let registered = Arc::downgrade(&server);
@@ -221,7 +214,7 @@ async fn configuration_follows_registration_even_after_the_socket_expires() {
     let server = Arc::new(UdpSocket::bind(bound, crate::common::loopback_ifindex()).unwrap());
     let client = socket();
     protocol
-        .on_datagram(&server, TransactionId::random(), Message::Request(Request::default()), Link::new(bound, client.local_addr().unwrap()))
+        .on_datagram(&server, TransactionId::random(), Message::Request(Request::default()), Link::new(bound, client.address()))
         .await
         .unwrap();
     let (_, Message::Response(response), _) = receive(&client).await else {

@@ -93,12 +93,12 @@ impl Binding {
         Dock::global().with_socket_factory(Arc::new(|addr| UdpSocket::bind(addr, crate::common::loopback_ifindex())));
         let owner = Dock::global().ephemeral_socket(bound).unwrap();
         let socket = owner.socket().clone();
-        let endpoint = EndpointAddr::direct(socket.local_addr().unwrap());
+        let endpoint = EndpointAddr::direct(socket.address());
         Self { socket, registered: vec![endpoint], _owner: owner }
     }
 
     fn bound(&self) -> SocketAddr {
-        self.socket.local_addr().unwrap()
+        self.socket.address()
     }
     fn inner(&self) -> EndpointAddr {
         self.bound().into()

@@ -80,7 +80,7 @@ async fn run(options: Options, testcase: &str) -> Result<(), Error> {
     let mut sockets = Vec::new();
     for bind in binds {
         let socket = Dock::global().ephemeral_socket(bind)?;
-        let address = socket.socket().local_addr()?;
+        let address = socket.socket().address();
         ArcAddrBook::global().add_sock_addr(address);
         sockets.push((address, socket));
     }

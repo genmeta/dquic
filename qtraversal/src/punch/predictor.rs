@@ -88,7 +88,7 @@ impl PortPredictor {
     }
 
     fn ephemeral_socket(&self) -> io::Result<EphemeralSocket> {
-        let mut target = self.source.local_addr()?;
+        let mut target = self.source.address();
         target.set_port(0);
         Dock::global().ephemeral_socket(target)
     }
@@ -122,7 +122,7 @@ impl PortPredictor {
         self.probes_created += 1;
         let result = async {
             let ephemeral = self.ephemeral_socket()?;
-            let sock_addr = ephemeral.socket().local_addr()?;
+            let sock_addr = ephemeral.socket().address();
             let probe_id = self.probes.allocate_probe_id();
             let hello = PunchHelloFrame::new(punch_id.local_seq, punch_id.remote_seq, probe_id);
             send(ephemeral.socket().clone(), Link::new(sock_addr, self.dst), PACKET_TTL, hello).await?;

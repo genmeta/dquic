@@ -1214,14 +1214,14 @@ async fn ack_only_submission_leaves_credit_below_threshold_and_blocks_pto_withou
 
     let socket = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap());
     let peer = UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap();
-    QuicProtocol::global().register(EndpointAddr::direct(socket.local_addr().unwrap()), &socket).unwrap();
+    QuicProtocol::global().register(EndpointAddr::direct(socket.address()), &socket).unwrap();
     let (paths, mature) = data_spaces(Role::Server, Duration::ZERO);
     super::install_handshake(&paths, mature.spaces.handshake.clone());
     let path = crate::common::registered_path(
         &paths,
         Path::new(
             paths.cid_registry.remote.apply_dcid(),
-            Pathway::new(EndpointAddr::direct(socket.local_addr().unwrap()), EndpointAddr::direct(peer.local_addr().unwrap())),
+            Pathway::new(EndpointAddr::direct(socket.address()), EndpointAddr::direct(peer.address())),
             paths.progress.facts(),
             paths.spaces.clone(),
             paths.resenders.clone(),
@@ -1258,7 +1258,7 @@ async fn ack_only_submission_leaves_credit_below_threshold_and_blocks_pto_withou
     paths.del_path(&path);
     path.close();
     paths.terminator.terminate();
-    QuicProtocol::global().unregister(EndpointAddr::direct(socket.local_addr().unwrap()), &socket);
+    QuicProtocol::global().unregister(EndpointAddr::direct(socket.address()), &socket);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1381,7 +1381,7 @@ async fn sending_uses_its_budget_across_multiple_collections() {
 
     let socket = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap());
     let peer = UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap();
-    let local = EndpointAddr::direct(socket.local_addr().unwrap());
+    let local = EndpointAddr::direct(socket.address());
     QuicProtocol::global().register(local, &socket).unwrap();
     let paths = crate::common::initial_paths(
         Role::Client,
@@ -1395,7 +1395,7 @@ async fn sending_uses_its_budget_across_multiple_collections() {
         &paths,
         Path::new(
             paths.cid_registry.remote.apply_dcid(),
-            Pathway::new(local, EndpointAddr::direct(peer.local_addr().unwrap())),
+            Pathway::new(local, EndpointAddr::direct(peer.address())),
             paths.progress.facts(),
             paths.spaces.clone(),
             paths.resenders.clone(),
@@ -1657,7 +1657,7 @@ async fn sending_commits_the_udp_prefix_and_recovers_only_the_failed_suffix() {
 
     let socket = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap());
     let peer = UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap();
-    let local = EndpointAddr::direct(socket.local_addr().unwrap());
+    let local = EndpointAddr::direct(socket.address());
     QuicProtocol::global().register(local, &socket).unwrap();
     let paths = crate::common::initial_paths(
         Role::Client,
@@ -1671,7 +1671,7 @@ async fn sending_commits_the_udp_prefix_and_recovers_only_the_failed_suffix() {
         &paths,
         Path::new(
             paths.cid_registry.remote.apply_dcid(),
-            Pathway::new(local, EndpointAddr::direct(peer.local_addr().unwrap())),
+            Pathway::new(local, EndpointAddr::direct(peer.address())),
             paths.progress.facts(),
             paths.spaces.clone(),
             paths.resenders.clone(),
@@ -1742,7 +1742,7 @@ async fn retired_path_rejects_collected_datagrams_before_udp_submission() {
 
     let socket = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap());
     let peer = UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap();
-    let local = EndpointAddr::direct(socket.local_addr().unwrap());
+    let local = EndpointAddr::direct(socket.address());
     QuicProtocol::global().register(local, &socket).unwrap();
     let paths = crate::common::initial_paths(
         Role::Client,
@@ -1756,7 +1756,7 @@ async fn retired_path_rejects_collected_datagrams_before_udp_submission() {
         &paths,
         Path::new(
             paths.cid_registry.remote.apply_dcid(),
-            Pathway::new(local, EndpointAddr::direct(peer.local_addr().unwrap())),
+            Pathway::new(local, EndpointAddr::direct(peer.address())),
             paths.progress.facts(),
             paths.spaces.clone(),
             paths.resenders.clone(),
@@ -1790,7 +1790,7 @@ async fn submission_skips_retired_initial_and_accounts_live_handshake_and_path()
 
     let socket = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap());
     let peer = UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap();
-    let local = EndpointAddr::direct(socket.local_addr().unwrap());
+    let local = EndpointAddr::direct(socket.address());
     QuicProtocol::global().register(local, &socket).unwrap();
     let paths = crate::common::initial_paths(
         Role::Server,
@@ -1807,7 +1807,7 @@ async fn submission_skips_retired_initial_and_accounts_live_handshake_and_path()
         &paths,
         Path::new(
             paths.cid_registry.remote.apply_dcid(),
-            Pathway::new(local, EndpointAddr::direct(peer.local_addr().unwrap())),
+            Pathway::new(local, EndpointAddr::direct(peer.address())),
             paths.progress.facts(),
             paths.spaces.clone(),
             paths.resenders.clone(),
@@ -1870,7 +1870,7 @@ async fn sender_transmits_with_the_old_cid_until_its_replacement_arrives() {
 
     let socket = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap());
     let peer = UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap();
-    let local = EndpointAddr::direct(socket.local_addr().unwrap());
+    let local = EndpointAddr::direct(socket.address());
     QuicProtocol::global().register(local, &socket).unwrap();
     let (paths, mature) = data_spaces(Role::Server, Duration::ZERO);
     let make_path = |port| {
@@ -1891,7 +1891,7 @@ async fn sender_transmits_with_the_old_cid_until_its_replacement_arrives() {
         path
     };
     let selected = make_path(9);
-    let other = make_path(peer.local_addr().unwrap().port());
+    let other = make_path(peer.address().port());
     paths.progress.on_path_selected(&paths, &selected);
     super::install_data(&paths, &mature);
     super::confirm_handshake(&paths);
@@ -2115,11 +2115,11 @@ async fn collected_datagrams_cancel_on_deactivation_and_complete_when_cid_source
     for change in 0..3 {
         let socket = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap());
         let peer = UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap();
-        let local = EndpointAddr::direct(socket.local_addr().unwrap());
+        let local = EndpointAddr::direct(socket.address());
         QuicProtocol::global().register(local, &socket).unwrap();
         let paths =
             common::initial_paths(Role::Client, ConnectionId::from_slice(b"client00"), ConnectionId::from_slice(b"original"), keys(false));
-        let first = paths.add_path(Pathway::new(local, EndpointAddr::direct(peer.local_addr().unwrap())));
+        let first = paths.add_path(Pathway::new(local, EndpointAddr::direct(peer.address())));
         let second = paths.add_path(Pathway::new(local, EndpointAddr::direct("127.0.0.1:9".parse().unwrap())));
         if change == 2 {
             paths.progress.on_initial_received(crate::common::cid_value(&paths.cid_registry.remote.apply_dcid()));
@@ -2155,7 +2155,7 @@ async fn collected_datagrams_cancel_on_deactivation_and_complete_when_cid_source
         }
         assert!(datagrams.iter().all(|datagram| datagram.packets.is_empty()));
         let mut received = [BytesMut::zeroed(1500)];
-        let mut lines = [Line::new(Link::new(local.addr(), peer.local_addr().unwrap()), 64, None, 1500)];
+        let mut lines = [Line::new(Link::new(local.addr(), peer.address()), 64, None, 1500)];
         if change == 0 {
             assert!(!first.is_active());
             assert!(peer.receive(&mut received, &mut lines).now_or_never().is_none());

@@ -79,7 +79,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let [first, second] = sockets;
     let sockets = [first?, second?];
     for (index, socket) in sockets.iter().enumerate() {
-        let bound = socket.local_addr()?;
+        let bound = socket.address();
         let outer = SocketAddr::new(options.public_ip(), ports[index]);
         let changed = SocketAddr::new(options.change_ip, ports[1 - index]);
         stun.set_change_server(bound, ChangeServer { change_port: ports[1 - index], change_address: changed, outer_address: outer })?;
@@ -102,7 +102,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     };
     stun.disable_service();
     for (index, socket) in sockets.iter().enumerate() {
-        forward.stop_serving(socket.local_addr()?);
+        forward.stop_serving(socket.address());
         forward.stop_serving(SocketAddr::new(options.public_ip(), ports[index]));
     }
     result?;
@@ -115,7 +115,7 @@ async fn receive_health(dock: &Dock, sockets: &[Arc<UdpSocket>; 2]) -> io::Resul
     loop {
         ticks.tick().await;
         for socket in sockets {
-            let bound = socket.local_addr()?;
+            let bound = socket.address();
             if dock.find_socket(bound).is_none() {
                 return Err(io::Error::new(io::ErrorKind::BrokenPipe, format!("UDP receive task stopped for {bound}")));
             }

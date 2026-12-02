@@ -24,7 +24,7 @@ async fn bind_sends_on_the_selected_interface_and_drop_unregisters() {
             dock.with_socket_factory(Arc::new(move |addr| UdpSocket::bind(addr, ifindex)));
             let socket = dock.ephemeral_socket(bind.parse().unwrap()).unwrap();
             let raw = socket.socket().clone();
-            let bound = raw.local_addr().unwrap();
+            let bound = raw.address();
             assert_eq!(raw.ifindex(), ifindex);
             let peer = tokio::net::UdpSocket::bind(bind).await.unwrap();
             let link = Link::new(bound, peer.local_addr().unwrap());
@@ -54,7 +54,7 @@ async fn bind_receives_quic_and_drop_unregisters_even_with_a_live_udp_handle() {
     });
     let socket = dock.ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
     let raw = socket.socket().clone();
-    let bound = raw.local_addr().unwrap();
+    let bound = raw.address();
     let endpoint = EndpointAddr::direct(bound);
     let peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let packet = [0x40, 1, 2, 3];
@@ -69,7 +69,7 @@ async fn bind_receives_quic_and_drop_unregisters_even_with_a_live_udp_handle() {
     }
     assert!(dock.find_socket(bound).is_none());
     assert!(quic.find_socket(endpoint).is_none());
-    assert_eq!(raw.local_addr().unwrap(), bound);
+    assert_eq!(raw.address(), bound);
     let error = stun.detect_outer(bound, peer.local_addr().unwrap()).await.unwrap_err();
     assert!(matches!(error, StunError::Io(error) if error.kind() == io::ErrorKind::NotFound));
 }
@@ -81,7 +81,7 @@ async fn failed_quic_registration_rolls_back_dock_and_preserves_the_existing_ali
     let quic = dock.topology().quic();
     let existing = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap());
     let reservation = UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap();
-    let bound = reservation.local_addr().unwrap();
+    let bound = reservation.address();
     let endpoint = EndpointAddr::direct(bound);
     quic.register(endpoint, &existing).unwrap();
     drop(reservation);
@@ -90,7 +90,7 @@ async fn failed_quic_registration_rolls_back_dock_and_preserves_the_existing_ali
     assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::AddrInUse));
     assert!(dock.find_socket(bound).is_none());
     assert!(Arc::ptr_eq(&quic.find_socket(endpoint).unwrap(), &existing));
-    let error = stun.detect_outer(bound, existing.local_addr().unwrap()).await.unwrap_err();
+    let error = stun.detect_outer(bound, existing.address()).await.unwrap_err();
     assert!(matches!(error, StunError::Io(error) if error.kind() == io::ErrorKind::NotFound));
     quic.unregister(endpoint, &existing);
 }
@@ -100,7 +100,7 @@ async fn cancelling_the_owner_releases_the_receive_task_and_port() {
     let dock = isolated_dock();
     let quic = dock.topology().quic();
     let socket = dock.ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
-    let bound = socket.socket().local_addr().unwrap();
+    let bound = socket.socket().address();
     let weak = Arc::downgrade(socket.socket());
     let task = tokio::spawn(async move {
         let _socket = socket;
@@ -122,5 +122,5 @@ async fn cancelling_the_owner_releases_the_receive_task_and_port() {
     .await
     .unwrap();
     let rebound = UdpSocket::bind(bound, crate::common::loopback_ifindex()).unwrap();
-    assert_eq!(rebound.local_addr().unwrap(), bound);
+    assert_eq!(rebound.address(), bound);
 }

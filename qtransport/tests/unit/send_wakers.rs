@@ -216,9 +216,9 @@ async fn socket_wait_is_interrupted_by_disable_or_close_after_collect_waiter_is_
     for close in [false, true] {
         let socket = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap());
         let peer = UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap();
-        let local = qbase::net::addr::EndpointAddr::direct(socket.local_addr().unwrap());
+        let local = qbase::net::addr::EndpointAddr::direct(socket.address());
         QuicProtocol::global().register(local, &socket).unwrap();
-        let (paths, path) = path(Pathway::new(local, peer.local_addr().unwrap().into()));
+        let (paths, path) = path(Pathway::new(local, peer.address().into()));
         paths.progress.facts().quit_mp_replaying();
         common::initial_space(&paths.spaces).crypto.writer().write_all(b"ready").await.unwrap();
         let mut datagrams = std::array::from_fn::<_, 2, _>(|_| Datagram::default());

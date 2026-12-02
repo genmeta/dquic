@@ -95,7 +95,7 @@ async fn quic_http09_transfers_with_small_windows() {
     .unwrap();
     let server_socket = Dock::global().ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
     let client_socket = Dock::global().ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
-    let client_address = client_socket.socket().local_addr().unwrap();
+    let client_address = client_socket.socket().address();
     ArcAddrBook::global().add_sock_addr(client_address);
     NameService::add(Arc::new(SystemDNS));
     let mut server: QuicEndpoint = identity.into();
@@ -111,8 +111,7 @@ async fn quic_http09_transfers_with_small_windows() {
     client.set_parameters(Role::Client, ParameterId::InitialMaxData, 64 * 1024_u32).unwrap();
     client.set_parameters(Role::Client, ParameterId::InitialMaxStreamDataBidiLocal, 32 * 1024_u32).unwrap();
     tokio::time::timeout(Duration::from_secs(30), async {
-        let (_, authority, client) =
-            client.connect(format!("localhost:{}", server_socket.socket().local_addr().unwrap().port())).await.unwrap();
+        let (_, authority, client) = client.connect(format!("localhost:{}", server_socket.socket().address().port())).await.unwrap();
         let (peer, _, server) = incoming.recv().await.unwrap();
         assert_eq!(authority.name(), "localhost");
         assert!(peer.is_none());

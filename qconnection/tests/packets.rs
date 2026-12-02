@@ -185,9 +185,9 @@ async fn close_at_client_stage(wait: ClientWait) {
     );
 
     let socket = Arc::new(qprotocol::UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap());
-    let local = EndpointAddr::direct(socket.local_addr().unwrap());
+    let local = EndpointAddr::direct(socket.address());
     QuicProtocol::global().register(local, &socket).unwrap();
-    let link = Link::new(socket.local_addr().unwrap(), "127.0.0.1:30002".parse().unwrap());
+    let link = Link::new(socket.address(), "127.0.0.1:30002".parse().unwrap());
     let pathway = Pathway::new(EndpointAddr::direct(link.src), EndpointAddr::direct(link.dst));
     paths.add_path(pathway);
     let (delivered, mut delivery) = oneshot::channel();

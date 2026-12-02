@@ -44,12 +44,12 @@ impl Binding {
         Dock::global().with_socket_factory(Arc::new(|addr| UdpSocket::bind(addr, crate::common::loopback_ifindex())));
         let owner = Dock::global().ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
         let (sent, received) = mpsc::unbounded_channel();
-        receivers().lock().unwrap().insert(owner.socket().local_addr().unwrap(), sent);
+        receivers().lock().unwrap().insert(owner.socket().address(), sent);
         Self { owner, received: tokio::sync::Mutex::new(received) }
     }
 
     fn bound(&self) -> SocketAddr {
-        self.owner.socket().local_addr().unwrap()
+        self.owner.socket().address()
     }
 
     async fn receive_hello(&self, expected: PunchHelloFrame) -> SocketAddr {
