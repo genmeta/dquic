@@ -1305,11 +1305,7 @@ async fn path_validation_respects_small_amplification_credit() {
                 assert!(matches!(result, Poll::Ready(Ok(1))), "received={received}, reply={reply}, result={result:?}");
                 let size = datagrams[0].bytes.len();
                 assert!(size <= credit, "validation exceeded amplification credit");
-                if credit < 1200 {
-                    assert!(size < 1200);
-                } else {
-                    assert_eq!(size, 1200);
-                }
+                assert!(size < 1200);
                 let journal = mature.spaces.data.sent_journal.lock_guard();
                 assert_eq!(
                     datagram_metadata(&datagrams[0], Epoch::Data).unwrap().content,

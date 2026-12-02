@@ -69,10 +69,11 @@ impl<B: BufMut + ?Sized> Package<B> for PathValidateFrames {
     }
 }
 
-/// Address validation and amplification allowance for one path.
+/// Address validation, minimum-MTU validation and amplification allowance for one path.
 /// Each state retains the same attempt's response receiver.
 pub enum Validation {
     Validating {
+        min_mtu_validated: bool,
         rcvd_bytes: usize,
         sent_bytes: usize,
         block_cb: Arc<dyn Fn() + Send + Sync>,
@@ -82,6 +83,7 @@ pub enum Validation {
         response: ArcReceiving<PathResponseFrame>,
     },
     Validated {
+        min_mtu_validated: bool,
         frames: PathValidateFrames,
         response: ArcReceiving<PathResponseFrame>,
     },
@@ -104,6 +106,7 @@ impl std::fmt::Debug for Validation {
 impl Default for Validation {
     fn default() -> Self {
         Self::Validating {
+            min_mtu_validated: false,
             rcvd_bytes: 0,
             sent_bytes: 0,
             block_cb: Arc::new(|| {}),
@@ -134,8 +137,13 @@ impl Validation {
         }
     }
 
+    /// Whether the peer address is validated; minimum-MTU validation is independent.
     pub fn is_validated(&self) -> bool {
         matches!(self, Self::Validated { .. })
+    }
+
+    pub fn is_min_mtu_validated(&self) -> bool {
+        matches!(self, Self::Validating { min_mtu_validated: true, .. } | Self::Validated { min_mtu_validated: true, .. })
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -197,14 +205,14 @@ impl Validation {
         self.trust()
     }
 
-    /// Enter the validated state after the caller has accepted the response or other proof.
+    /// Enter the address-validated state after the caller has accepted the response or other proof.
     /// Pending responses to the peer's challenges remain queued.
     pub fn trust(&mut self) -> Result<(), Cancelled> {
         let response = self.respond();
         match std::mem::replace(self, Self::Cancelled { response }) {
-            Self::Validating { response, mut frames, credit_waker, .. } => {
+            Self::Validating { min_mtu_validated, response, mut frames, credit_waker, .. } => {
                 frames.challenge = None;
-                *self = Self::Validated { frames, response };
+                *self = Self::Validated { min_mtu_validated, frames, response };
                 if let Some(waker) = credit_waker {
                     waker.wake();
                 }
@@ -212,6 +220,17 @@ impl Validation {
             }
             state @ Self::Validated { .. } => {
                 *self = state;
+                Ok(())
+            }
+            Self::Cancelled { .. } => Err(Cancelled),
+        }
+    }
+
+    /// Record a successful minimum-MTU probe without changing address validation.
+    pub fn on_min_mtu_validated(&mut self) -> Result<(), Cancelled> {
+        match self {
+            Self::Validating { min_mtu_validated, .. } | Self::Validated { min_mtu_validated, .. } => {
+                *min_mtu_validated = true;
                 Ok(())
             }
             Self::Cancelled { .. } => Err(Cancelled),
@@ -228,6 +247,7 @@ impl Validation {
         match self {
             Self::Validated { frames, .. } => {
                 *self = Self::Validating {
+                    min_mtu_validated: false,
                     rcvd_bytes: 0,
                     sent_bytes: 0,
                     block_cb: Arc::new(block_cb),
@@ -296,7 +316,7 @@ impl Validation {
                 }
                 frames.wake();
             }
-            Self::Validated { response, mut frames } => {
+            Self::Validated { response, mut frames, .. } => {
                 response.cancel();
                 frames.wake();
             }
@@ -357,8 +377,13 @@ impl ArcValidation {
         self.0.lock().unwrap().on_charged(callback);
     }
 
+    /// Whether the peer address is validated; minimum-MTU validation is independent.
     pub fn is_validated(&self) -> bool {
         self.0.lock().unwrap().is_validated()
+    }
+
+    pub fn is_min_mtu_validated(&self) -> bool {
+        self.0.lock().unwrap().is_min_mtu_validated()
     }
 
     pub fn is_blocking(&self) -> bool {
@@ -455,6 +480,11 @@ impl ArcValidation {
             block_cb();
         }
         Ok(())
+    }
+
+    /// Record a successful minimum-MTU probe without changing address validation.
+    pub fn on_min_mtu_validated(&self) -> Result<(), Cancelled> {
+        self.0.lock().unwrap().on_min_mtu_validated()
     }
 
     pub fn challenge(&self, frame: PathChallengeFrame) -> Result<(), Cancelled> {

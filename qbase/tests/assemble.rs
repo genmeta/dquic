@@ -141,7 +141,7 @@ fn initial_filters_data_only_frames_without_consuming_them() {
     buffer_test(|buffer, cx| {
         let mut validation = Some(PathChallengeFrame::random());
         let mut ping = PingFrame;
-        assert_eq!(buffer.assemble(cx, PacketContent::EffectivePayload, &mut [&mut validation, &mut ping]), Poll::Ready(1));
+        assert_eq!(buffer.assemble(cx, PacketContent::PathValidate, &mut [&mut validation, &mut ping]), Poll::Ready(1));
         assert!(validation.is_some());
         assert_eq!(buffer.written(), 1);
     });
@@ -182,7 +182,12 @@ fn content_filter_leaves_excluded_sources_unpolled() {
 fn content_ranges_filter_frames_before_consuming_sources() {
     use PacketContent::*;
 
-    for (content, count) in [(NonAckEliciting, 1), (JustPing, 2), (EffectivePayload, 3)] {
+    for (content, count, expected) in [
+        (NonAckEliciting, 1, NonAckEliciting),
+        (JustPing, 2, JustPing),
+        (EffectivePayload, 3, EffectivePayload),
+        (PathValidate, 3, EffectivePayload),
+    ] {
         buffer_test(|buffer, cx| {
             let mut ack = Some(AckFrame::new(0u32.into(), 0u32.into(), 0u32.into(), vec![], None));
             let mut ping = Some(PingFrame);
@@ -190,8 +195,8 @@ fn content_ranges_filter_frames_before_consuming_sources() {
             assert_eq!(buffer.assemble(cx, content, &mut [&mut ack, &mut ping, &mut crypto]), Poll::Ready(count),);
             assert!(ack.is_none());
             assert_eq!(ping.is_none(), content >= JustPing);
-            assert_eq!(crypto.is_none(), content == EffectivePayload);
-            assert_eq!(buffer.meta.content, content);
+            assert_eq!(crypto.is_none(), content >= EffectivePayload);
+            assert_eq!(buffer.meta.content, expected);
         });
     }
 }
@@ -200,7 +205,7 @@ fn content_ranges_filter_frames_before_consuming_sources() {
 fn metadata_records_actual_content_instead_of_the_requested_range() {
     buffer_test(|buffer, cx| {
         let mut ack = AckFrame::new(3u32.into(), 0u32.into(), 0u32.into(), vec![], None);
-        assert_eq!(buffer.assemble(cx, PacketContent::EffectivePayload, &mut [&mut ack]), Poll::Ready(1),);
+        assert_eq!(buffer.assemble(cx, PacketContent::PathValidate, &mut [&mut ack]), Poll::Ready(1),);
         assert_eq!(buffer.meta.content, PacketContent::NonAckEliciting);
         assert_eq!(buffer.meta.ack, Some(3));
         assert!(!buffer.meta.in_flight);
@@ -208,7 +213,7 @@ fn metadata_records_actual_content_instead_of_the_requested_range() {
 }
 
 #[test]
-fn effective_payload_includes_path_validation_but_ping_only_does_not() {
+fn path_validation_requires_the_matching_content_limit() {
     use qbase::packet::OneRttHeader;
 
     for content in [PacketContent::JustPing, PacketContent::EffectivePayload, PacketContent::PathValidate] {
@@ -216,14 +221,15 @@ fn effective_payload_includes_path_validation_but_ping_only_does_not() {
             buffer.meta.pktype = OneRttHeader::new(Default::default(), Default::default()).get_type();
             let mut source = Some(PathChallengeFrame::from_slice(&[7; 8]));
             let mut borrowed = &mut source;
-            let expected = if content.is_effective_payload() {
+            let allowed = content == PacketContent::PathValidate;
+            let expected = if allowed {
                 Poll::Ready(1)
             } else {
                 Poll::Pending
             };
             assert_eq!(buffer.assemble(cx, content, &mut [&mut borrowed]), expected);
-            assert_eq!(source.is_none(), content.is_effective_payload());
-            if content.is_effective_payload() {
+            assert_eq!(source.is_none(), allowed);
+            if allowed {
                 assert_eq!(buffer.meta.content, PacketContent::PathValidate);
             }
         });

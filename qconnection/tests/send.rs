@@ -338,7 +338,7 @@ async fn recursive_packing_pads_the_last_packet_and_decrypts_each_space() {
 }
 
 #[tokio::test]
-async fn recursive_packing_validation_checks_capacity_before_consuming_the_frame() {
+async fn recursive_packing_address_validation_uses_available_capacity() {
     use qbase::{
         frame::{CryptoFrame, PathChallengeFrame},
         packet::Package,
@@ -362,15 +362,15 @@ async fn recursive_packing_validation_checks_capacity_before_consuming_the_frame
             0,
             sender.peer_cid(),
             &mut bytes[..capacity],
-            PacketContent::EffectivePayload,
+            PacketContent::PathValidate,
             &mut frames,
             &mut external,
         );
         assert!(packet_metadata(&pns, Epoch::Initial).is_none());
         assert!(packet_metadata(&pns, Epoch::Handshake).is_some());
-        assert_eq!(packet_metadata(&pns, Epoch::Data).is_some(), capacity == 1200);
-        assert_eq!(challenge.is_none(), capacity == 1200);
-        assert_eq!(size == 1200, capacity == 1200);
+        assert_eq!(packet_metadata(&pns, Epoch::Data).unwrap().content, PacketContent::PathValidate);
+        assert!(challenge.is_none());
+        assert!(size < 1200);
         assert_eq!(&bytes[capacity..], &vec![0xa5; 1216 - capacity]);
         assert!(frames.is_empty());
         spaces.retire(Epoch::Handshake);
@@ -583,7 +583,7 @@ async fn datagram_windows_bound_payload_and_cc_keeps_ack_progress() {
 }
 
 #[tokio::test]
-async fn data_space_uses_cursor_to_pad_validation_without_touching_the_prefix() {
+async fn data_space_preserves_the_cursor_prefix_with_address_validation() {
     use qbase::frame::PathChallengeFrame;
     use qtransport::space::{Encapsulate, Recover};
 
@@ -601,7 +601,7 @@ async fn data_space_uses_cursor_to_pad_validation_without_touching_the_prefix() 
             &common::send_cc(),
             sender.peer_cid(),
             &mut datagram,
-            PacketContent::EffectivePayload,
+            PacketContent::PathValidate,
             &mut frames,
             &mut [&mut challenge, &mut ping],
         ) else {
@@ -609,11 +609,7 @@ async fn data_space_uses_cursor_to_pad_validation_without_touching_the_prefix() 
         };
         assert_eq!(datagram.position() as usize, 300 + size);
         assert_eq!(packet.len(), size);
-        if probe {
-            assert_eq!(size, 900);
-        } else {
-            assert!(size < 900);
-        }
+        assert!(size < 900);
         assert!(challenge.is_none());
         assert_eq!(&bytes[..300], &[0xa5; 300]);
         assert_eq!(&bytes[1200..], &[0xa5; 16]);

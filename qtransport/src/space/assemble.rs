@@ -73,6 +73,7 @@ impl ArcSpaces {
         }
     }
 
+    /// `bytes` is limited by the path's amplification credit before congestion limits apply.
     #[allow(clippy::too_many_arguments)]
     pub fn poll_dump(
         &self,
@@ -82,7 +83,6 @@ impl ArcSpaces {
         dcid: ConnectionId,
         bytes: &mut [u8],
         packet_content: PacketContent,
-        allow_small_validation: bool,
         frames: &mut Vec<GuaranteedFrame>,
         sources: &mut [&mut dyn for<'b> Package<&'b mut [u8]>],
     ) -> (usize, SmallVec<[Metadata; 1]>) {
@@ -94,9 +94,7 @@ impl ArcSpaces {
             quota.saturating_sub(overhead)
         });
         let mut datagram = Cursor::new(&mut bytes[..length]);
-        let (size, packets) = spaces.poll_dump_at(
-            cx, cc, dcid, Epoch::Initial, &mut datagram, packet_content, allow_small_validation, None, frames, sources,
-        );
+        let (size, packets) = spaces.poll_dump_at(cx, cc, dcid, Epoch::Initial, &mut datagram, packet_content, None, frames, sources);
         let in_flight: usize = packets.iter().filter(|meta| meta.in_flight).map(|meta| meta.pktlen).sum();
         if in_flight > 0 {
             cc.on_pkt_sealed(in_flight + overhead);
@@ -123,38 +121,29 @@ impl Spaces {
         epoch: Epoch,
         datagram: &mut Cursor<&mut [u8]>,
         packet_content: PacketContent,
-        allow_small_validation: bool,
         min_size: Option<usize>,
         frames: &mut Vec<GuaranteedFrame>,
         sources: &mut [&mut dyn for<'b> Package<&'b mut [u8]>],
     ) -> (usize, SmallVec<[Metadata; 1]>) {
         match self.0.get(epoch as u64) {
             None if epoch == Epoch::Data => (0, SmallVec::new()),
-            None => self.poll_dump_at(
-                cx, cc, dcid, epoch.next(), datagram, packet_content, allow_small_validation, min_size, frames, sources,
-            ),
+            None => self.poll_dump_at(cx, cc, dcid, epoch.next(), datagram, packet_content, min_size, frames, sources),
             Some(space) => {
                 let start = frames.len();
                 let offset = datagram.position() as usize;
-                let (packet, mut pktlen) = match space.poll_dump(
-                    cx, cc, dcid, datagram, packet_content, allow_small_validation, frames, sources,
-                ) {
+                let (packet, mut pktlen) = match space.poll_dump(cx, cc, dcid, datagram, packet_content, frames, sources) {
                     Poll::Ready(result) => result,
                     Poll::Pending => (None, 0),
                 };
                 let min_size = Self::adjust_min_size(min_size, epoch, pktlen);
                 match packet {
                     None if epoch == Epoch::Data => (0, SmallVec::new()),
-                    None => self.poll_dump_at(
-                        cx, cc, dcid, epoch.next(), datagram, packet_content, allow_small_validation, min_size, frames, sources,
-                    ),
+                    None => self.poll_dump_at(cx, cc, dcid, epoch.next(), datagram, packet_content, min_size, frames, sources),
                     Some(mut packet) => {
                         let (n, mut packets) = if epoch == Epoch::Data {
                             (0, SmallVec::new())
                         } else {
-                            self.poll_dump_at(
-                                cx, cc, dcid, epoch.next(), datagram, packet_content, allow_small_validation, min_size, frames, sources,
-                            )
+                            self.poll_dump_at(cx, cc, dcid, epoch.next(), datagram, packet_content, min_size, frames, sources)
                         };
                         if n == 0 {
                             let padlen = min_size.unwrap_or(0);

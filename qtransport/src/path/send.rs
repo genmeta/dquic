@@ -44,7 +44,7 @@ impl Path {
         let overhead = QuicProtocol::datagram_overhead(self.pathway);
         self.cc.prepare_burst_budget(cx)?;
         let packet_content = if self.is_active() {
-            PacketContent::EffectivePayload
+            PacketContent::PathValidate
         } else {
             PacketContent::JustPing
         };
@@ -60,10 +60,8 @@ impl Path {
             let buffer = &mut datagram.bytes;
             let length = credit.map_or(1200, |credit| 1200.min(credit.saturating_sub(overhead)));
             buffer.resize(length, 0);
-            let allow_small_validation = credit.is_some_and(|credit| credit.saturating_sub(overhead) < 1200);
-            let (size, packets) = self.spaces.poll_dump(
-                cx, &self.cc, overhead, dcid, buffer.as_mut(), packet_content, allow_small_validation, frames, &mut sources,
-            );
+            let (size, packets) =
+                self.spaces.poll_dump(cx, &self.cc, overhead, dcid, buffer.as_mut(), packet_content, frames, &mut sources);
             datagram.packets.extend(packets);
             buffer.truncate(size);
             if size == 0 {
