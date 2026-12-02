@@ -1307,10 +1307,7 @@ async fn path_validation_respects_small_amplification_credit() {
                 assert!(size <= credit, "validation exceeded amplification credit");
                 assert!(size < 1200);
                 let journal = mature.spaces.data.sent_journal.lock_guard();
-                assert_eq!(
-                    datagram_metadata(&datagrams[0], Epoch::Data).unwrap().content,
-                    qbase::packet::PacketContent::PathValidate
-                );
+                assert_eq!(datagram_metadata(&datagrams[0], Epoch::Data).unwrap().content, qbase::packet::PacketContent::PathValidate);
                 assert!(journal.packet(datagram_metadata(&datagrams[0], Epoch::Data).unwrap().pn).unwrap().in_flight);
                 assert!(super::take_validation_frames(&path).is_empty(), "validation frame was not encoded");
             }

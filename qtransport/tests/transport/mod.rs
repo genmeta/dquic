@@ -469,11 +469,8 @@ async fn address_validation_coalesces_without_forcing_minimum_mtu() {
     use tokio::io::AsyncWriteExt;
 
     let [(_client, transport, path), _] = pair(1);
-    let handshake = Arc::new(HandshakeSpace::new(
-        Default::default(),
-        ArcKeys::new(Arc::new(fixed_keys())),
-        confirmed_handshake(Role::Client),
-    ));
+    let handshake =
+        Arc::new(HandshakeSpace::new(Default::default(), ArcKeys::new(Arc::new(fixed_keys())), confirmed_handshake(Role::Client)));
     handshake.crypto.writer().write_all(b"handshake").await.unwrap();
     let spaces = ArcSpaces::default();
     spaces.retire(Epoch::Initial);
