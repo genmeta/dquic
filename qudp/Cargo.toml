@@ -22,6 +22,9 @@ tracing = { workspace = true }
 socket2 = { workspace = true }
 tokio = { workspace = true, features = ["net"] }
 
+[target.'cfg(target_os = "espidf")'.dependencies]
+tokio = { workspace = true, features = ["time"] }
+
 [target.'cfg(all(unix, not(target_os = "espidf")))'.dependencies]
 nix = { version = "0.32", features = ["socket", "uio", "net"] }
 

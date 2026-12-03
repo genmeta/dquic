@@ -16,7 +16,7 @@ use qtls::{HandshakeSummary, InstalledKeys, TlsEvent, TlsHandshake};
 use qtransport::space::Transmit;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::{CloseReason, Paths};
+use crate::{CloseReason, Paths, TLS_BUFFER_SIZE};
 
 /// One reader for CRYPTO output, and one growing coroutine for handshake results.
 /// Closing discards further input and wakes output/result consumers with the close error.
@@ -369,7 +369,7 @@ pub fn read_space_to_tls(tls: TlsContext, space: &dyn Transmit, paths: Arc<Paths
     let epoch = space.epoch();
     let mut reader = space.crypto().reader();
     async move {
-        let mut buffer = [0; 4096];
+        let mut buffer = [0; TLS_BUFFER_SIZE];
         while let Ok(length) = reader.read(&mut buffer).await {
             if length == 0 {
                 break;

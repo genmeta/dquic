@@ -16,8 +16,11 @@ tokio = { workspace = true, features = ["net"] }
 qbase = { workspace = true }
 smallvec = { workspace = true }
 
-[target.'cfg(not(target_os = "espidf"))'.dependencies]
-dns-lookup = "4"
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinSock"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros"] }

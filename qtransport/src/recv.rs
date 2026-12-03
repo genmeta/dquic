@@ -22,6 +22,8 @@ use crate::{
 
 pub type PacketReceiver<H> = crate::packet::channel::PacketReceiver<H>;
 
+const FRAME_BUFFER_SIZE: usize = 8;
+
 fn drop_packet(header: impl LogPacketHeader, buffer: bytes::BytesMut, pn_offset: usize, pn: Option<u64>, error: impl ToString) {
     CipherPacket::new(header, buffer, pn_offset, 0).drop_on_decryption_failure(pn, error);
 }
@@ -46,7 +48,7 @@ pub async fn recv_ih_pkt_and_deliver_frames<H>(
     let terminator = paths.terminator.clone();
     let idle = paths.idle_timer();
     let mut initial_scid = None;
-    let mut parsed_frames = Vec::with_capacity(8);
+    let mut parsed_frames = Vec::with_capacity(FRAME_BUFFER_SIZE);
     while let Some((packet, pathway, _)) = tokio::select! {
         biased;
         _ = terminator.clone() => None,
@@ -185,7 +187,7 @@ pub async fn receive_1rtt_pkt_and_deliver_frames(
 ) {
     let terminator = paths.terminator.clone();
     let idle = paths.idle_timer();
-    let mut parsed_frames = Vec::with_capacity(8);
+    let mut parsed_frames = Vec::with_capacity(FRAME_BUFFER_SIZE);
     while let Some((packet, pathway, link)) = tokio::select! {
         biased;
         _ = terminator.clone() => None,

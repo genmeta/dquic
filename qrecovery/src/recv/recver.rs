@@ -14,6 +14,7 @@ use qbase::{
 use qevent::quic::transport::{GranularStreamStates, StreamDataLocation, StreamDataMoved, StreamSide, StreamStateUpdated};
 
 use super::rcvbuf;
+use crate::STREAM_RECV_WINDOW_THRESHOLD;
 
 #[derive(Debug)]
 pub(super) struct Recv<TX> {
@@ -50,7 +51,7 @@ where
             to: StreamDataLocation::Application
         });
 
-        let threshold = 1_000_000;
+        let threshold = STREAM_RECV_WINDOW_THRESHOLD;
         if self.rcvbuf.nread() + threshold > self.max_stream_data {
             let max_stream_data = (self.rcvbuf.nread() + threshold * 2).min(VARINT_MAX);
             if max_stream_data > self.max_stream_data {
@@ -79,7 +80,7 @@ where
             to: StreamDataLocation::Application
         });
 
-        let threshold = 1_000_000;
+        let threshold = STREAM_RECV_WINDOW_THRESHOLD;
         if self.rcvbuf.nread() + threshold > self.max_stream_data {
             let max_stream_data = (self.rcvbuf.nread() + threshold * 2).min(VARINT_MAX);
             if max_stream_data > self.max_stream_data {

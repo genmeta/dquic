@@ -13,10 +13,7 @@ use qbase::{
 };
 use tokio::time::{Duration, Instant};
 
-// A range is 16 bytes on 64-bit targets. This bound is deliberately wider than the number of
-// ranges that normally fit in one ACK packet so multipath reordering does not immediately retire
-// slow-path packets, while still providing a connection-local memory limit.
-const MAX_TRACKED_ACK_RANGES: usize = 256;
+use crate::MAX_TRACKED_ACK_RANGES;
 
 /// Received packet numbers represented as sorted, disjoint, half-open ranges.
 ///

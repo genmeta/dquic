@@ -39,9 +39,11 @@ mod sys {
     #[test]
     fn ipv6_hostname_port_requires_brackets() {
         let addrs = lookup_socket_addrs("[::1]:9443", "8443", Some(Family::V6)).unwrap();
+        assert!(addrs.contains(&"[::1]:9443".parse().unwrap()));
         assert!(addrs.iter().all(|addr| addr.port() == 9443));
 
         let addrs = lookup_socket_addrs("::443", "8443", Some(Family::V6)).unwrap();
+        assert!(addrs.contains(&"[::443]:8443".parse().unwrap()));
         assert!(addrs.iter().all(|addr| addr.port() == 8443));
     }
 

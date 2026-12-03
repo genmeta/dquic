@@ -33,3 +33,42 @@ pub mod recv;
 pub mod reliable;
 pub mod send;
 pub mod streams;
+
+#[cfg(target_os = "espidf")]
+pub(crate) const CRYPTO_SEND_WINDOW: u64 = 16 * 1024;
+#[cfg(not(target_os = "espidf"))]
+pub(crate) const CRYPTO_SEND_WINDOW: u64 = 32 * 1024;
+
+#[cfg(target_os = "espidf")]
+pub(crate) const CRYPTO_RECV_BUFFER_LIMIT: u64 = 16 * 1024;
+#[cfg(not(target_os = "espidf"))]
+pub(crate) const CRYPTO_RECV_BUFFER_LIMIT: u64 = 32 * 1024;
+#[cfg(target_os = "espidf")]
+pub(crate) const CRYPTO_RECV_SEGMENT_LIMIT: usize = 64;
+#[cfg(not(target_os = "espidf"))]
+pub(crate) const CRYPTO_RECV_SEGMENT_LIMIT: usize = 1024;
+
+// Replenish receive credit below this threshold, restoring twice the threshold.
+#[cfg(target_os = "espidf")]
+pub(crate) const STREAM_RECV_WINDOW_THRESHOLD: u64 = 2048;
+#[cfg(not(target_os = "espidf"))]
+pub(crate) const STREAM_RECV_WINDOW_THRESHOLD: u64 = 1_000_000;
+
+#[cfg(target_os = "espidf")]
+pub(crate) const MAX_SENT_RECORDS: usize = 64;
+#[cfg(not(target_os = "espidf"))]
+pub(crate) const MAX_SENT_RECORDS: usize = 8192;
+// Includes empty slots pinned behind an earlier retained packet.
+pub(crate) const MAX_SENT_FRAMES: usize = MAX_SENT_RECORDS * 4;
+#[cfg(target_os = "espidf")]
+pub(crate) const MAX_SKIPPED_PNS: usize = 128;
+#[cfg(not(target_os = "espidf"))]
+pub(crate) const MAX_SKIPPED_PNS: usize = 256;
+
+// A range is 16 bytes on 64-bit targets. This bound is deliberately wider than the number of
+// ranges that normally fit in one ACK packet so multipath reordering does not immediately retire
+// slow-path packets, while still providing a connection-local memory limit.
+#[cfg(target_os = "espidf")]
+pub(crate) const MAX_TRACKED_ACK_RANGES: usize = 64;
+#[cfg(not(target_os = "espidf"))]
+pub(crate) const MAX_TRACKED_ACK_RANGES: usize = 256;
