@@ -36,16 +36,28 @@ pub struct TlsLimits {
     pub max_session_bytes: usize,
 }
 
+#[cfg(target_os = "espidf")]
+const DEFAULT_TLS_LIMITS: TlsLimits = TlsLimits {
+    max_handshake_bytes: 16 * 1024,
+    max_flight_bytes: 16 * 1024,
+    max_certificate_chain_bytes: 12 * 1024,
+    max_certificates: 4,
+    max_ocsp_bytes: 4 * 1024,
+    max_session_bytes: 4 * 1024,
+};
+#[cfg(not(target_os = "espidf"))]
+const DEFAULT_TLS_LIMITS: TlsLimits = TlsLimits {
+    max_handshake_bytes: 256 * 1024,
+    max_flight_bytes: 256 * 1024,
+    max_certificate_chain_bytes: 256 * 1024,
+    max_certificates: 16,
+    max_ocsp_bytes: 64 * 1024,
+    max_session_bytes: 64 * 1024,
+};
+
 impl Default for TlsLimits {
     fn default() -> Self {
-        Self {
-            max_handshake_bytes: 256 * 1024,
-            max_flight_bytes: 256 * 1024,
-            max_certificate_chain_bytes: 256 * 1024,
-            max_certificates: 16,
-            max_ocsp_bytes: 64 * 1024,
-            max_session_bytes: 64 * 1024,
-        }
+        DEFAULT_TLS_LIMITS
     }
 }
 

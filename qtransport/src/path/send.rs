@@ -12,7 +12,7 @@ use qbase::{
     packet::{Package, PacketContent, assemble::Metadata},
     time::timer::ArcIdleTimer,
 };
-use qcongestion::Transport as _;
+use qcongestion::{MSS, Transport as _};
 use qprotocol::QuicProtocol;
 use smallvec::SmallVec;
 use tokio::time::Instant;
@@ -58,7 +58,7 @@ impl Path {
         let mut count = 0;
         for datagram in datagrams {
             let buffer = &mut datagram.bytes;
-            let length = credit.map_or(1200, |credit| 1200.min(credit.saturating_sub(overhead)));
+            let length = credit.map_or(MSS, |credit| MSS.min(credit.saturating_sub(overhead)));
             buffer.resize(length, 0);
             let (size, packets) =
                 self.spaces.poll_dump(cx, &self.cc, overhead, dcid, buffer.as_mut(), packet_content, frames, &mut sources);
@@ -128,7 +128,8 @@ impl Path {
                     return Poll::Ready(Ok(None));
                 }
                 let sent = {
-                    let buffers: SmallVec<[_; 8]> = datagrams[first..].iter().map(|datagram| IoSlice::new(&datagram.bytes)).collect();
+                    let buffers: SmallVec<[_; QuicProtocol::MAX_DATAGRAMS]> =
+                        datagrams[first..].iter().map(|datagram| IoSlice::new(&datagram.bytes)).collect();
                     match QuicProtocol::global().poll_send(cx, self.pathway, &buffers) {
                         Poll::Ready(sent) => sent?,
                         Poll::Pending => {

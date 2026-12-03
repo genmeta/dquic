@@ -529,7 +529,7 @@ impl SendBuf {
     ///
     /// For [`DataStreams`], this is the flow control of the stream.
     ///
-    /// For [`CryptoStream`], there should be no restrictions.
+    /// For [`CryptoStream`], this is the end of the local send window.
     ///
     /// [`DataStreams`]: crate::streams::DataStreams
     /// [`CryptoStream`]: crate::crypto::CryptoStream
@@ -629,15 +629,17 @@ impl SendBuf {
     /// Called when the `range` of data sent is acknowledged by the peer.
     ///
     /// The `range` is the range of data that has been acknowledged.
+    /// Returns the number of bytes by which the acknowledged prefix advanced.
     // 通过传输层接收到的对方的ack帧，确认某些包已经被接收到，这些包携带的数据即被确认。
     // ack只能确认Flighting/Lost状态的区间；如果确认的是Lost区间，意味着之前的判定丢包是错误的。
-    pub fn on_data_acked(&mut self, range: &Range<u64>) {
+    pub fn on_data_acked(&mut self, range: &Range<u64>) -> u64 {
         self.state.ack_rcvd(range);
         // 对于头部连续确认接收到的，还要前进，以免浪费空间
-        let min_unrecved_pos = self.state.shift();
-        if self.offset < min_unrecved_pos {
-            let mut drain_len = (min_unrecved_pos - self.offset) as usize;
-            self.offset = min_unrecved_pos;
+        let min_unacked_pos = self.state.shift();
+        let advance = min_unacked_pos.saturating_sub(self.offset);
+        if advance > 0 {
+            let mut drain_len = advance as usize;
+            self.offset = min_unacked_pos;
 
             while !self.data.is_empty() && drain_len > 0 {
                 match drain_len {
@@ -652,6 +654,7 @@ impl SendBuf {
                 }
             }
         }
+        advance
     }
 
     /// Called when the `range` of data sent may be lost.

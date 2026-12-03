@@ -27,6 +27,11 @@ use crate::{
     terminate::ArcTerminator,
 };
 
+#[cfg(target_os = "espidf")]
+const FRAME_BUFFER_SIZE: usize = 0;
+#[cfg(not(target_os = "espidf"))]
+const FRAME_BUFFER_SIZE: usize = 256;
+
 /// Manages the path collection and holds shared resources for path sending tasks.
 /// Every path has exactly one sending task.
 pub struct Paths {
@@ -147,7 +152,7 @@ impl Paths {
     /// The detached task's owner calls del_path after this method returns.
     pub(crate) async fn send_via(&self, path: &Path) -> io::Result<()> {
         let mut datagrams = std::array::from_fn::<_, { qprotocol::QuicProtocol::MAX_DATAGRAMS }, _>(|_| Datagram::default());
-        let mut frames = Vec::with_capacity(256);
+        let mut frames = Vec::with_capacity(FRAME_BUFFER_SIZE);
         let terminator = path.terminator.clone();
         let idle_timer = self.idle_timer();
         let waker = Waker::from(path.send_waker.clone());

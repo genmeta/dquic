@@ -9,7 +9,7 @@ use qrecovery::crypto::CryptoStream;
 use qtls::{TlsLimits, incoming::ClientHello};
 use tokio::io::AsyncReadExt;
 
-use crate::{CloseReason, Error, Paths};
+use crate::{CloseReason, Error, Paths, TLS_BUFFER_SIZE};
 
 /// Accumulate Initial CRYPTO until a server can be selected from ClientHello.
 #[derive(Clone)]
@@ -87,7 +87,7 @@ impl Default for Interceptor {
 pub(super) async fn read_crypto_stream_to_interceptor(interceptor: Interceptor, stream: CryptoStream, paths: Arc<Paths>) {
     let terminator = paths.terminator.clone();
     let mut reader = stream.reader();
-    let mut buffer = [0; 4096];
+    let mut buffer = [0; TLS_BUFFER_SIZE];
     loop {
         match reader.read(&mut buffer).await {
             Ok(0) => {

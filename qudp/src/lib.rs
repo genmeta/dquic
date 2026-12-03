@@ -20,6 +20,8 @@ pub const MAX_GRO_SEGMENTS: usize = if cfg!(all(feature = "udp_offload_opt", any
 } else {
     1
 };
+#[cfg(target_os = "espidf")]
+const SEND_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(10);
 
 cfg_if::cfg_if! {
     if #[cfg(target_os = "espidf")] {
@@ -164,7 +166,22 @@ pub trait Io {
 }
 
 impl UdpSocket {
-    pub fn send<'a>(&'a self, iovecs: &'a [IoSlice<'a>], line: Line) -> Send<'a> {
+    /// Submit datagrams. On ESP-IDF, retry send buffer exhaustion after a short delay.
+    pub async fn send<'a>(&'a self, iovecs: &'a [IoSlice<'a>], line: Line) -> io::Result<usize> {
+        #[cfg(target_os = "espidf")]
+        loop {
+            match self._send(iovecs, line).await {
+                Err(error) if matches!(error.raw_os_error(), Some(libc::ENOMEM | libc::ENOBUFS)) => {
+                    tokio::time::sleep(SEND_RETRY_DELAY).await;
+                }
+                result => return result,
+            }
+        }
+        #[cfg(not(target_os = "espidf"))]
+        self._send(iovecs, line).await
+    }
+
+    fn _send<'a>(&'a self, iovecs: &'a [IoSlice<'a>], line: Line) -> Send<'a> {
         Send { socket: self, iovecs, line }
     }
 

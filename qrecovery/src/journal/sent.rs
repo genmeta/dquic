@@ -15,10 +15,7 @@ use qbase::{
 };
 use tokio::time::Instant;
 
-const MAX_RECORDS: usize = 8192;
-const MAX_SKIPPED_PNS: usize = 256;
-// Includes empty slots pinned behind an earlier retained packet.
-const MAX_FRAMES: usize = MAX_RECORDS * 4;
+use crate::{MAX_SENT_FRAMES, MAX_SENT_RECORDS, MAX_SKIPPED_PNS};
 
 pub struct SentPacket {
     pub size: usize,
@@ -210,7 +207,7 @@ impl ArcSentJournal {
 
     pub fn has_capacity(&self) -> bool {
         let records = self.0.lock().unwrap();
-        records.packets.len() < MAX_RECORDS && records.frames.len() < MAX_FRAMES
+        records.packets.len() < MAX_SENT_RECORDS && records.frames.len() < MAX_SENT_FRAMES
     }
 
     /// Reserve a unique packet number before constructing a packet.

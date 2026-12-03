@@ -5,7 +5,7 @@ mod tests {
             Arc,
             atomic::{AtomicUsize, Ordering},
         },
-        task::{Context, Wake, Waker},
+        task::{Context, Poll, Wake, Waker},
     };
 
     use qbase::{
@@ -355,6 +355,66 @@ mod tests {
         stream.outgoing().on_data_acked(&CryptoFrame::new(0u32.into(), 5u32.into()));
         assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
         writer.flush().await.unwrap();
+    }
+
+    #[test]
+    fn contiguous_crypto_acks_reopen_the_send_window() {
+        use qbase::{
+            frame::GuaranteedFrame,
+            packet::{
+                PacketBuffer, Type,
+                r#type::long::{Type as Long, Ver1},
+            },
+        };
+        use qrecovery::crypto::CryptoStreamOutgoing;
+
+        let window = if cfg!(target_os = "espidf") {
+            16 * 1024
+        } else {
+            32 * 1024
+        };
+        let data = vec![42; window * 2];
+        let stream = single_path_stream();
+        let mut writer = stream.writer();
+        let mut outgoing = stream.outgoing();
+        let wakes = Arc::new(WakeCount::default());
+        let waker = Waker::from(wakes.clone());
+        let mut cx = Context::from_waker(&waker);
+
+        assert!(matches!(Pin::new(&mut writer).poll_write(&mut cx, &data), Poll::Ready(Ok(n)) if n == window));
+        let next_frame = |outgoing: &mut CryptoStreamOutgoing| {
+            let mut bytes = [0; 64];
+            let mut payload = bytes.as_mut_slice();
+            let mut frames = Vec::new();
+            let mut buffer = PacketBuffer::new(&mut payload, 64, &mut frames, Type::Long(Long::V1(Ver1::INITIAL)), 0, 0);
+            assert_eq!(outgoing.poll_dump(&mut Context::from_waker(Waker::noop()), &mut buffer), Poll::Ready(1));
+            let [GuaranteedFrame::Crypto(frame)] = frames.as_slice() else {
+                panic!("expected one CRYPTO frame")
+            };
+            *frame
+        };
+        let prefix = next_frame(&mut outgoing);
+        let tail = next_frame(&mut outgoing);
+        assert_eq!(prefix.offset(), 0);
+        assert_eq!(tail.offset(), prefix.range().end);
+
+        let pending = &data[window..];
+        assert!(Pin::new(&mut writer).poll_write(&mut Context::from_waker(Waker::noop()), pending).is_pending());
+        assert!(Pin::new(&mut writer).poll_write(&mut cx, pending).is_pending());
+        outgoing.on_data_acked(&tail);
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
+        assert!(Pin::new(&mut writer).poll_write(&mut cx, pending).is_pending());
+
+        outgoing.on_data_acked(&prefix);
+        let released = tail.range().end as usize;
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+        assert!(matches!(Pin::new(&mut writer).poll_write(&mut cx, pending), Poll::Ready(Ok(n)) if n == released));
+        let pending = &pending[released..];
+        assert!(Pin::new(&mut writer).poll_write(&mut cx, pending).is_pending());
+        outgoing.on_data_acked(&tail);
+        assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+        assert!(Pin::new(&mut writer).poll_write(&mut cx, pending).is_pending());
+        assert_eq!(next_frame(&mut outgoing).offset(), released as u64);
     }
 
     #[test]

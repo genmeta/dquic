@@ -29,6 +29,7 @@ use tokio::time::timeout;
 const PROBE_ATTEMPTS: u8 = 30;
 const FILTER_ATTEMPTS: u8 = 3;
 const PROBE_TIMEOUT: Duration = Duration::from_millis(300);
+const MSG_BUF_SIZE: usize = 128;
 
 /// Changed-source listeners for one registered local socket.
 #[derive(Debug, Clone, Copy)]
@@ -438,7 +439,7 @@ async fn probe(
 }
 
 fn encode_datagram(transaction_id: TransactionId, message: &Message) -> io::Result<BytesMut> {
-    let mut buffer = BytesMut::with_capacity(128);
+    let mut buffer = BytesMut::with_capacity(MSG_BUF_SIZE);
     buffer
         .put_datagram(&Datagram::Stun(transaction_id, message.clone()))
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;

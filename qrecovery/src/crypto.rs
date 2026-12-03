@@ -19,7 +19,7 @@ mod send {
     };
     use tokio::io::AsyncWrite;
 
-    use crate::send::SendBuf;
+    use crate::{CRYPTO_SEND_WINDOW, send::SendBuf};
 
     #[derive(Debug)]
     pub(super) struct Sender {
@@ -57,7 +57,11 @@ mod send {
         }
 
         fn on_data_acked(&mut self, crypto_frame: &CryptoFrame) {
-            self.sndbuf.on_data_acked(&crypto_frame.range());
+            let advance = self.sndbuf.on_data_acked(&crypto_frame.range());
+            let max_data = self.sndbuf.max_data();
+            if advance > 0 && max_data < VARINT_MAX {
+                self.sndbuf.extend((max_data + advance).min(VARINT_MAX));
+            }
             if !crypto_frame.range().is_empty() {
                 self.facts.quit_mp_replaying();
             }
@@ -84,20 +88,20 @@ mod send {
             if buf.is_empty() {
                 return Poll::Ready(Ok(0));
             }
-            assert!(self.writable_waker.is_none() || matches!(self.writable_waker, Some(ref waker) if waker.will_wake(cx.waker())));
             assert!(self.flush_waker.is_none() || matches!(self.flush_waker, Some(ref waker) if waker.will_wake(cx.waker())));
             if self.sndbuf.written() + buf.len() as u64 > VARINT_MAX {
-                return Poll::Ready(Err(io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "The largest offset delivered on the crypto stream cannot exceed 2^62-1",
-                )));
+                return Poll::Ready(Err(io::Error::new(io::ErrorKind::QuotaExceeded, "Crypto stream size exceeded 2^62-1")));
             }
 
-            debug_assert!(self.sndbuf.has_remaining_mut());
+            let len = (buf.len() as u64).min(self.sndbuf.remaining_mut()) as usize;
+            if len == 0 {
+                self.writable_waker = Some(cx.waker().clone());
+                return Poll::Pending;
+            }
 
             self.tx_wakers.wake_all();
-            self.sndbuf.write(Bytes::copy_from_slice(buf));
-            Poll::Ready(Ok(buf.len()))
+            self.sndbuf.write(Bytes::copy_from_slice(&buf[..len]));
+            Poll::Ready(Ok(len))
         }
 
         fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -119,7 +123,7 @@ mod send {
         /// Create a sender with a shared policy for unacknowledged CRYPTO data.
         pub fn with_facts(facts: Arc<HandshakeFacts>) -> Self {
             Self(Arc::new(Mutex::new(Ok(Sender {
-                sndbuf: SendBuf::with_capacity(VARINT_MAX),
+                sndbuf: SendBuf::with_capacity(CRYPTO_SEND_WINDOW),
                 facts,
                 writable_waker: None,
                 flush_waker: None,
@@ -243,7 +247,7 @@ mod recv {
     };
     use tokio::io::{AsyncRead, ReadBuf};
 
-    use crate::recv::RecvBuf;
+    use crate::{CRYPTO_RECV_BUFFER_LIMIT, CRYPTO_RECV_SEGMENT_LIMIT, recv::RecvBuf};
 
     #[derive(Debug)]
     pub(super) struct Recver {
@@ -255,8 +259,8 @@ mod recv {
         fn recv(&mut self, offset: u64, data: Bytes) -> Result<(), Error> {
             assert!(offset + data.len() as u64 <= VARINT_MAX);
             // Bound sparse CRYPTO reassembly as well as contiguous TLS input.
-            if offset.saturating_add(data.len() as u64) > self.rcvbuf.nread().saturating_add(256 * 1024)
-                || self.rcvbuf.segment_count() >= 1024
+            if offset.saturating_add(data.len() as u64) > self.rcvbuf.nread().saturating_add(CRYPTO_RECV_BUFFER_LIMIT)
+                || self.rcvbuf.segment_count() >= CRYPTO_RECV_SEGMENT_LIMIT
             {
                 return Err(QuicError::with_default_fty(ErrorKind::CryptoBufferExceeded, "CRYPTO reassembly budget exceeded").into());
             }

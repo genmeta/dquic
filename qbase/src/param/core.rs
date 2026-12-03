@@ -296,20 +296,34 @@ impl<R: IntoRole + Default> Parameters<R> {
 pub type ClientParameters = Parameters<Client>;
 pub type ServerParameters = Parameters<Server>;
 
+#[cfg(target_os = "espidf")]
+const DEFAULT_INITIAL_LIMITS: [(ParameterId, u32); 8] = [
+    (ParameterId::MaxUdpPayloadSize, crate::datagram::MAX_DATAGRAM_SIZE as u32),
+    (ParameterId::InitialMaxStreamsBidi, 2),
+    (ParameterId::InitialMaxStreamsUni, 3),
+    (ParameterId::InitialMaxData, 16 * 1024),
+    (ParameterId::InitialMaxStreamDataBidiLocal, 4 * 1024),
+    (ParameterId::InitialMaxStreamDataBidiRemote, 4 * 1024),
+    (ParameterId::InitialMaxStreamDataUni, 4 * 1024),
+    (ParameterId::ActiveConnectionIdLimit, 2),
+];
+#[cfg(not(target_os = "espidf"))]
+const DEFAULT_INITIAL_LIMITS: [(ParameterId, u32); 8] = [
+    (ParameterId::MaxUdpPayloadSize, crate::datagram::MAX_DATAGRAM_SIZE as u32),
+    (ParameterId::InitialMaxStreamsBidi, 100),
+    (ParameterId::InitialMaxStreamsUni, 100),
+    (ParameterId::InitialMaxData, 1 << 20),
+    (ParameterId::InitialMaxStreamDataBidiLocal, 1 << 20),
+    (ParameterId::InitialMaxStreamDataBidiRemote, 1 << 20),
+    (ParameterId::InitialMaxStreamDataUni, 1 << 20),
+    (ParameterId::ActiveConnectionIdLimit, 10),
+];
+
 impl Default for ClientParameters {
     fn default() -> Self {
         let mut params = Self::new();
 
-        for (id, value) in [
-            (ParameterId::MaxUdpPayloadSize, crate::datagram::MAX_DATAGRAM_SIZE as u32),
-            (ParameterId::InitialMaxStreamsBidi, 100u32),
-            (ParameterId::InitialMaxStreamsUni, 100u32),
-            (ParameterId::InitialMaxData, 1u32 << 20),
-            (ParameterId::InitialMaxStreamDataBidiLocal, 1u32 << 20),
-            (ParameterId::InitialMaxStreamDataBidiRemote, 1u32 << 20),
-            (ParameterId::InitialMaxStreamDataUni, 1u32 << 20),
-            (ParameterId::ActiveConnectionIdLimit, 10u32),
-        ] {
+        for (id, value) in DEFAULT_INITIAL_LIMITS {
             params.set(id, value).expect("unreachable");
         }
 
@@ -323,16 +337,7 @@ impl Default for ServerParameters {
     fn default() -> Self {
         let mut params = Self::new();
 
-        for (id, value) in [
-            (ParameterId::MaxUdpPayloadSize, crate::datagram::MAX_DATAGRAM_SIZE as u32),
-            (ParameterId::InitialMaxStreamsBidi, 100u32),
-            (ParameterId::InitialMaxStreamsUni, 100u32),
-            (ParameterId::InitialMaxData, 1u32 << 20),
-            (ParameterId::InitialMaxStreamDataBidiLocal, 1u32 << 20),
-            (ParameterId::InitialMaxStreamDataBidiRemote, 1u32 << 20),
-            (ParameterId::InitialMaxStreamDataUni, 1u32 << 20),
-            (ParameterId::ActiveConnectionIdLimit, 10u32),
-        ] {
+        for (id, value) in DEFAULT_INITIAL_LIMITS {
             params.set(id, value).expect("unreachable");
         }
         params.set(ParameterId::MaxIdleTimeout, Duration::from_secs(30)).expect("unreachable");
