@@ -3,6 +3,10 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+use dquic::{
+    StreamError,
+    qbase::error::{Error, ErrorKind},
+};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub(crate) const ALPN: &[u8] = b"hq-interop";
@@ -31,6 +35,14 @@ impl Request {
     }
 }
 
+pub(crate) fn is_normal_close(error: &io::Error) -> bool {
+    match error.get_ref().and_then(|error| error.downcast_ref::<StreamError>()) {
+        Some(StreamError::Connection(Error::App(error))) => error.error_code() == 0,
+        Some(StreamError::Connection(Error::Quic(error))) => error.kind() == ErrorKind::None,
+        _ => false,
+    }
+}
+
 pub(crate) async fn serve(reader: impl AsyncRead + Unpin, mut writer: impl AsyncWrite + Unpin, root: &Path) -> io::Result<u64> {
     let mut request = Vec::new();
     reader.take(8193).read_to_end(&mut request).await?;
@@ -50,7 +62,12 @@ pub(crate) async fn serve(reader: impl AsyncRead + Unpin, mut writer: impl Async
     }
     let mut file = tokio::fs::File::open(file).await?;
     let bytes = tokio::io::copy(&mut file, &mut writer).await?;
-    writer.shutdown().await?;
+    // copy() flushes the body; the peer may close normally after reading FIN.
+    if let Err(error) = writer.shutdown().await
+        && !is_normal_close(&error)
+    {
+        return Err(error);
+    }
     Ok(bytes)
 }
 
