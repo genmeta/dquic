@@ -12,7 +12,7 @@ mod send {
         error::{Error, ErrorKind, QuicError},
         frame::{CryptoFrame, FrameType},
         handshake::HandshakeFacts,
-        net::tx::UnregisterWaker,
+        net::waker::UnregisterWaker,
         packet::{Package, PacketBuffer},
         util::WakerGroup,
         varint::{VARINT_MAX, VarInt},

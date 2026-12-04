@@ -10,7 +10,7 @@ use bytes::{BufMut, Bytes};
 use qbase::{
     error::Error,
     frame::{DatagramFrame, EncodeSize},
-    net::tx::UnregisterWaker,
+    net::waker::UnregisterWaker,
     util::WakerGroup,
     varint::VarInt,
 };

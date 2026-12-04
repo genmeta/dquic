@@ -2,8 +2,8 @@
 mod addr;
 #[path = "net/route.rs"]
 mod route;
-#[path = "net/tx.rs"]
-mod tx;
+#[path = "net/waker.rs"]
+mod waker;
 
 use qbase::net::*;
 

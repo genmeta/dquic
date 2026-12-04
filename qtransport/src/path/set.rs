@@ -12,7 +12,7 @@ use qbase::{
     error::{ErrorKind, QuicError},
     frame::{PathChallengeFrame, PathResponseFrame},
     handshake::HandshakeFacts,
-    net::{route::Pathway, tx::UnregisterWaker, validate::ArcValidations},
+    net::{route::Pathway, validate::ArcValidations, waker::UnregisterWaker},
     role::Role,
     time::{heartbeat::ArcHeartbeat, timer::ArcIdleTimer},
     util::IndexDeque,

@@ -9,7 +9,7 @@ use std::{
 use bytes::BufMut;
 use qbase::{
     frame::{EncodeSize, FrameFeature, io::SendFrame},
-    net::tx::UnregisterWaker,
+    net::waker::UnregisterWaker,
     packet::{Package, PacketBuffer},
     util::WakerGroup,
 };

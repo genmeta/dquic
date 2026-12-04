@@ -13,7 +13,7 @@ use qbase::{
     cid::ConnectionId,
     frame::{AckFrame, PingFrame, io::ReceiveFrame},
     handshake::HandshakeFacts,
-    net::tx::UnregisterWaker,
+    net::waker::UnregisterWaker,
     packet::{
         PacketContent, PacketNumber,
         assemble::{Metadata, Package},

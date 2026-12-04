@@ -11,7 +11,7 @@ use std::{
 use qbase::{
     Epoch,
     handshake::HandshakeFacts,
-    net::{route::Pathway, tx::SendWaker, validate::ArcValidation},
+    net::{route::Pathway, validate::ArcValidation, waker::SendWaker},
     packet::assemble::Metadata,
     time::heartbeat::ArcHeartbeat,
 };

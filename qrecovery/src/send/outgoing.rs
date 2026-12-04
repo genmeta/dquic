@@ -7,7 +7,7 @@ use bytes::BufMut;
 use qbase::{
     error::Error as QuicError,
     frame::{Fin, Frame, FrameType, Len, Offset, PaddingFrame, ResetStreamError, StreamFrame},
-    net::tx::UnregisterWaker,
+    net::waker::UnregisterWaker,
     packet::{Package, PacketBuffer},
     sid::StreamId,
     varint::VarInt,

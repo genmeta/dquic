@@ -41,6 +41,37 @@ async fn dropping_socket_wakes_a_pending_weak_receiver() -> io::Result<()> {
     Ok(())
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn recv_readiness_releases_wakers_after_notification_and_ready_poll() -> io::Result<()> {
+    use std::{
+        sync::Arc,
+        task::{Context, Poll, Wake, Waker},
+    };
+
+    struct ReadWake(tokio::sync::Notify);
+
+    impl Wake for ReadWake {
+        fn wake(self: Arc<Self>) {
+            self.0.notify_one();
+        }
+    }
+
+    let socket = UdpSocket::bind("127.0.0.1:0".parse().unwrap(), 0)?;
+    let peer = std::net::UdpSocket::bind("127.0.0.1:0")?;
+    let waiter = Arc::new(ReadWake(tokio::sync::Notify::new()));
+    let waker = Waker::from(waiter.clone());
+
+    assert!(socket.poll_recv_ready(&mut Context::from_waker(&waker)).is_pending());
+    assert_eq!(Arc::strong_count(&waiter), 3);
+    peer.send_to(b"ready", socket.address())?;
+    tokio::time::timeout(Duration::from_secs(1), waiter.0.notified()).await?;
+    assert_eq!(Arc::strong_count(&waiter), 2);
+
+    assert!(matches!(socket.poll_recv_ready(&mut Context::from_waker(&waker)), Poll::Ready(Ok(()))));
+    assert_eq!(Arc::strong_count(&waiter), 2);
+    Ok(())
+}
+
 #[tokio::test]
 async fn receive_returns_the_filled_length_and_allows_buffer_reuse() -> io::Result<()> {
     for bind in ["127.0.0.1:0", "[::1]:0"] {

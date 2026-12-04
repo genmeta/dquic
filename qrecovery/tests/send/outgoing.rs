@@ -3,7 +3,7 @@ use std::task::{Context, Poll, Waker};
 use bytes::BytesMut;
 use qbase::{
     frame::{FrameType, GuaranteedFrame, Len, StreamFrame},
-    net::tx::UnregisterWaker,
+    net::waker::UnregisterWaker,
     packet::{GetType, OneRttHeader, Package, PacketBuffer},
     role::Role,
     sid::{Dir, StreamId},

@@ -8,7 +8,7 @@ use std::{
 use bytes::BytesMut;
 use qbase::{
     frame::{GuaranteedFrame, io::SendFrame},
-    net::tx::UnregisterWaker,
+    net::waker::UnregisterWaker,
     packet::{Package, PacketContent},
     param::{ArcParameters, ClientParameters, ServerParameters},
     role::Role,

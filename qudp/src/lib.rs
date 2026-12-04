@@ -135,11 +135,23 @@ impl UdpSocket {
 
     /// Wake all concurrent senders through Tokio's single send-readiness waker.
     pub fn poll_send_ready(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.send_wakers.combine_with(cx, |cx| self.io.poll_send_ready(cx))
+        let wakers = &self.send_wakers;
+        let waker = wakers.add(cx.waker());
+        let result = self.io.poll_send_ready(&mut Context::from_waker(&waker));
+        if result.is_ready() {
+            wakers.remove(cx.waker());
+        }
+        result
     }
 
     pub fn poll_recv_ready(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.recv_wakers.combine_with(cx, |cx| self.io.poll_recv_ready(cx))
+        let wakers = &self.recv_wakers;
+        let waker = wakers.add(cx.waker());
+        let result = self.io.poll_recv_ready(&mut Context::from_waker(&waker));
+        if result.is_ready() {
+            wakers.remove(cx.waker());
+        }
+        result
     }
 
     pub fn poll_send(&self, cx: &mut Context<'_>, bufs: &[IoSlice<'_>], line: &Line) -> Poll<io::Result<usize>> {

@@ -3,10 +3,10 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
-    task::{Context, Poll, Wake, Waker},
+    task::{Wake, Waker},
 };
 
-use qbase::util::{WakerGroup, Wakers};
+use qbase::util::WakerGroup;
 
 #[derive(Debug)]
 struct CountedWake {
@@ -64,37 +64,4 @@ fn clearing_a_group_does_not_notify_on_drop() {
     assert_eq!(weak.upgrade().unwrap().wakes.load(Ordering::Relaxed), 0);
     drop(waker);
     assert!(weak.upgrade().is_none());
-}
-
-#[test]
-fn combine_with_does_not_retain_ready_waker() {
-    let wakers = Arc::new(Wakers::<4>::new());
-    let (waker, weak) = counted_waker();
-
-    {
-        let mut cx = Context::from_waker(&waker);
-        assert!(matches!(wakers.combine_with(&mut cx, |_| Poll::Ready(())), Poll::Ready(())));
-    }
-
-    drop(waker);
-
-    assert!(weak.upgrade().is_none(), "ready polls must not leave completed task wakers retained");
-}
-
-#[test]
-fn combine_with_retains_pending_waker_until_woken() {
-    let wakers = Arc::new(Wakers::<4>::new());
-    let (waker, weak) = counted_waker();
-
-    {
-        let mut cx = Context::from_waker(&waker);
-        assert!(matches!(wakers.combine_with(&mut cx, |_| Poll::<()>::Pending), Poll::Pending));
-    }
-
-    drop(waker);
-    assert!(weak.upgrade().is_some(), "pending polls must keep the waker available for wake_all");
-
-    wakers.wake_all();
-
-    assert!(weak.upgrade().is_none(), "wake_all should release retained pending wakers");
 }

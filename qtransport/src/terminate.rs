@@ -11,7 +11,7 @@ use qbase::{
     Close,
     error::{AppError, ErrorKind, QuicError},
     frame::ConnectionCloseFrame,
-    net::tx::UnregisterWaker,
+    net::waker::UnregisterWaker,
     packet::{
         Package, PacketBuffer, PacketContent, Type,
         r#type::long::{Type::V1, Ver1},
