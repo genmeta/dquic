@@ -35,16 +35,22 @@ async fn bind_sends_on_the_selected_interface_and_drop_unregisters() {
             assert_eq!(source, bound);
 
             drop(socket);
-            while dock.find_socket(bound).is_some() {
-                tokio::task::yield_now().await;
-            }
+            assert!(Arc::ptr_eq(&dock.find_socket(bound).unwrap(), &raw));
+            drop(raw);
+            timeout(Duration::from_secs(1), async {
+                while !dock.is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
             assert!(dock.topology().quic().find_socket(EndpointAddr::direct(bound)).is_none());
         }
     }
 }
 
 #[tokio::test]
-async fn bind_receives_quic_and_drop_unregisters_even_with_a_live_udp_handle() {
+async fn bind_receives_quic_until_the_last_udp_handle_is_dropped() {
     let dock = isolated_dock();
     let stun = dock.topology().stun();
     let quic = dock.topology().quic();
@@ -64,12 +70,21 @@ async fn bind_receives_quic_and_drop_unregisters_even_with_a_live_udp_handle() {
     assert_eq!(pathway.local(), endpoint);
 
     drop(socket);
-    while dock.find_socket(bound).is_some() {
-        tokio::task::yield_now().await;
-    }
+    assert!(Arc::ptr_eq(&dock.find_socket(bound).unwrap(), &raw));
+    peer.send_to(&packet, bound).await.unwrap();
+    let (received_packet, pathway) = timeout(Duration::from_secs(1), received.recv()).await.unwrap().unwrap();
+    assert_eq!(received_packet.as_ref(), packet);
+    assert_eq!(pathway.local(), endpoint);
+    drop(raw);
+    timeout(Duration::from_secs(1), async {
+        while !dock.is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     assert!(dock.find_socket(bound).is_none());
     assert!(quic.find_socket(endpoint).is_none());
-    assert_eq!(raw.address(), bound);
     let error = stun.detect_outer(bound, peer.local_addr().unwrap()).await.unwrap_err();
     assert!(matches!(error, StunError::Io(error) if error.kind() == io::ErrorKind::NotFound));
 }
@@ -109,9 +124,13 @@ async fn cancelling_the_owner_releases_the_receive_task_and_port() {
     tokio::task::yield_now().await;
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
-    while dock.find_socket(bound).is_some() {
-        tokio::task::yield_now().await;
-    }
+    timeout(Duration::from_secs(1), async {
+        while !dock.is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     assert!(dock.find_socket(bound).is_none());
     assert!(quic.find_socket(EndpointAddr::direct(bound)).is_none());
     timeout(Duration::from_secs(1), async {

@@ -340,23 +340,9 @@ impl StunProtocol {
             }
             Some(mediated)
         };
-        // Routing failures can recover without replacing the socket.
-        let fatal_socket_error = |error: &io::Error| {
-            !matches!(
-                error.kind(),
-                io::ErrorKind::WouldBlock
-                    | io::ErrorKind::Interrupted
-                    | io::ErrorKind::TimedOut
-                    | io::ErrorKind::ConnectionRefused
-                    | io::ErrorKind::ConnectionReset
-                    | io::ErrorKind::HostUnreachable
-                    | io::ErrorKind::NetworkUnreachable
-                    | io::ErrorKind::NetworkDown
-            )
-        };
         let outer = match self.detect_outer(sock_addr, agent).await {
             Ok(Some(outer)) => outer,
-            Err(StunError::Io(error)) if error.raw_os_error().is_some() && fatal_socket_error(&error) => return Err(error),
+            Err(StunError::Io(error)) if qudp::is_fetal(&error) => return Err(error),
             result => {
                 tracing::debug!(%sock_addr, %agent, ?result, "STUN mapping discovery failed");
                 return Ok(());
@@ -381,7 +367,7 @@ impl StunProtocol {
                 addresses.add_candidate(Link::new(sock_addr, outer), nat);
                 Some(nat)
             }
-            Err(StunError::Io(error)) if error.raw_os_error().is_some() && fatal_socket_error(&error) => return Err(error),
+            Err(StunError::Io(error)) if qudp::is_fetal(&error) => return Err(error),
             result => {
                 tracing::debug!(%sock_addr, %agent, ?result, "STUN NAT classification failed");
                 None
@@ -405,13 +391,13 @@ impl StunProtocol {
             };
             let mapped = match response {
                 Ok(Ok((received, response))) if received == link => match response.map_addr() {
-                    Ok(mapped) if mapped.family() == sock_addr.family() => Some(mapped),
+                    Ok(mapped) if mapped.family() == sock_addr.family() && EndpointAddr::direct(mapped).is_usable() => Some(mapped),
                     result => {
                         tracing::debug!(%sock_addr, %agent, ?result, "invalid STUN heartbeat mapping");
                         None
                     }
                 },
-                Ok(Err(StunError::Io(error))) if fatal_socket_error(&error) => return Err(error),
+                Ok(Err(StunError::Io(error))) if qudp::is_fetal(&error) => return Err(error),
                 result => {
                     tracing::debug!(%sock_addr, %agent, ?result, "STUN heartbeat failed");
                     None
@@ -557,7 +543,10 @@ async fn probe(
                 if received.src != local_addr || !valid_ip || !valid_port {
                     return Err(io::Error::new(io::ErrorKind::InvalidData, format!("unexpected STUN response link: {received}")).into());
                 }
-                response.map_addr()?;
+                let mapped = response.map_addr()?;
+                if mapped.family() != local_addr.family() || !EndpointAddr::direct(mapped).is_usable() {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid STUN mapped address for this socket").into());
+                }
                 if flags != 0 && response.source_addr()? != source {
                     return Err(io::Error::new(io::ErrorKind::InvalidData, "STUN SOURCE-ADDRESS does not match the packet source").into());
                 }

@@ -68,6 +68,7 @@ pub struct UdpSocket {
     sock_addr: SocketAddr,
     io: tokio::net::UdpSocket,
     send_wakers: Arc<Wakers>,
+    recv_wakers: Arc<Wakers>,
     ttl: AtomicI32,
     ifindex: u32,
 }
@@ -112,7 +113,14 @@ impl UdpSocket {
         socket.bind(&addr.into())?;
         let io = tokio::net::UdpSocket::from_std(socket.into())?;
         let sock_addr = io.local_addr()?;
-        let usc = Self { sock_addr, io, send_wakers: Arc::new(Wakers::new()), ttl: AtomicI32::new(Line::DEFAULT_TTL as i32), ifindex };
+        let usc = Self {
+            sock_addr,
+            io,
+            send_wakers: Arc::new(Wakers::new()),
+            recv_wakers: Arc::new(Wakers::new()),
+            ttl: AtomicI32::new(Line::DEFAULT_TTL as i32),
+            ifindex,
+        };
         Ok(usc)
     }
 
@@ -131,7 +139,7 @@ impl UdpSocket {
     }
 
     pub fn poll_recv_ready(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.io.poll_recv_ready(cx)
+        self.recv_wakers.combine_with(cx, |cx| self.io.poll_recv_ready(cx))
     }
 
     pub fn poll_send(&self, cx: &mut Context<'_>, bufs: &[IoSlice<'_>], line: &Line) -> Poll<io::Result<usize>> {

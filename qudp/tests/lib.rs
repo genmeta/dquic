@@ -11,6 +11,37 @@ use qbase::net::route::{Line, Link};
 use qudp::UdpSocket;
 
 #[tokio::test]
+async fn dropping_socket_wakes_a_pending_weak_receiver() -> io::Result<()> {
+    use std::{future::poll_fn, sync::Arc, task::Poll};
+
+    for bind in ["127.0.0.1:0", "[::1]:0"] {
+        let socket = Arc::new(UdpSocket::bind(bind.parse().unwrap(), 0)?);
+        let bound = socket.address();
+        let weak = Arc::downgrade(&socket);
+        let (waiting, started) = tokio::sync::oneshot::channel();
+        let receiver = tokio::spawn(async move {
+            let mut waiting = Some(waiting);
+            poll_fn(|cx| {
+                let Some(socket) = weak.upgrade() else {
+                    return Poll::Ready(());
+                };
+                assert!(socket.poll_recv_ready(cx).is_pending());
+                if let Some(waiting) = waiting.take() {
+                    waiting.send(()).unwrap();
+                }
+                Poll::Pending
+            })
+            .await;
+        });
+        started.await.unwrap();
+        drop(socket);
+        tokio::time::timeout(Duration::from_secs(1), receiver).await?.unwrap();
+        assert_eq!(std::net::UdpSocket::bind(bound)?.local_addr()?, bound);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn receive_returns_the_filled_length_and_allows_buffer_reuse() -> io::Result<()> {
     for bind in ["127.0.0.1:0", "[::1]:0"] {
         let socket = UdpSocket::bind(bind.parse().unwrap(), 0)?;
