@@ -4,6 +4,7 @@ use std::{
 };
 
 use dquic::{Dock, NameService, RootCerts, SystemDNS};
+use futures_util::FutureExt;
 use tokio::time::timeout;
 
 use super::*;
@@ -25,14 +26,14 @@ async fn http3_lamp_routes_and_connection_lifecycle() -> Result<(), Error> {
         let dock = Dock::global();
         let server_socket = dock.ephemeral_socket("127.0.0.1:0".parse()?)?;
         let _client_socket = dock.use_socket("127.0.0.1:0".parse()?)?;
-        let bound = server_socket.socket().local_addr()?;
+        let bound = server_socket.socket().address();
         listen(mock_lamp)?;
         let mut endpoint = QuicEndpoint::anonymous();
         configure(&mut endpoint, Role::Client)?;
         let (_, remote, native) = endpoint.connect(format!("localhost:{}", bound.port())).await?;
         assert_eq!(native.alpn(), ALPN);
         assert_eq!(remote.name(), "localhost");
-        let connection = http3_connection(native, Role::Client)?;
+        let connection = http3_connection(native.clone(), Role::Client)?;
         let settings = connection.peer_settings().await?;
         assert_eq!(settings.get(h3x::SETTINGS_MAX_FIELD_SECTION_SIZE), Some(MAX_FIELD_SECTION_SIZE));
 
@@ -58,6 +59,16 @@ async fn http3_lamp_routes_and_connection_lifecycle() -> Result<(), Error> {
         let error = connection.open_bi().await.err().expect("closed connection accepted a new stream");
         assert_eq!(error.code, ErrorCode::RequestRejected);
         drop(connection);
+        native.close(0u32.into(), "test complete").await;
+
+        for on in [true, false] {
+            let connected = endpoint.connect(format!("localhost:{}", bound.port())).await?;
+            let native = connected.2.clone();
+            let (status, _) = control(connected, on).await?;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(LAMP.load(Ordering::SeqCst), on);
+            assert!(native.close(0u32.into(), "test complete").now_or_never().is_some(), "control returned before QUIC termination");
+        }
         dquic::qconnection::ServerRegistry::global().remove("localhost");
         Ok::<(), Error>(())
     })

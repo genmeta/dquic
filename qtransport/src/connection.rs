@@ -73,14 +73,14 @@ impl ArcConnection {
         self.0.streams.accept_uni().await
     }
 
-    /// Stop all clones and streams immediately; qconnection completes Closing/Draining.
-    pub fn close(self, code: VarInt, reason: &str) {
-        self.0.close(AppError::new(code, reason.to_owned()));
+    /// Stop all clones and streams immediately. Await the returned handle for Closing/Draining to finish.
+    pub fn close(self, code: VarInt, reason: &str) -> ArcTerminator {
+        self.0.close(AppError::new(code, reason.to_owned()))
     }
 }
 
 impl Connection {
-    fn close(&self, error: AppError) {
+    fn close(&self, error: AppError) -> ArcTerminator {
         let mut pto = None;
         if let Some(paths) = self.paths.get() {
             paths(&mut |path| {
@@ -88,7 +88,7 @@ impl Connection {
                 pto = Some(pto.map_or(base, |pto: Duration| pto.max(base)));
             });
         }
-        self.terminator.close(CloseReason::App(error), pto.unwrap_or(Duration::from_secs(1)));
+        self.terminator.close(CloseReason::App(error), pto.unwrap_or(Duration::from_secs(1)))
     }
 }
 

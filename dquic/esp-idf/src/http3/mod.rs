@@ -43,18 +43,20 @@ pub async fn control((_, _, native): dquic::Connected, on: bool) -> Result<(Stat
     if native.alpn() != ALPN {
         return Err("server did not negotiate h3".into());
     }
-    let connection = http3_connection(native, Role::Client)?;
+    let connection = http3_connection(native.clone(), Role::Client)?;
     let result = async {
         connection.peer_settings().await?;
         eprintln!("HTTP/3 connection initialized");
         request(&connection, Method::POST, if on { "/lamp/on" } else { "/lamp/off" }, b"").await
     }
     .await;
-    if result.is_ok() {
-        connection.goaway().await?;
+    let closed = if result.is_ok() {
+        connection.goaway().await
     } else {
-        connection.close("lamp command failed", ErrorCode::NoError.as_u64())?;
-    }
+        connection.close("lamp command failed", ErrorCode::NoError.as_u64())
+    };
+    native.close(ErrorCode::NoError.as_u64().try_into()?, "lamp command finished").await;
+    closed?;
     result
 }
 

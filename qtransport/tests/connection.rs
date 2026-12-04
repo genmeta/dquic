@@ -49,7 +49,8 @@ async fn borrowed_path_observer_tracks_validation_and_closes_with_the_largest_pt
     });
     assert_eq!(connection.validated_paths(), [paths[0].pathway]);
     let start = Instant::now();
-    connection.clone().close(42u32.into(), "close with live paths");
+    let closing = connection.clone().close(42u32.into(), "close with live paths");
+    assert!(matches!(closing.await, Error::App(error) if error.error_code() == 42));
     assert!(matches!(terminator.await, Error::App(error) if error.error_code() == 42));
     assert_eq!(Instant::now() - start, largest * 3);
 

@@ -1,4 +1,13 @@
-mod http09;
+use endpoint::http09;
+
+#[allow(dead_code)]
+mod endpoint {
+    include!("main.rs");
+
+    pub(super) async fn download(endpoint: &QuicEndpoint, authority: String, directory: &Path) -> Result<(), Error> {
+        download_files(endpoint, vec![Request::parse(&format!("https://{authority}/late.bin"))?], directory).await
+    }
+}
 
 #[test]
 fn requests_reject_invalid_urls_and_paths() {
@@ -70,12 +79,19 @@ async fn symlinks_cannot_escape_the_file_root() {
 
 #[tokio::test]
 async fn quic_http09_transfers_with_small_windows() {
-    use std::{sync::Arc, time::Duration};
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        time::Duration,
+    };
 
     use dquic::{
         ArcAddrBook, CertificateDer, Dock, Endpoint, NameService, ParameterId, PrivateKeyDer, QuicEndpoint, Role, RootCerts, Scope,
         ServerRegistry, SystemDNS, qtls::PemObject,
     };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let root = std::env::temp_dir().join(format!("dquic-quic-http09-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
@@ -150,6 +166,82 @@ async fn quic_http09_transfers_with_small_windows() {
     })
     .await
     .expect("HTTP/0.9 must progress past both stream and connection flow control limits");
+
+    // Rebind the client's NAT mapping at EOF and delay the new path's first packet.
+    // The interop client must answer this late probe and send CLOSE before returning.
+    let front = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let first = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let rebound = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let authority = format!("localhost:{}", front.local_addr().unwrap().port());
+    let rebound_address = rebound.local_addr().unwrap();
+    let server_address = server_socket.socket().address();
+    let rebind = Arc::new(AtomicBool::new(false));
+    let switched = rebind.clone();
+    let proxy = tokio::spawn(async move {
+        let mut client = None;
+        let mut delayed = false;
+        let mut outgoing = [0; 65536];
+        let mut incoming = [0; 65536];
+        let mut migrated = [0; 65536];
+        loop {
+            tokio::select! {
+                received = front.recv_from(&mut outgoing) => {
+                    let (len, address) = received.unwrap();
+                    client = Some(address);
+                    let backend = if switched.load(Ordering::Relaxed) { &rebound } else { &first };
+                    backend.send_to(&outgoing[..len], server_address).await.unwrap();
+                }
+                received = first.recv_from(&mut incoming) => {
+                    let (len, _) = received.unwrap();
+                    front.send_to(&incoming[..len], client.unwrap()).await.unwrap();
+                }
+                received = rebound.recv_from(&mut migrated) => {
+                    let (len, _) = received.unwrap();
+                    if !delayed {
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                        delayed = true;
+                    }
+                    front.send_to(&migrated[..len], client.unwrap()).await.unwrap();
+                }
+            }
+        }
+    });
+    let downloads = root.join("downloads");
+    tokio::fs::create_dir(&downloads).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let peer_closed = AtomicBool::new(false);
+        let download = async {
+            endpoint::download(&client, authority, &downloads).await.unwrap();
+            assert!(peer_closed.load(Ordering::Relaxed), "the client must wait for CLOSE to reach the peer before returning");
+        };
+        let serve = async {
+            let (_, _, connection) = incoming.recv().await.unwrap();
+            let (_, (mut reader, mut writer)) = connection.accept_bi_stream().await.unwrap();
+            let mut request = Vec::new();
+            reader.read_to_end(&mut request).await.unwrap();
+            assert_eq!(request, b"GET /late.bin\r\n");
+            writer.write_all(b"late path probe").await.unwrap();
+            writer.flush().await.unwrap();
+            rebind.store(true, Ordering::Relaxed);
+            writer.shutdown().await.unwrap();
+            tokio::time::timeout(Duration::from_secs(1), async {
+                while !connection.validated_paths().iter().any(|path| path.remote().addr() == rebound_address) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the client must answer PATH_CHALLENGE arriving after EOF");
+            let error = connection.accept_uni_stream().await.unwrap_err();
+            assert!(error.to_string().contains("downloads complete"), "{error}");
+            peer_closed.store(true, Ordering::Relaxed);
+        };
+        tokio::join!(download, serve);
+    })
+    .await
+    .expect("the interop client must finish path validation and connection closing");
+    assert_eq!(tokio::fs::read(downloads.join("late.bin")).await.unwrap(), b"late path probe");
+    proxy.abort();
+    let _ = proxy.await;
     ServerRegistry::global().remove("localhost");
     ArcAddrBook::global().del_sock_addr(client_address);
     drop((client_socket, server_socket));
