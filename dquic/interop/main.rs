@@ -1,4 +1,4 @@
-mod http09;
+pub(crate) mod http09;
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
     sync::Arc,
+    time::Duration,
 };
 
 use clap::Parser;
@@ -192,6 +193,8 @@ async fn download_files(endpoint: &QuicEndpoint, requests: Vec<Request>, directo
     while let Some(result) = tasks.join_next().await {
         result??;
     }
-    connection.close(0u32.into(), "downloads complete");
+    // Keep normal reception alive for final ACKs and in-flight path probes before Closing.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    connection.close(0u32.into(), "downloads complete").await;
     Ok(())
 }

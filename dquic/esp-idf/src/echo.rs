@@ -61,8 +61,7 @@ pub async fn run() -> Result<(), Error> {
             Ok::<(), Error>(())
         };
         let result = tokio::try_join!(request, response);
-        client.close(0u32.into(), "echo complete");
-        server.close(0u32.into(), "echo complete");
+        tokio::join!(client.close(0u32.into(), "echo complete"), server.close(0u32.into(), "echo complete"));
         result?;
         println!("PASS: bidirectional echo, {} bytes and FIN in both directions", MESSAGE.len());
         Ok::<(), Error>(())
