@@ -15,7 +15,8 @@ fn main() -> Result<(), dquic_esp_idf::Error> {
     }
     assert_eq!(metrics.acked_bytes(), 0);
     println!("PASS: pointer-sized counters wrap and preserve sampled deltas");
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().thread_stack_size(8192).build()?;
+    let runtime =
+        tokio::runtime::Builder::new_current_thread().enable_all().thread_stack_size(dquic_esp_idf::BLOCKING_TASK_STACK_SIZE).build()?;
     runtime.block_on(async {
         udp::check().await?;
         echo::run().await
