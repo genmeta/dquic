@@ -60,7 +60,7 @@ impl ForwardProtocol {
         if let Err(error) = &result
             && qudp::is_fetal(error)
         {
-            crate::Dock::global().recycle(socket.address());
+            crate::Dock::global().recycle(socket.address(), io::Error::new(error.kind(), error.to_string()));
         }
         result
     }

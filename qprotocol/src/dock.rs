@@ -17,7 +17,7 @@ use tokio::sync::{oneshot, watch};
 use crate::{ArcAddrBook, EphemeralSocket, UdpSocket, topology::Topology};
 
 type CreateSocket = dyn Fn(SocketAddr) -> io::Result<UdpSocket> + Send + Sync + 'static;
-type CloseSocket = dyn Fn(SocketAddr) + Send + Sync + 'static;
+type CloseSocket = dyn Fn(SocketAddr, io::Error) + Send + Sync + 'static;
 
 struct SocketEntry {
     io: Weak<UdpSocket>,
@@ -50,7 +50,7 @@ impl Dock {
         Arc::new(Self {
             sockets: Arc::new(DashMap::new()),
             factory: RwLock::new(Arc::new(|addr| UdpSocket::bind(addr, 0))),
-            recycle: RwLock::new(Arc::new(|_| {})),
+            recycle: RwLock::new(Arc::new(|_, _| {})),
             topology,
         })
     }
@@ -103,14 +103,14 @@ impl Dock {
         *self.factory.write().unwrap() = factory;
     }
 
-    /// Called after a permanent socket's registration is removed, with the bound address.
+    /// Called after a permanent socket's registration is removed, with the bound address and cause.
     /// No Dock locks are held while the callback runs.
     pub fn on_socket_closed(&self, callback: Arc<CloseSocket>) {
         *self.recycle.write().unwrap() = callback;
     }
 
     /// Remove this binding and its protocol records, then notify the owner of a permanent socket.
-    pub fn recycle(&self, address: SocketAddr) {
+    pub fn recycle(&self, address: SocketAddr, error: io::Error) {
         let Entry::Occupied(entry) = self.sockets.entry(address) else {
             return;
         };
@@ -124,7 +124,7 @@ impl Dock {
         entry.remove();
         if !is_ephemeral {
             let callback = self.recycle.read().unwrap().clone();
-            callback(address);
+            callback(address, error);
         }
     }
 
@@ -217,10 +217,14 @@ impl Dock {
                 result = Abortable::new(dock.topology.receive(receiving), reception) => result,
                 result = paving => Ok(result),
             };
-            if let Ok(Err(error)) = result {
-                tracing::error!(%sock_addr, %error, "UDP socket stopped");
+            match result {
+                Ok(Err(error)) => {
+                    tracing::error!(%sock_addr, %error, "UDP socket stopped");
+                    dock.recycle(sock_addr, error);
+                }
+                Err(_) => dock.recycle(sock_addr, io::ErrorKind::Interrupted.into()),
+                Ok(Ok(())) => {}
             }
-            dock.recycle(sock_addr);
         });
         Ok((socket, close))
     }
