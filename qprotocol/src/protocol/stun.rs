@@ -395,6 +395,9 @@ impl StunProtocol {
         let mut failures = 0u8;
         loop {
             heartbeat.tick().await;
+            if !self.sockets.contains_key(&sock_addr) {
+                return Ok(());
+            }
             let link = Link::new(sock_addr, agent);
             let response = {
                 let mut transaction = self.new_transaction();
