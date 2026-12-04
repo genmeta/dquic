@@ -134,3 +134,27 @@ async fn two_ack_eliciting_packets_trigger_ack_without_waiting_for_delay() {
     tokio::time::advance(Duration::from_millis(26)).await;
     assert_eq!(cc.need_ack(Epoch::Data).unwrap().0, 2);
 }
+
+#[tokio::test(start_paused = true)]
+async fn gaps_and_reordering_trigger_ack_after_the_previous_ack_was_sent() {
+    for pn in [15, 9] {
+        let cc = controller();
+        cc.on_pkt_rcvd(Epoch::Data, 10, true);
+        tokio::time::advance(Duration::from_millis(26)).await;
+        let previous = cc.need_ack(Epoch::Data).unwrap();
+        assert_eq!(previous.0, 10);
+        cc.on_pkt_sent(Epoch::Data, 0, false, 0, false, Some(10));
+        assert!(cc.need_ack(Epoch::Data).is_none());
+
+        cc.on_pkt_rcvd(Epoch::Data, pn, true);
+
+        let next = cc.need_ack(Epoch::Data).expect("gaps and reordering must trigger an immediate ACK");
+        assert_eq!(next.0, 10.max(pn));
+        if pn < 10 {
+            assert_eq!(next.1, previous.1, "ACK delay must use the largest packet's original receive time");
+        }
+        cc.on_pkt_sent(Epoch::Data, 1, false, 0, false, Some(next.0));
+        tokio::time::advance(Duration::from_millis(26)).await;
+        assert!(cc.need_ack(Epoch::Data).is_none(), "retaining the largest packet must not schedule another ACK");
+    }
+}
