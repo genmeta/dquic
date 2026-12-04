@@ -582,7 +582,7 @@ async fn send_datagram(socket: &UdpSocket, transaction_id: TransactionId, messag
     if let Err(error) = &result
         && qudp::is_fetal(error)
     {
-        crate::Dock::global().recycle(socket.address());
+        crate::Dock::global().recycle(socket.address(), io::Error::new(error.kind(), error.to_string()));
     }
     if result? == 1 {
         Ok(())

@@ -229,7 +229,7 @@ async fn external_factory_selects_the_interface_for_both_socket_types() {
     }));
     let addr = "127.0.0.1:0".parse().unwrap();
     let (sent, mut closed) = tokio::sync::mpsc::unbounded_channel();
-    dock.on_socket_closed(Arc::new(move |bound| sent.send(bound).unwrap()));
+    dock.on_socket_closed(Arc::new(move |bound, _| sent.send(bound).unwrap()));
     let socket = dock.use_socket(addr).unwrap();
     let ephemeral: EphemeralSocket = dock.ephemeral_socket(addr).unwrap();
     let bound = ephemeral.socket().address();
@@ -262,7 +262,7 @@ async fn factory_can_replace_itself_without_holding_a_configuration_lock() {
 async fn factory_failure_leaves_no_registration_or_close_notification() {
     let dock = isolated_dock();
     let (sent, mut closed) = tokio::sync::mpsc::unbounded_channel();
-    dock.on_socket_closed(Arc::new(move |bound| sent.send(bound).unwrap()));
+    dock.on_socket_closed(Arc::new(move |bound, _| sent.send(bound).unwrap()));
     dock.with_socket_factory(Arc::new(|_| Err(io::Error::new(io::ErrorKind::AddrNotAvailable, "factory failed"))));
     let addr = "127.0.0.1:0".parse().unwrap();
     assert_eq!(dock.use_socket(addr).unwrap_err().kind(), io::ErrorKind::AddrNotAvailable);
@@ -280,7 +280,7 @@ async fn failed_registration_rolls_back_stun_and_preserves_the_existing_alias() 
     let endpoint = EndpointAddr::direct(bound);
     dock.topology().quic().register(endpoint, &existing).unwrap();
     let (sent, mut closed) = tokio::sync::mpsc::unbounded_channel();
-    dock.on_socket_closed(Arc::new(move |bound| sent.send(bound).unwrap()));
+    dock.on_socket_closed(Arc::new(move |bound, _| sent.send(bound).unwrap()));
     drop(reservation);
     assert_eq!(dock.use_socket(bound).unwrap_err().kind(), io::ErrorKind::AddrInUse);
     assert!(matches!(dock.ephemeral_socket(bound), Err(error) if error.kind() == io::ErrorKind::AddrInUse));
@@ -298,7 +298,7 @@ async fn concurrent_creations_only_start_one_receiver_for_a_bound_address() {
     let bound = reservation.address();
     drop(reservation);
     let (sent, mut closed) = tokio::sync::mpsc::unbounded_channel();
-    dock.on_socket_closed(Arc::new(move |bound| sent.send(bound).unwrap()));
+    dock.on_socket_closed(Arc::new(move |bound, _| sent.send(bound).unwrap()));
     let barrier = std::sync::Barrier::new(2);
     let runtime = tokio::runtime::Handle::current();
     let results = std::thread::scope(|scope| {
@@ -326,7 +326,7 @@ async fn concurrent_creations_only_start_one_receiver_for_a_bound_address() {
 async fn dropping_a_regular_socket_handle_does_not_stop_its_receiver() {
     let dock = isolated_dock();
     let (sent, mut closed) = tokio::sync::mpsc::unbounded_channel();
-    dock.on_socket_closed(Arc::new(move |bound| sent.send(bound).unwrap()));
+    dock.on_socket_closed(Arc::new(move |bound, _| sent.send(bound).unwrap()));
     let socket = dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap();
     let bound = socket.address();
     drop(socket);
@@ -340,7 +340,7 @@ async fn ephemeral_drop_stops_reception_even_before_the_first_poll() {
     for started in [false, true] {
         let dock = isolated_dock();
         let (sent, mut closed) = tokio::sync::mpsc::unbounded_channel();
-        dock.on_socket_closed(Arc::new(move |bound| sent.send(bound).unwrap()));
+        dock.on_socket_closed(Arc::new(move |bound, _| sent.send(bound).unwrap()));
         let socket = dock.ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
         let bound = socket.socket().address();
         let weak = Arc::downgrade(socket.socket());
@@ -408,17 +408,19 @@ async fn receive_error_cleans_up_and_notifies_the_bound_address() {
     let dock = isolated_dock();
     let (sent, mut closed) = tokio::sync::mpsc::unbounded_channel();
     let weak = Arc::downgrade(&dock);
-    dock.on_socket_closed(Arc::new(move |bound| {
+    dock.on_socket_closed(Arc::new(move |bound, error| {
         let dock = weak.upgrade().unwrap();
         assert!(dock.find_socket(bound).is_none());
         assert!(dock.topology().quic().find_socket(EndpointAddr::direct(bound)).is_none());
-        dock.on_socket_closed(Arc::new(|_| {}));
-        sent.send(bound).unwrap();
+        dock.on_socket_closed(Arc::new(|_, _| {}));
+        sent.send((bound, error)).unwrap();
     }));
     let socket = dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap();
     let bound = socket.address();
     fail_reception(&dock, &socket).await;
-    assert_eq!(timeout(Duration::from_secs(1), closed.recv()).await.unwrap().unwrap(), bound);
+    let (closed_address, error) = timeout(Duration::from_secs(1), closed.recv()).await.unwrap().unwrap();
+    assert_eq!(closed_address, bound);
+    assert!(error.raw_os_error().is_some(), "{error:?}");
     assert!(dock.is_empty());
     assert!(dock.topology().quic().find_socket(EndpointAddr::direct(bound)).is_none());
     drop(socket);
@@ -440,10 +442,12 @@ async fn fatal_stun_send_error_cleans_up_and_notifies_the_bound_address() {
     // Binding succeeds; sending with a nonexistent interface fails at the socket.
     dock.with_socket_factory(Arc::new(|addr| UdpSocket::bind(addr, u32::MAX)));
     let (sent, mut closed) = tokio::sync::mpsc::unbounded_channel();
-    dock.on_socket_closed(Arc::new(move |bound| sent.send(bound).unwrap()));
+    dock.on_socket_closed(Arc::new(move |bound, error| sent.send((bound, error)).unwrap()));
     let socket = dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap();
     let bound = socket.address();
-    assert_eq!(timeout(Duration::from_secs(1), closed.recv()).await.unwrap().unwrap(), bound);
+    let (closed_address, error) = timeout(Duration::from_secs(1), closed.recv()).await.unwrap().unwrap();
+    assert_eq!(closed_address, bound);
+    assert!(error.raw_os_error().is_some(), "{error:?}");
     assert!(dock.is_empty());
     assert!(dock.topology().quic().find_socket(EndpointAddr::direct(bound)).is_none());
     assert_eq!(qprotocol::ArcAddrBook::global().try_get_nat_type(Link::new(bound, bound)), None);
@@ -454,7 +458,7 @@ async fn fatal_stun_send_error_cleans_up_and_notifies_the_bound_address() {
 async fn ephemeral_receive_error_cleans_up_without_a_close_callback() {
     let dock = isolated_dock();
     let (sent, mut closed) = tokio::sync::mpsc::unbounded_channel();
-    dock.on_socket_closed(Arc::new(move |bound| sent.send(bound).unwrap()));
+    dock.on_socket_closed(Arc::new(move |bound, _| sent.send(bound).unwrap()));
     let socket = dock.ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
     let bound = socket.socket().address();
     let weak = Arc::downgrade(socket.socket());
@@ -472,7 +476,7 @@ async fn ephemeral_owner_closes_after_dock_drop_and_releases_its_endpoint() {
     let dock = isolated_dock();
     let topology = dock.topology().clone();
     let (sent, mut closed) = tokio::sync::mpsc::unbounded_channel();
-    dock.on_socket_closed(Arc::new(move |bound| sent.send(bound).unwrap()));
+    dock.on_socket_closed(Arc::new(move |bound, _| sent.send(bound).unwrap()));
     let ephemeral = dock.ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
     let bound = ephemeral.socket().address();
     let weak = Arc::downgrade(ephemeral.socket());
@@ -491,7 +495,7 @@ async fn ephemeral_owner_closes_after_dock_drop_and_releases_its_endpoint() {
 async fn ephemeral_drop_releases_the_port_without_a_close_callback() {
     let dock = isolated_dock();
     let (sent, mut closed) = tokio::sync::mpsc::unbounded_channel();
-    dock.on_socket_closed(Arc::new(move |bound| sent.send(bound).unwrap()));
+    dock.on_socket_closed(Arc::new(move |bound, _| sent.send(bound).unwrap()));
     let socket = dock.ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
     let bound = socket.socket().address();
     let weak = Arc::downgrade(socket.socket());
@@ -548,7 +552,7 @@ async fn bootstrap_drives_mapping_publication_and_nat_candidate_discovery() {
     };
     dock.bootstrap6([v6]);
     let (closed, mut closures) = tokio::sync::mpsc::unbounded_channel();
-    dock.on_socket_closed(Arc::new(move |bound| closed.send(bound).unwrap()));
+    dock.on_socket_closed(Arc::new(move |bound, _| closed.send(bound).unwrap()));
     let socket = dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap();
     let bound = socket.address();
     let outer = SocketAddr::new("198.51.100.1".parse().unwrap(), bound.port());
@@ -751,7 +755,7 @@ async fn recycle_releases_the_binding_during_pending_discovery() {
     heartbeat_request(&server, bound).await;
 
     drop(socket);
-    dock.recycle(bound);
+    dock.recycle(bound, io::ErrorKind::Interrupted.into());
     wait_until(|| weak.upgrade().is_none()).await;
     assert_eq!(UdpSocket::bind(bound, 0).unwrap().address(), bound);
 }
