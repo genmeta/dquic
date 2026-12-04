@@ -29,6 +29,30 @@ fn requests_reject_invalid_urls_and_paths() {
     assert_eq!(request.filename, "test.bin");
 }
 
+#[test]
+fn normal_close_excludes_resets_transport_errors_and_other_io_failures() {
+    use dquic::{
+        StreamError,
+        qbase::{
+            error::{AppError, Error, ErrorKind, QuicError},
+            frame::ResetStreamError,
+        },
+    };
+
+    for (reason, normal) in [
+        (Error::App(AppError::new(0u32.into(), "complete")), true),
+        (Error::App(AppError::new(1u32.into(), "failed")), false),
+        (Error::Quic(QuicError::with_default_fty(ErrorKind::None, "")), true),
+        (Error::Quic(QuicError::with_default_fty(ErrorKind::ProtocolViolation, "")), false),
+    ] {
+        let error = std::io::Error::from(StreamError::Connection(reason));
+        assert_eq!(http09::is_normal_close(&error), normal, "{error}");
+    }
+    let reset = std::io::Error::from(StreamError::Reset(ResetStreamError::new(0u32.into(), 0u32.into())));
+    assert!(!http09::is_normal_close(&reset));
+    assert!(!http09::is_normal_close(&std::io::Error::new(std::io::ErrorKind::BrokenPipe, "socket failed")));
+}
+
 #[tokio::test]
 async fn files_are_transferred_concurrently_with_fin_and_binary_contents() {
     let root = std::env::temp_dir().join(format!("dquic-http09-{}", std::process::id()));
@@ -167,8 +191,8 @@ async fn quic_http09_transfers_with_small_windows() {
     .await
     .expect("HTTP/0.9 must progress past both stream and connection flow control limits");
 
-    // Rebind the client's NAT mapping at EOF and delay the new path's first packet.
-    // The interop client must answer this late probe and send CLOSE before returning.
+    // Rebind during the response and validate the new path before EOF.
+    // Then verify that the client sends CLOSE and awaits termination before returning.
     let front = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let first = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let rebound = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -220,22 +244,59 @@ async fn quic_http09_transfers_with_small_windows() {
             let mut request = Vec::new();
             reader.read_to_end(&mut request).await.unwrap();
             assert_eq!(request, b"GET /late.bin\r\n");
-            writer.write_all(b"late path probe").await.unwrap();
+            writer.write_all(b"late path ").await.unwrap();
             writer.flush().await.unwrap();
             rebind.store(true, Ordering::Relaxed);
-            writer.shutdown().await.unwrap();
+            writer.write_all(b"probe").await.unwrap();
+            writer.flush().await.unwrap();
             tokio::time::timeout(Duration::from_secs(1), async {
                 while !connection.validated_paths().iter().any(|path| path.remote().addr() == rebound_address) {
                     tokio::task::yield_now().await;
                 }
             })
             .await
-            .expect("the client must answer PATH_CHALLENGE arriving after EOF");
+            .expect("the client must validate the rebound path while the response is in progress");
+            if let Err(error) = writer.shutdown().await {
+                assert!(http09::is_normal_close(&error), "{error}");
+            }
             let error = connection.accept_uni_stream().await.unwrap_err();
-            assert!(error.to_string().contains("downloads complete"), "{error}");
+            assert!(
+                matches!(&error, dquic::qbase::error::Error::App(error) if error.error_code() == 0 && error.reason() == "downloads complete"),
+                "{error}"
+            );
             peer_closed.store(true, Ordering::Relaxed);
         };
         tokio::join!(download, serve);
+
+        // A normal close is acceptable after EOF, but must not hide an incomplete body.
+        for complete in [true, false] {
+            let download = async {
+                let (_, _, connection) = client.connect(format!("localhost:{}", server_address.port())).await.unwrap();
+                let (_, (mut reader, mut writer)) = connection.open_bi_stream().await.unwrap().unwrap();
+                writer.write_all(b"GET /payload.bin\r\n").await.unwrap();
+                writer.shutdown().await.unwrap();
+                if complete {
+                    let mut bytes = Vec::new();
+                    reader.read_to_end(&mut bytes).await.unwrap();
+                    assert_eq!(bytes, payload);
+                } else {
+                    reader.read_exact(&mut [0; 1]).await.unwrap();
+                }
+                connection.close(0u32.into(), "test complete").await;
+            };
+            let serve = async {
+                let (_, _, connection) = incoming.recv().await.unwrap();
+                let (_, (reader, writer)) = connection.accept_bi_stream().await.unwrap();
+                let result = http09::serve(reader, writer, &root).await;
+                if complete {
+                    assert_eq!(result.unwrap(), payload.len() as u64);
+                } else {
+                    let error = result.unwrap_err();
+                    assert!(http09::is_normal_close(&error), "{error}");
+                }
+            };
+            tokio::join!(download, serve);
+        }
     })
     .await
     .expect("the interop client must finish path validation and connection closing");
