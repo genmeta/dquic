@@ -249,7 +249,7 @@ async fn echo(client: &mut (StreamReader, StreamWriter), server: &mut (StreamRea
 async fn added_address_punches_validates_and_keeps_the_stream_alive_after_old_socket_loss() {
     common::use_system_resolver();
     let server_socket = Socket::new();
-    let mut old_socket = Socket::new();
+    let old_socket = Socket::new();
     server_socket.publish();
     old_socket.publish();
     let (mut client, mut server) = connect(&server_socket).await;
@@ -299,10 +299,10 @@ async fn added_address_punches_validates_and_keeps_the_stream_alive_after_old_so
     );
 
     // Remove the old socket, not the Path. Its sender must detect the failure itself.
-    old_socket.withdraw();
-    assert!(wait_for(|| Dock::global().find_socket(old_socket.0.address()).is_none()).await);
-    assert!(QuicProtocol::global().find_socket(old_socket.endpoint()).is_none());
-    assert!(Dock::global().find_socket(old_socket.0.address()).is_none());
+    drop(old_socket);
+    assert!(wait_for(|| Dock::global().find_socket(old_route.local().addr()).is_none()).await);
+    assert!(QuicProtocol::global().find_socket(old_route.local()).is_none());
+    assert!(Dock::global().find_socket(old_route.local().addr()).is_none());
     let payload: Vec<_> = (0..64 * 1024).map(|i| (i % 251) as u8).collect();
     if let Err(error) = echo(&mut client_stream, &mut server_stream, &payload).await {
         panic!(

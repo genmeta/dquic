@@ -10,6 +10,7 @@ pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
 pub struct Network {
     pub endpoints: Vec<EndpointAddr>,
+    _sockets: Vec<Arc<UdpSocket>>,
 }
 
 /// Both processes use the same relay so the mapped return address matches that relay.
@@ -56,7 +57,7 @@ async fn scan(relay: Option<SocketAddr>) -> Result<Network, Error> {
         return Err("no active physical IPv4 interface found".into());
     }
 
-    let results = join_all(sockets.into_iter().map(|socket| async move {
+    let results = join_all(sockets.iter().map(|socket| async move {
         timeout(Duration::from_secs(45), async {
             loop {
                 let peer = EndpointAddr::mediate(relay, relay);
@@ -66,7 +67,7 @@ async fn scan(relay: Option<SocketAddr>) -> Result<Network, Error> {
                             .topology()
                             .quic()
                             .find_socket(*endpoint)
-                            .is_some_and(|registered| Arc::ptr_eq(&registered, &socket))
+                            .is_some_and(|registered| Arc::ptr_eq(&registered, socket))
                 });
                 if let Some(endpoint) = endpoint {
                     println!(
@@ -93,7 +94,7 @@ async fn scan(relay: Option<SocketAddr>) -> Result<Network, Error> {
             result => eprintln!("STUN discovery failed: {result:?}"),
         }
     }
-    let network = Network { endpoints };
+    let network = Network { endpoints, _sockets: sockets };
     if network.endpoints.is_empty() {
         return Err("no interface completed STUN discovery".into());
     }

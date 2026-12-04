@@ -187,6 +187,7 @@ async fn run(mut events: watch::Receiver<()>) -> Result<(), Error> {
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut servers = None;
     let mut previous = Vec::new();
+    let mut sockets: Vec<Arc<dquic::UdpSocket>> = Vec::new();
     let mut online = false;
     let mut initialized = false;
     let mut listening = false;
@@ -196,6 +197,7 @@ async fn run(mut events: watch::Receiver<()>) -> Result<(), Error> {
         tokio::select! { result = events.changed() => { result?; }, _ = timer.tick() => {} }
         let state = snapshot()?;
         let current = addresses(&state);
+        sockets.retain(|socket| Dock::global().find_socket(socket.address()).is_some());
         if current != previous {
             servers = None;
             online = false;
@@ -246,7 +248,8 @@ async fn run(mut events: watch::Receiver<()>) -> Result<(), Error> {
             }
             match dock.use_socket(address) {
                 Ok(socket) => {
-                    println!("NETWORK: registered {}", socket.local_addr()?);
+                    println!("NETWORK: registered {}", socket.address());
+                    sockets.push(socket);
                     dquic_esp_idf::report_heap("socket added");
                 }
                 Err(error) => eprintln!("NETWORK: bind {address}: {error}"),

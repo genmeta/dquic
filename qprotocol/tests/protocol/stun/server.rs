@@ -117,7 +117,7 @@ async fn change_port_replies_from_the_alternate_socket_through_dock() {
     drop(alternate);
     drop(owner);
     timeout(Duration::from_secs(1), async {
-        while weak.upgrade().is_some() {
+        while weak.upgrade().is_some() || dock.len() != 2 {
             tokio::task::yield_now().await;
         }
     })
@@ -186,9 +186,13 @@ async fn configuration_rejects_invalid_addresses_and_requires_registration() {
     };
     assert_eq!(response.changed_addr().unwrap(), valid.change_address);
     drop(owner);
-    while dock.find_socket(bound).is_some() {
-        tokio::task::yield_now().await;
-    }
+    timeout(Duration::from_secs(1), async {
+        while !dock.is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     assert_eq!(protocol.set_change_server(bound, valid).unwrap_err().kind(), io::ErrorKind::NotFound);
 }
 
@@ -205,7 +209,7 @@ async fn configuration_follows_registration_even_after_the_socket_expires() {
     drop(owner);
     drop(server);
     timeout(Duration::from_secs(1), async {
-        while registered.upgrade().is_some() {
+        while registered.upgrade().is_some() || !dock.is_empty() {
             tokio::task::yield_now().await;
         }
     })

@@ -195,6 +195,27 @@ async fn bootstrap_for_the_other_family_does_not_start_discovery() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn bootstrap_retries_discovery_after_a_mapping_timeout() {
+    let dock = isolated_dock();
+    let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let SocketAddr::V4(node) = server.local_addr().unwrap() else {
+        unreachable!();
+    };
+    dock.bootstrap4([node]);
+    let socket = dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap();
+    let bound = socket.address();
+
+    for _ in 0..30 {
+        heartbeat_request(&server, bound).await;
+        tokio::time::advance(Duration::from_millis(301)).await;
+        tokio::task::yield_now().await;
+    }
+    assert!(Arc::ptr_eq(&dock.find_socket(bound).unwrap(), &socket));
+    dock.bootstrap4([node]);
+    heartbeat_request(&server, bound).await;
+}
+
 #[tokio::test]
 async fn default_factory_binds_with_zero_index_and_starts_reception() -> io::Result<()> {
     for bind in ["127.0.0.1:0", "[::1]:0"] {
@@ -232,7 +253,6 @@ async fn external_factory_selects_the_interface_for_both_socket_types() {
     dock.on_socket_closed(Arc::new(move |bound, _| sent.send(bound).unwrap()));
     let socket = dock.use_socket(addr).unwrap();
     let ephemeral: EphemeralSocket = dock.ephemeral_socket(addr).unwrap();
-    let bound = ephemeral.socket().address();
     assert_eq!(created.try_recv().unwrap(), addr);
     assert_eq!(created.try_recv().unwrap(), addr);
     assert!(created.try_recv().is_err());
@@ -240,7 +260,7 @@ async fn external_factory_selects_the_interface_for_both_socket_types() {
     assert_eq!(ephemeral.socket().ifindex(), ifindex);
     assert_eq!(dock.len(), 2);
     drop(ephemeral);
-    wait_until(|| dock.find_socket(bound).is_none()).await;
+    wait_until(|| dock.len() == 1).await;
     assert_eq!(dock.len(), 1);
     assert!(closed.try_recv().is_err());
 }
@@ -323,15 +343,17 @@ async fn concurrent_creations_only_start_one_receiver_for_a_bound_address() {
 }
 
 #[tokio::test]
-async fn dropping_a_regular_socket_handle_does_not_stop_its_receiver() {
+async fn dropping_the_last_regular_socket_handle_stops_its_receiver() {
     let dock = isolated_dock();
     let (sent, mut closed) = tokio::sync::mpsc::unbounded_channel();
-    dock.on_socket_closed(Arc::new(move |bound, _| sent.send(bound).unwrap()));
+    dock.on_socket_closed(Arc::new(move |bound, error| sent.send((bound, error)).unwrap()));
     let socket = dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap();
     let bound = socket.address();
     drop(socket);
-    tokio::task::yield_now().await;
-    assert!(dock.find_socket(bound).is_some());
+    let (closed_address, error) = timeout(Duration::from_secs(1), closed.recv()).await.unwrap().unwrap();
+    assert_eq!(closed_address, bound);
+    assert_eq!(error.kind(), io::ErrorKind::NotConnected);
+    assert!(dock.is_empty());
     assert!(closed.try_recv().is_err());
 }
 
@@ -400,11 +422,7 @@ async fn reception_exit_removes_forward_aliases_while_udp_handle_is_live() {
         forward.serve(sock_addr, &socket);
         forward.serve(alias, &socket);
         forward.serve(other.socket().address(), other.socket());
-        if temporary {
-            drop(owner);
-        } else {
-            fail_reception(&dock, &socket).await;
-        }
+        fail_reception(&dock, &socket).await;
         wait_until(|| dock.find_socket(sock_addr).is_none()).await;
         let peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         for (source, expected) in [(sock_addr, 0), (alias, 0), (other.socket().address(), 1)] {
@@ -488,7 +506,7 @@ async fn ephemeral_receive_error_cleans_up_without_a_close_callback() {
 }
 
 #[tokio::test]
-async fn ephemeral_owner_closes_after_dock_drop_and_releases_its_endpoint() {
+async fn ephemeral_socket_stays_open_until_the_last_udp_handle_is_dropped() {
     let dock = isolated_dock();
     let topology = dock.topology().clone();
     let (sent, mut closed) = tokio::sync::mpsc::unbounded_channel();
@@ -500,9 +518,10 @@ async fn ephemeral_owner_closes_after_dock_drop_and_releases_its_endpoint() {
     drop(dock);
     assert!(topology.quic().find_socket(EndpointAddr::direct(bound)).is_some());
     drop(ephemeral);
+    assert!(Arc::ptr_eq(&topology.quic().find_socket(EndpointAddr::direct(bound)).unwrap(), &raw));
+    drop(raw);
     wait_until(|| topology.quic().find_socket(EndpointAddr::direct(bound)).is_none()).await;
     assert!(topology.quic().find_socket(EndpointAddr::direct(bound)).is_none());
-    drop(raw);
     wait_until(|| weak.upgrade().is_none()).await;
     assert!(closed.try_recv().is_err());
 }
@@ -517,7 +536,7 @@ async fn ephemeral_drop_releases_the_port_without_a_close_callback() {
     let weak = Arc::downgrade(socket.socket());
     drop(socket);
     timeout(Duration::from_secs(1), async {
-        while weak.upgrade().is_some() {
+        while weak.upgrade().is_some() || !dock.is_empty() {
             tokio::task::yield_now().await;
         }
     })

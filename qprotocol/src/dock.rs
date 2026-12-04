@@ -99,6 +99,9 @@ impl Dock {
                 tracing::error!(%address, %error, "UDP socket stopped during STUN discovery");
                 dock.recycle(address, error);
             }
+            if let Some(mut entry) = dock.sockets.get_mut(&address) {
+                entry.agents.remove(&agent);
+            }
         });
     }
 

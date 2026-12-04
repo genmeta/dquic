@@ -286,14 +286,12 @@ async fn loopback_dns_excludes_non_loopback_local_endpoints() {
 }
 
 #[tokio::test]
-async fn discovery_creates_paths_after_socket_registration_has_disappeared() {
+async fn discovery_creates_paths_without_a_registered_quic_endpoint() {
     let _guard = DISCOVERY_TESTS.lock().await;
-    let mut local = LocalSocket::new();
+    let local = LocalSocket::new();
     let bound = local.0.address();
-    local.1.take();
-    while Dock::global().find_socket(bound).is_some() {
-        tokio::task::yield_now().await;
-    }
+    QuicProtocol::global().unregister(local.endpoint(), &local.0);
+    assert!(QuicProtocol::global().find_socket(local.endpoint()).is_none());
     let peer = EndpointAddr::direct("127.0.0.1:8443".parse().unwrap());
     for source in [Source::System, Source::Mdns { nic_ip: bound.ip() }] {
         let paths = paths();
