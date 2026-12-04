@@ -113,11 +113,16 @@ async fn change_port_replies_from_the_alternate_socket_through_dock() {
     assert_eq!(response.changed_addr().unwrap(), config(alternate.address()).change_address);
     drop(transaction);
     let bound = alternate.address();
+    let weak = Arc::downgrade(&alternate);
     drop(alternate);
     drop(owner);
-    while dock.find_socket(bound).is_some() {
-        tokio::task::yield_now().await;
-    }
+    timeout(Duration::from_secs(1), async {
+        while weak.upgrade().is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     let alternate = dock.use_socket(bound).unwrap();
     let mut transaction = protocol.new_transaction();
     let (_, response) =

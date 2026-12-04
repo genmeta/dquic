@@ -335,6 +335,21 @@ async fn dropping_a_regular_socket_handle_does_not_stop_its_receiver() {
     assert!(closed.try_recv().is_err());
 }
 
+#[test]
+fn dropping_the_runtime_releases_a_registered_socket() {
+    let dock = isolated_dock();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let socket = {
+        let _runtime = runtime.enter();
+        dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap()
+    };
+    let weak = Arc::downgrade(&socket);
+    drop(socket);
+    drop(runtime);
+
+    assert!(weak.upgrade().is_none());
+}
+
 #[tokio::test]
 async fn ephemeral_drop_stops_reception_even_before_the_first_poll() {
     for started in [false, true] {
@@ -349,6 +364,7 @@ async fn ephemeral_drop_stops_reception_even_before_the_first_poll() {
         }
         drop(socket);
         wait_until(|| weak.upgrade().is_none()).await;
+        wait_until(|| dock.is_empty()).await;
         assert!(dock.is_empty());
         assert!(dock.topology().quic().find_socket(EndpointAddr::direct(bound)).is_none());
         assert!(closed.try_recv().is_err());
@@ -564,7 +580,7 @@ async fn bootstrap_drives_mapping_publication_and_nat_candidate_discovery() {
     let mut bytes = [0; 512];
     assert!(timeout(Duration::from_millis(20), server.recv_from(&mut bytes)).await.is_err());
 
-    std::thread::scope(|scope| scope.spawn(|| dock.bootstrap4([node4])).join().unwrap());
+    dock.bootstrap4([node4]);
     dock.bootstrap4([node4]);
     assert_eq!(&*dock.topology().stun().stun_servers4(), &[node4]);
     assert_eq!(&*dock.topology().stun().stun_servers6(), &[v6]);

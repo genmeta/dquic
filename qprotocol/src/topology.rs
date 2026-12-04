@@ -1,4 +1,10 @@
-use std::{io, sync::Arc};
+use std::{
+    future::{Future, poll_fn},
+    io,
+    pin::Pin,
+    sync::{Arc, Weak},
+    task::{Poll, ready},
+};
 
 use bytes::BytesMut;
 use qbase::{
@@ -36,12 +42,22 @@ impl Topology {
         &self.quic
     }
 
-    pub async fn receive(&self, socket: Arc<UdpSocket>) -> io::Result<()> {
+    pub async fn receive(&self, socket: Weak<UdpSocket>) -> io::Result<()> {
         let mut packets = (0..qudp::BATCH_SIZE).map(|_| BytesMut::zeroed(RECV_BUFFER_SIZE)).collect::<Vec<_>>();
         let mut lines = vec![Line::default(); qudp::BATCH_SIZE];
 
         loop {
-            let received = socket.receive(&mut packets, &mut lines).await?;
+            let received = poll_fn(|cx| {
+                let Some(socket) = socket.upgrade() else {
+                    return Poll::Ready(Ok::<_, io::Error>(None));
+                };
+                let count = ready!(Pin::new(&mut socket.receive(&mut packets, &mut lines)).poll(cx))?;
+                Poll::Ready(Ok(Some((socket, count))))
+            })
+            .await?;
+            let Some((socket, received)) = received else {
+                return Ok(());
+            };
             for index in 0..received {
                 let mut packet = packets[index].split();
                 packets[index].resize(RECV_BUFFER_SIZE, 0);

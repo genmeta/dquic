@@ -6,13 +6,11 @@ use std::{
 };
 
 use dashmap::{DashMap, mapref::entry::Entry};
-use futures::future::{AbortHandle, Abortable};
 use qbase::net::{
     AddrFamily, Family, NatType,
     addr::EndpointAddr,
     route::{Link, Scope},
 };
-use tokio::sync::{oneshot, watch};
 
 use crate::{ArcAddrBook, EphemeralSocket, UdpSocket, topology::Topology};
 
@@ -22,7 +20,7 @@ type CloseSocket = dyn Fn(SocketAddr, io::Error) + Send + Sync + 'static;
 struct SocketEntry {
     io: Weak<UdpSocket>,
     is_ephemeral: bool,
-    agents: watch::Sender<HashSet<SocketAddr>>,
+    agents: HashSet<SocketAddr>,
 }
 
 /// Manages socket reception independently of interface discovery.
@@ -59,42 +57,48 @@ impl Dock {
     /// Stores all nodes in order; the first node is the socket's agent.
     /// Empty input clears only the IPv4 configuration.
     /// NAT discovery follows the agent's changed-address chain to auxiliary servers.
-    pub fn bootstrap4(&self, nodes: impl IntoIterator<Item = SocketAddrV4>) {
+    pub fn bootstrap4(self: &Arc<Self>, nodes: impl IntoIterator<Item = SocketAddrV4>) {
         self.topology.stun().set_servers4(nodes);
-        self.assign_agents(Family::V4);
+        self.spawn_paving_for_family(Family::V4);
     }
 
     /// Configure IPv6 STUN nodes and start discovery on unassigned permanent IPv6 sockets.
     /// Stores all nodes in order; the first node is the socket's agent.
     /// Empty input clears only the IPv6 configuration.
     /// NAT discovery follows the agent's changed-address chain to auxiliary servers.
-    pub fn bootstrap6(&self, nodes: impl IntoIterator<Item = SocketAddrV6>) {
+    pub fn bootstrap6(self: &Arc<Self>, nodes: impl IntoIterator<Item = SocketAddrV6>) {
         self.topology.stun().set_servers6(nodes);
-        self.assign_agents(Family::V6);
+        self.spawn_paving_for_family(Family::V6);
     }
 
-    fn assign_agents(&self, family: Family) {
-        for entry in self.sockets.iter() {
+    fn spawn_paving_for_family(self: &Arc<Self>, family: Family) {
+        for mut entry in self.sockets.iter_mut() {
             let address = *entry.key();
             if address.family() == family {
-                self.assign_agent(address, &entry);
+                self.spawn_paving(address, &mut entry);
             }
         }
     }
 
-    fn assign_agent(&self, address: SocketAddr, entry: &SocketEntry) {
-        if entry.is_ephemeral || address.ip().is_unspecified() {
+    fn spawn_paving(self: &Arc<Self>, address: SocketAddr, entry: &mut SocketEntry) {
+        if entry.is_ephemeral || address.ip().is_unspecified() || !entry.agents.is_empty() {
             return;
         }
-        entry.agents.send_if_modified(|agents| {
-            if !agents.is_empty() {
-                return false;
+        let agent = match address {
+            SocketAddr::V4(_) => self.topology.stun().stun_servers4().first().copied().map(SocketAddr::V4),
+            SocketAddr::V6(_) => self.topology.stun().stun_servers6().first().copied().map(SocketAddr::V6),
+        };
+        let Some(agent) = agent else {
+            return;
+        };
+        entry.agents.insert(agent);
+
+        let dock = self.clone();
+        tokio::spawn(async move {
+            if let Err(error) = dock.topology.stun().pave_out(dock.topology.quic(), address, agent).await {
+                tracing::error!(%address, %error, "UDP socket stopped during STUN discovery");
+                dock.recycle(address, error);
             }
-            let agent = match address {
-                SocketAddr::V4(_) => self.topology.stun().stun_servers4().first().copied().map(SocketAddr::V4),
-                SocketAddr::V6(_) => self.topology.stun().stun_servers6().first().copied().map(SocketAddr::V6),
-            };
-            agent.is_some_and(|agent| agents.insert(agent))
         });
     }
 
@@ -135,20 +139,17 @@ impl Dock {
     /// Create a permanent socket, publish its local endpoint, and start STUN discovery and keepalive.
     /// Both public and private bindings retain Direct and add Mediate after mapping discovery.
     /// The mediated route is retained independently of the measured NAT type.
-    /// The default factory binds with interface index zero. Reception retains the
-    /// socket until it exits; dropping the returned Arc does not stop reception.
+    /// The default factory binds with interface index zero. The caller retains the socket.
     pub fn use_socket(self: &Arc<Self>, addr: SocketAddr) -> io::Result<Arc<UdpSocket>> {
-        self.create_socket(addr, false).map(|(socket, _)| socket)
+        self.create_socket(addr, false)
     }
 
-    /// Create a temporary socket. Dropping its owner requests reception to stop;
-    /// the receive task then unregisters and releases it without a close callback.
+    /// Create a temporary socket that closes on drop.
     pub fn ephemeral_socket(self: &Arc<Self>, addr: SocketAddr) -> io::Result<EphemeralSocket> {
-        let (udp, reception) = self.create_socket(addr, true)?;
-        Ok(EphemeralSocket { socket: udp, reception })
+        Ok(EphemeralSocket { socket: self.create_socket(addr, true)? })
     }
 
-    fn create_socket(self: &Arc<Self>, addr: SocketAddr, is_ephemeral: bool) -> io::Result<(Arc<UdpSocket>, AbortHandle)> {
+    fn create_socket(self: &Arc<Self>, addr: SocketAddr, is_ephemeral: bool) -> io::Result<Arc<UdpSocket>> {
         let factory = self.factory.read().unwrap().clone();
         let socket = Arc::new(factory(addr)?);
         let sock_addr = socket.address();
@@ -163,8 +164,8 @@ impl Dock {
             .register(EndpointAddr::direct(sock_addr), &socket)
             .map_err(|error| io::Error::new(io::ErrorKind::AddrInUse, error))?;
         self.topology.stun().register_socket(sock_addr, &socket);
-        let (agents, mut assigned) = watch::channel(HashSet::new());
-        let registration = SocketEntry { io: Arc::downgrade(&socket), is_ephemeral, agents };
+        let receiving = Arc::downgrade(&socket);
+        let mut registration = SocketEntry { io: receiving.clone(), is_ephemeral, agents: HashSet::new() };
         if !is_ephemeral {
             let addresses = ArcAddrBook::global();
             addresses.add_sock_addr(sock_addr);
@@ -172,61 +173,20 @@ impl Dock {
                 addresses.add_candidate(Link::new(sock_addr, sock_addr), NatType::FullCone);
             }
         }
-        self.assign_agent(sock_addr, &registration);
+        self.spawn_paving(sock_addr, &mut registration);
         entry.insert(registration);
 
-        let (close, reception) = AbortHandle::new_pair();
         let dock = self.clone();
-        let receiving = socket.clone();
         tokio::spawn(async move {
-            let paving = async {
-                let agent = {
-                    let Ok(agents) = assigned.wait_for(|agents| !agents.is_empty()).await else {
-                        return Ok(());
-                    };
-                    *agents.iter().next().unwrap()
-                };
-                if assigned.has_changed().is_err() {
-                    return Ok(());
-                }
-
-                // Bootstrap only assigns the agent. Spawn on the socket's receiving runtime.
-                let topology = dock.topology.clone();
-                let (mut failure, failed) = oneshot::channel();
-                tokio::spawn(async move {
-                    // The receive task drops the failure receiver before recycling the socket.
-                    tokio::select! {
-                        biased;
-                        () = failure.closed() => {}
-                        result = topology.stun().pave_out(topology.quic(), sock_addr, agent) => {
-                            if let Err(error) = result {
-                                let _ = failure.send(error);
-                            }
-                        }
-                    }
-                });
-
-                // Recycling closes the agent channel, even when discovery has already finished.
-                let recycled = async { while assigned.changed().await.is_ok() {} };
-                tokio::select! {
-                    () = recycled => Ok(()),
-                    Ok(error) = failed => Err(error),
-                }
-            };
-            let result = tokio::select! {
-                result = Abortable::new(dock.topology.receive(receiving), reception) => result,
-                result = paving => Ok(result),
-            };
-            match result {
-                Ok(Err(error)) => {
+            match dock.topology.receive(receiving).await {
+                Ok(()) => dock.recycle(sock_addr, io::ErrorKind::NotConnected.into()),
+                Err(error) => {
                     tracing::error!(%sock_addr, %error, "UDP socket stopped");
                     dock.recycle(sock_addr, error);
                 }
-                Err(_) => dock.recycle(sock_addr, io::ErrorKind::Interrupted.into()),
-                Ok(Ok(())) => {}
             }
         });
-        Ok((socket, close))
+        Ok(socket)
     }
 
     /// Find the currently registered socket for an actual local binding.
