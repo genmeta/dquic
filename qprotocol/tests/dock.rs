@@ -156,9 +156,9 @@ async fn bootstrap_uses_each_sockets_family_and_keeps_its_initial_agent() {
         unreachable!();
     };
     dock.bootstrap4([node4]);
-    dock.bootstrap6([node6]);
     let socket4 = dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap();
     let socket6 = dock.use_socket("[::1]:0".parse().unwrap()).unwrap();
+    dock.bootstrap6([node6]);
 
     // Replace both configurations before the sockets' discovery tasks are polled.
     let SocketAddr::V4(node4) = next4.local_addr().unwrap() else {
@@ -546,10 +546,7 @@ async fn bootstrap_drives_mapping_publication_and_nat_candidate_discovery() {
     let SocketAddr::V4(node4) = node else {
         unreachable!();
     };
-    dock.bootstrap4([node4]);
     dock.bootstrap6([v6]);
-    assert_eq!(&*dock.topology().stun().stun_servers4(), &[node4]);
-    assert_eq!(&*dock.topology().stun().stun_servers6(), &[v6]);
     let (closed, mut closures) = tokio::sync::mpsc::unbounded_channel();
     dock.on_socket_closed(Arc::new(move |bound| closed.send(bound).unwrap()));
     let socket = dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -557,6 +554,16 @@ async fn bootstrap_drives_mapping_publication_and_nat_candidate_discovery() {
     let outer = SocketAddr::new("198.51.100.1".parse().unwrap(), bound.port());
     let changed = SocketAddr::new("127.0.0.2".parse().unwrap(), node.port() ^ 1);
     let book = qprotocol::ArcAddrBook::global();
+    let lan_peer = EndpointAddr::direct(SocketAddr::new(bound.ip(), 9));
+    assert!(book.matches(lan_peer).contains(&EndpointAddr::direct(bound)));
+    assert!(book.mdns_query(bound.ip()).is_some());
+    let mut bytes = [0; 512];
+    assert!(timeout(Duration::from_millis(20), server.recv_from(&mut bytes)).await.is_err());
+
+    std::thread::scope(|scope| scope.spawn(|| dock.bootstrap4([node4])).join().unwrap());
+    dock.bootstrap4([node4]);
+    assert_eq!(&*dock.topology().stun().stun_servers4(), &[node4]);
+    assert_eq!(&*dock.topology().stun().stun_servers6(), &[v6]);
     for step in 0..4 {
         let mut bytes = [0; 512];
         let (len, source) = timeout(Duration::from_secs(1), server.recv_from(&mut bytes)).await.unwrap().unwrap();
@@ -731,6 +738,25 @@ async fn reception_error_cancels_pending_discovery_before_withdrawal() {
 }
 
 #[tokio::test]
+async fn recycle_releases_the_binding_during_pending_discovery() {
+    let dock = isolated_dock();
+    let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let SocketAddr::V4(node) = server.local_addr().unwrap() else {
+        unreachable!();
+    };
+    dock.bootstrap4([node]);
+    let socket = dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap();
+    let bound = socket.address();
+    let weak = Arc::downgrade(&socket);
+    heartbeat_request(&server, bound).await;
+
+    drop(socket);
+    dock.recycle(bound);
+    wait_until(|| weak.upgrade().is_none()).await;
+    assert_eq!(UdpSocket::bind(bound, 0).unwrap().address(), bound);
+}
+
+#[tokio::test]
 async fn temporary_sockets_do_not_start_discovery_or_publish_local_candidates() {
     use qbase::net::route::Link;
 
@@ -739,13 +765,15 @@ async fn temporary_sockets_do_not_start_discovery_or_publish_local_candidates() 
     let SocketAddr::V4(node) = server.local_addr().unwrap() else {
         unreachable!();
     };
-    dock.bootstrap4([node]);
     let socket = dock.ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
-    let bound = socket.socket().address();
+    dock.bootstrap4([node]);
+    let next = dock.ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
     let mut bytes = [0; 512];
     assert!(timeout(Duration::from_millis(20), server.recv_from(&mut bytes)).await.is_err());
-    assert_eq!(qprotocol::ArcAddrBook::global().try_get_nat_type(Link::new(bound, bound)), None);
-    drop(socket);
+    for ephemeral in [socket, next] {
+        let bound = ephemeral.socket().address();
+        assert_eq!(qprotocol::ArcAddrBook::global().try_get_nat_type(Link::new(bound, bound)), None);
+    }
     wait_until(|| dock.is_empty()).await;
 }
 
