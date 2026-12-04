@@ -19,12 +19,13 @@ use qbase::{
     datagram::{Datagram, WriteDatagram},
     net::{
         AddrFamily, NatType, NetFeature,
-        route::{Line, Link},
+        addr::EndpointAddr,
+        route::{Line, Link, Scope},
     },
 };
 use qudp::UdpSocket;
 use thiserror::Error;
-use tokio::time::timeout;
+use tokio::time::{Instant, MissedTickBehavior, interval_at, timeout};
 
 const PROBE_ATTEMPTS: u8 = 30;
 const FILTER_ATTEMPTS: u8 = 3;
@@ -324,6 +325,133 @@ impl StunProtocol {
         }
 
         Ok(NatType::from(features))
+    }
+
+    pub(crate) async fn pave_out(self: &Arc<Self>, quic: &crate::QuicProtocol, sock_addr: SocketAddr, agent: SocketAddr) -> io::Result<()> {
+        let addresses = crate::ArcAddrBook::global();
+        let publish = |socket: &Arc<UdpSocket>, mapped| {
+            let mediated = EndpointAddr::mediate(agent, mapped);
+            if let Err(error) = quic.register(mediated, socket) {
+                tracing::warn!(%sock_addr, %mediated, %error, "STUN endpoint registration failed");
+                return None;
+            }
+            if let Err(error) = addresses.add_endpoint_addr(sock_addr, mediated) {
+                tracing::warn!(%sock_addr, %mediated, %error, "STUN endpoint registration failed");
+            }
+            Some(mediated)
+        };
+        // Routing failures can recover without replacing the socket.
+        let fatal_socket_error = |error: &io::Error| {
+            !matches!(
+                error.kind(),
+                io::ErrorKind::WouldBlock
+                    | io::ErrorKind::Interrupted
+                    | io::ErrorKind::TimedOut
+                    | io::ErrorKind::ConnectionRefused
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::HostUnreachable
+                    | io::ErrorKind::NetworkUnreachable
+                    | io::ErrorKind::NetworkDown
+            )
+        };
+        let outer = match self.detect_outer(sock_addr, agent).await {
+            Ok(Some(outer)) => outer,
+            Err(StunError::Io(error)) if error.raw_os_error().is_some() && fatal_socket_error(&error) => return Err(error),
+            result => {
+                tracing::debug!(%sock_addr, %agent, ?result, "STUN mapping discovery failed");
+                return Ok(());
+            }
+        };
+        // Hold the registration through publication so recycling cannot withdraw it first.
+        let mut endpoint = {
+            let Some(entry) = self.sockets.get(&sock_addr) else {
+                return Ok(());
+            };
+            let Some(socket) = entry.upgrade() else {
+                return Ok(());
+            };
+            publish(&socket, outer)
+        };
+        // Auxiliary servers used for NAT classification are never communication endpoints.
+        let nat = match self.detect_nat(sock_addr, agent).await {
+            Ok(nat) if nat != NatType::Blocked => {
+                let Some(_entry) = self.sockets.get(&sock_addr) else {
+                    return Ok(());
+                };
+                addresses.add_candidate(Link::new(sock_addr, outer), nat);
+                Some(nat)
+            }
+            Err(StunError::Io(error)) if error.raw_os_error().is_some() && fatal_socket_error(&error) => return Err(error),
+            result => {
+                tracing::debug!(%sock_addr, %agent, ?result, "STUN NAT classification failed");
+                None
+            }
+        };
+
+        let period = Duration::from_secs(20);
+        let mut heartbeat = interval_at(Instant::now() + period, period);
+        heartbeat.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut outer = Some(outer);
+        let mut failures = 0u8;
+        loop {
+            heartbeat.tick().await;
+            let link = Link::new(sock_addr, agent);
+            let response = {
+                let mut transaction = self.new_transaction();
+                timeout(Duration::from_secs(3), transaction.request(link, Request::default())).await
+            };
+            let mapped = match response {
+                Ok(Ok((received, response))) if received == link => match response.map_addr() {
+                    Ok(mapped) if mapped.family() == sock_addr.family() => Some(mapped),
+                    result => {
+                        tracing::debug!(%sock_addr, %agent, ?result, "invalid STUN heartbeat mapping");
+                        None
+                    }
+                },
+                Ok(Err(StunError::Io(error))) if fatal_socket_error(&error) => return Err(error),
+                result => {
+                    tracing::debug!(%sock_addr, %agent, ?result, "STUN heartbeat failed");
+                    None
+                }
+            };
+            let next = if let Some(mapped) = mapped {
+                failures = 0;
+                Some(mapped)
+            } else {
+                failures = failures.saturating_add(1);
+                if failures < 3 {
+                    continue;
+                }
+                None
+            };
+            if outer == next {
+                continue;
+            }
+            let Some(entry) = self.sockets.get(&sock_addr) else {
+                return Ok(());
+            };
+            let Some(socket) = entry.upgrade() else {
+                return Ok(());
+            };
+            if let Some(previous) = outer {
+                if let Some(endpoint) = endpoint.take() {
+                    addresses.del_endpoint_addr(endpoint);
+                    quic.unregister(endpoint, &socket);
+                }
+                if previous == sock_addr && matches!(EndpointAddr::direct(sock_addr).scope(), Some(Scope::Internal | Scope::Loopback)) {
+                    addresses.add_candidate(Link::new(sock_addr, sock_addr), NatType::FullCone);
+                } else {
+                    addresses.del_candidate(Link::new(sock_addr, previous));
+                }
+            }
+            if let Some(mapped) = next {
+                endpoint = publish(&socket, mapped);
+                if let Some(nat) = nat {
+                    addresses.add_candidate(Link::new(sock_addr, mapped), nat);
+                }
+            }
+            outer = next;
+        }
     }
 
     pub(crate) fn register_socket(&self, bound: SocketAddr, socket: &Arc<UdpSocket>) {
