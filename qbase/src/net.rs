@@ -18,11 +18,13 @@ use crate::frame::EncodeSize;
 pub mod addr;
 pub mod nat;
 pub mod route;
-pub mod tx;
 /// Per-path address validation and anti-amplification credit.
 pub mod validate;
+pub mod waker;
 
 pub use nat::{NatType, NetFeature};
+#[doc(hidden)]
+pub use waker as tx;
 
 /// IP protocol family
 ///

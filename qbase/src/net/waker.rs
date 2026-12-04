@@ -1,7 +1,7 @@
 use std::{
     mem,
     sync::{Arc, Mutex, MutexGuard},
-    task::{Context, Poll, Wake, Waker},
+    task::{Wake, Waker},
 };
 
 use smallvec::SmallVec;
@@ -161,34 +161,17 @@ impl<const N: usize> Wakers<N> {
         self.inner.lock().expect("Wakers mutex poisoned")
     }
 
-    pub fn add(&self, waker: &Waker) {
-        self.lock_guard().add(waker)
-    }
-
-    pub fn remove(&self, waker: &Waker) {
-        self.lock_guard().remove(waker)
-    }
-
-    pub fn together_with(self: &Arc<Self>, waker: &Waker) -> Waker {
-        let mut guard = self.lock_guard();
-        guard.add(waker);
+    /// Register a task waker and return a waker for the entire group.
+    pub fn add(self: &Arc<Self>, waker: &Waker) -> Waker {
+        self.lock_guard().add(waker);
         Waker::from(self.clone())
+    }
+
+    pub fn remove(self: &Arc<Self>, waker: &Waker) {
+        self.lock_guard().remove(waker)
     }
 
     pub fn wake_all(&self) {
         { mem::replace(&mut *self.lock_guard(), WakerGroup::new()) }.wake_all()
-    }
-
-    pub fn to_waker(self: &Arc<Self>) -> Waker {
-        Waker::from(self.clone())
-    }
-
-    pub fn combine_with<T>(self: &Arc<Self>, cx: &mut Context<'_>, poll: impl FnOnce(&mut Context<'_>) -> Poll<T>) -> Poll<T> {
-        self.add(cx.waker());
-        let result = poll(&mut Context::from_waker(&self.to_waker()));
-        if result.is_ready() {
-            self.remove(cx.waker());
-        }
-        result
     }
 }

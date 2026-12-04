@@ -6,7 +6,7 @@ use qbase::{
     Epoch,
     cid::ConnectionId,
     handshake::HandshakeFacts,
-    net::tx::UnregisterWaker,
+    net::waker::UnregisterWaker,
     packet::{DataHeader, LongHeaderBuilder},
 };
 use qevent::quic::recovery::PacketLostTrigger;

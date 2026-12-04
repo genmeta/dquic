@@ -6,7 +6,7 @@ use std::{
 use bytes::BufMut;
 use qbase::{
     frame::{Fin, FrameType, Len, Offset, StreamCtlFrame, io::SendFrame},
-    net::tx::UnregisterWaker,
+    net::waker::UnregisterWaker,
     packet::{Package, PacketBuffer},
 };
 

@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use qbase::net::tx::{SendWaker, WakerGroup};
+use qbase::net::waker::{SendWaker, WakerGroup};
 
 #[derive(Default)]
 struct Counter(AtomicUsize);

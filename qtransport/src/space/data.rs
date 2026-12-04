@@ -15,7 +15,7 @@ use qbase::{
         io::{ReceiveFrame, SendFrame},
     },
     handshake::HandshakeFacts,
-    net::tx::UnregisterWaker,
+    net::waker::UnregisterWaker,
     packet::{DataHeader, OneRttHeader, PacketContent, PacketNumber, assemble::Package},
 };
 use qcongestion::{ArcCC, Transport as _};

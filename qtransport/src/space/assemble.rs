@@ -10,7 +10,7 @@ use qbase::{
     Epoch,
     cid::ConnectionId,
     frame::GuaranteedFrame,
-    net::tx::UnregisterWaker,
+    net::waker::UnregisterWaker,
     packet::{
         PacketContent,
         assemble::{Metadata, Package},
