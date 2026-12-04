@@ -10,10 +10,12 @@ import serial
 from esptool.reset import HardReset
 
 root = Path(__file__).resolve().parents[1]
-if len(sys.argv) != 3 or sys.argv[1] not in ("dependencies", "echo"):
-    raise SystemExit("usage: python tools/flash.py [dependencies|echo] PORT")
+if len(sys.argv) != 3 or sys.argv[1] not in ("dependencies", "echo", "wifi"):
+    raise SystemExit("usage: python tools/flash.py [dependencies|echo|wifi] PORT")
 binary, port = sys.argv[1:]
 target = root / "target/riscv32imac-esp-espidf/debug"
+if binary == "wifi":
+    target = root / "target/wifi/riscv32imac-esp-espidf/release"
 elf = target / binary
 builds = list((target / "build").glob("esp-idf-sys-*/out/build/flasher_args.json"))
 if not elf.is_file() or not builds:
@@ -41,8 +43,12 @@ markers = ["PASS: Tokio UDP loopback", "PASS: qtls QUIC TLS handshake"] if binar
     "PASS: pointer-sized counters wrap and preserve sampled deltas",
     "PASS: qudp datagram boundaries, truncation and buffer reuse",
     "PASS: verified QUIC handshake", "PASS: bidirectional echo"]
-markers += ["Returned from app_main()"]
+if binary == "wifi":
+    markers = ["LAMP: GPIO6 initialized off", "READY: SoftAP browser provisioning", "READY: Wi-Fi firmware running"]
+else:
+    markers += ["Returned from app_main()"]
 captured = b""
+ready_at = None
 with serial.Serial(port, 115200, timeout=0.5) as monitor, (output / f"{binary}.txt").open("wb") as log:
     monitor.dtr = False
     monitor.rts = False
@@ -57,7 +63,14 @@ with serial.Serial(port, 115200, timeout=0.5) as monitor, (output / f"{binary}.t
         if any(error in captured for error in [b"Guru Meditation Error", b"panicked at", b"abort() was called"]):
             raise SystemExit("ESP32-C6 firmware crashed; see the captured serial log")
         if all(marker.encode() in captured for marker in markers):
-            print(f"PASS: {binary} firmware completed on ESP32-C6 hardware", flush=True)
+            if binary == "wifi":
+                if ready_at is None:
+                    ready_at = time.monotonic()
+                if time.monotonic() - ready_at < 5:
+                    continue
+                print("PASS: wifi firmware ready on ESP32-C6 hardware", flush=True)
+            else:
+                print(f"PASS: {binary} firmware completed on ESP32-C6 hardware", flush=True)
             break
     else:
         missing = [marker for marker in markers if marker.encode() not in captured]

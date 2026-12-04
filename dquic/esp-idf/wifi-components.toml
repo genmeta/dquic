@@ -1,0 +1,4 @@
+[[extra_components]]
+component_dirs = ["components/dquic_network"]
+bindings_header = "components/dquic_network/network.h"
+bindings_module = "network"

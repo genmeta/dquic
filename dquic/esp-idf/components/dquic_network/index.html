@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DQUIC Wi-Fi 配网</title>
+<style>
+body{font:16px system-ui,sans-serif;max-width:440px;margin:8vh auto;padding:24px;color:#18253a;background:#f4f7fb}main{background:white;border-radius:16px;padding:28px;box-shadow:0 8px 32px #18253a12}h1{font-size:24px;margin-top:0}p{line-height:1.6}label{display:block;margin-top:18px}input,button{box-sizing:border-box;width:100%;font:inherit;padding:12px;border-radius:8px;border:1px solid #bac7d8;margin-top:8px}button{background:#195ed1;color:white;border:0;margin-top:24px;cursor:pointer}button:disabled{opacity:.55}#status{white-space:pre-line;overflow-wrap:anywhere}small{color:#53647b}
+</style>
+<main>
+<h1>连接 Wi-Fi</h1>
+<p>填写设备要连接的 <strong>2.4 GHz Wi-Fi</strong>。此页面由 ESP32 本机提供，无需安装 App。</p>
+<form id="form">
+<label for="ssid">Wi-Fi 名称（SSID）</label>
+<input id="ssid" name="ssid" required autocomplete="off" autocapitalize="none" spellcheck="false">
+<label for="password">Wi-Fi 密码</label>
+<input id="password" name="password" type="password" maxlength="64" autocomplete="off">
+<small>开放网络可留空。名称和密码区分大小写。</small>
+<button id="submit">保存并连接</button>
+</form>
+<p id="status" role="status" aria-live="polite">等待输入 Wi-Fi 信息。</p>
+</main>
+<script>
+const form=document.getElementById('form'),statusText=document.getElementById('status'),button=document.getElementById('submit');
+let submitted=false,done=false;
+form.addEventListener('submit',async event=>{
+ event.preventDefault();
+ const ssid=form.ssid.value,password=form.password.value,passwordBytes=new TextEncoder().encode(password).length;
+ if(new TextEncoder().encode(ssid).length>32){statusText.textContent='Wi-Fi 名称不能超过 32 字节。';return;}
+ if(passwordBytes!==0&&(passwordBytes<8||passwordBytes>64||(passwordBytes===64&&!/^[0-9a-f]{64}$/i.test(password)))){statusText.textContent='密码应为 8–63 字节，或 64 位十六进制密钥；开放网络留空。';return;}
+ button.disabled=true;submitted=true;statusText.textContent='正在保存并连接，请稍候…';
+ try{
+  const response=await fetch('/configure',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ssid,password})});
+  if(!response.ok)throw new Error(await response.text());
+  form.password.value='';
+  button.disabled=false;
+ }catch(error){statusText.textContent='提交失败，请确认仍连接设备热点后重试。';button.disabled=false;submitted=false;}
+});
+async function poll(){
+ if(done)return;
+ try{
+  const response=await fetch('/status',{cache:'no-store'}),state=await response.json();
+  if(state.state==='connected'){
+   done=true;button.disabled=true;statusText.textContent='已连接 Wi-Fi！设备 IP：'+state.ip+'\n设备热点将在 15 秒内关闭，请将手机切回原来的 Wi-Fi。以后开机会自动连接。';
+  }else if(state.state==='failed'){
+   button.disabled=false;statusText.textContent='连接失败（原因码 '+state.reason+'）。请检查 2.4 GHz Wi-Fi 名称、密码和信号后重新提交。';
+  }else if(state.state==='connecting'){
+   statusText.textContent='正在连接路由器并获取 IP，请稍候…';
+  }
+ }catch(error){if(submitted&&!done)statusText.textContent='与设备热点暂时断开，请重新连接该热点，再打开 http://192.168.4.1 查看结果。';}
+ if(!done)setTimeout(poll,1000);
+}
+poll();
+</script>
+</html>

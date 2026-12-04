@@ -10,7 +10,8 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 
 fn main() -> Result<(), Error> {
     dquic_esp_idf::initialize()?;
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().thread_stack_size(8192).build()?;
+    let runtime =
+        tokio::runtime::Builder::new_current_thread().enable_all().thread_stack_size(dquic_esp_idf::BLOCKING_TASK_STACK_SIZE).build()?;
     runtime.block_on(async {
         let sender = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
         let receiver = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
