@@ -120,7 +120,7 @@ impl RcvdRecords {
         // ACK assembly uses the path-local trigger as Largest Acknowledged. If a newer packet was
         // received while the ACK packet was being assembled, leave it pending for the next cycle.
         if self.largest_rcvd_packet.is_some_and(|(largest_rcvd, _)| largest_rcvd == largest_acked) {
-            self.largest_rcvd_packet = None;
+            // Retain the largest packet and its receive time for reordering detection and ACK delay.
             self.latest_rcvd_time = None;
             self.ack_immedietly = false;
             self.ack_eliciting_since_ack = 0;
