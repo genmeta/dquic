@@ -8,7 +8,7 @@ import json
 import os
 from pathlib import Path
 
-from ci import PEERS, TESTS, check_results
+from ci import PEERS, TESTS, check_results, selected_tests
 
 
 SYMBOLS = {"succeeded": "✅", "failed": "❌", "unsupported": "➖", "missing": "❓"}
@@ -39,7 +39,7 @@ def render_report(artifacts, run, jobs):
                     raise ValueError("result JSON exceeds 1 MiB")
                 rows, _ = check_results(json.loads(path.read_text()), client, server)
             except (OSError, ValueError, KeyError, TypeError) as error:
-                rows = [(name, "missing", "") for name in TESTS]
+                rows = [(name, "missing", "") for name in selected_tests(client, server)]
                 notes.append(f"{client} → {server}: Missing or invalid results ({text(error)}).")
             results = {}
             for name, status, details in rows:
@@ -54,10 +54,10 @@ def render_report(artifacts, run, jobs):
                          "| Test | dquic client | dquic server | Details |",
                          "| --- | --- | --- | --- |"])
         for name in TESTS:
-            entries = [direction[name] for direction in directions]
+            entries = [direction.get(name, (None, "")) for direction in directions]
             details = "; ".join(f"{role}: {detail}" for role, (_, detail) in
                                 zip(("client", "server"), entries) if detail)
-            sections.append(f"| {name} | {SYMBOLS[entries[0][0]]} | {SYMBOLS[entries[1][0]]} | {details} |")
+            sections.append(f"| {name} | {SYMBOLS.get(entries[0][0], '—')} | {SYMBOLS.get(entries[1][0], '—')} | {details} |")
         sections.extend(["", *notes, "", "</details>", ""])
 
     url = run["html_url"]
@@ -72,12 +72,15 @@ def render_report(artifacts, run, jobs):
     if checks:
         header.extend([" · ".join(checks), ""])
     return "\n".join([
-        *header, *table, "", "✅ passed · ❌ failed · ➖ unsupported · ❓ missing/unrun", "",
+        *header, *table, "", "✅ passed · ❌ failed · ➖ unsupported · ❓ missing/unrun · — not selected for this peer", "",
         *sections,
-        "Scope: QUIC v1 and the 13 selected scenarios in both directions. The endpoint supports "
+        f"Scope: QUIC v1 and the {len(TESTS)} selected scenarios in both directions, including explicit "
+        "key updates and HTTP/3 via h3x. The endpoint supports "
         "16 supplied certificates by default, including the Runner's nine-certificate chain. "
         "Certificate chains, names and signatures remain verified; ocsp-must-staple is disabled to permit missing OCSP.", "",
-        "Outside this matrix: Retry, resumption, 0-RTT, HTTP/3, QUIC v2, explicit key-update initiation, "
+        "MsQuic QNS does not expose HTTP/3, so its two http3 checks are not selected. "
+        "The other four peers run all 15 scenarios; MsQuic runs the remaining 14, for 148 required checks.", "",
+        "Outside this matrix: Retry, resumption, 0-RTT, QUIC v2, "
         "preferred-address migration and ECN. Performance measurements are not included in these counts.", "",
         f"[Full logs, packet captures and TLS key logs]({url}#artifacts) (retained for seven days).", "",
     ])

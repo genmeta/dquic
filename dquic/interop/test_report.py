@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from ci import TESTS
+from ci import selected_tests
 from report import PEERS, render_report
 
 
@@ -15,7 +15,7 @@ def write_results(root, peer, client, server, status="succeeded", details=""):
     directory = root / f"interop-results-{peer}"
     directory.mkdir(exist_ok=True)
     data = {"clients": [client], "servers": [server],
-            "results": [[{"name": name, "result": status, "details": details} for name in TESTS]],
+            "results": [[{"name": name, "result": status, "details": details} for name in selected_tests(client, server)]],
             "measurements": [[]]}
     path = directory / f"{server}_{client}.json"
     path.write_text(json.dumps(data))
@@ -33,7 +33,10 @@ class ReportCheck(unittest.TestCase):
                 {"name": "image", "conclusion": "success", "html_url": RUN["html_url"] + "/job/1"},
                 {"name": "interop (quic-go)", "conclusion": "success", "html_url": RUN["html_url"] + "/job/2"},
             ])
-        self.assertIn("130 passed · 0 failed · 0 unsupported · 0 missing", report)
+        self.assertIn("148 passed · 0 failed · 0 unsupported · 0 missing", report)
+        self.assertIn("| http3 | — | — |", report)
+        self.assertIn("| keyupdate | ✅ | ✅ |", report)
+        self.assertIn("HTTP/3 via h3x", report)
         self.assertIn("[image: success]", report)
         self.assertIn("/job/1", report)
         self.assertIn("[quic-go: success]", report)
@@ -47,7 +50,7 @@ class ReportCheck(unittest.TestCase):
             write_results(root, "msquic", "dquic", "msquic")
             write_results(root, "msquic", "msquic", "dquic")
             report = render_report(root, RUN, [])
-        self.assertIn("26 passed · 0 failed · 0 unsupported · 104 missing", report)
+        self.assertIn("28 passed · 0 failed · 0 unsupported · 120 missing", report)
         self.assertIn("dquic → msquic", report)
         self.assertIn("msquic → dquic", report)
         self.assertNotIn("nine-certificate chain beyond", report)
@@ -63,7 +66,7 @@ class ReportCheck(unittest.TestCase):
             data["results"][0][2]["result"] = None
             path.write_text(json.dumps(data))
             report = render_report(root, RUN, [])
-        self.assertIn("10 passed · 1 failed · 1 unsupported · 118 missing", report)
+        self.assertIn("12 passed · 1 failed · 1 unsupported · 134 missing", report)
         self.assertIn("❌", report)
         self.assertIn("➖", report)
         self.assertIn("❓", report)
@@ -82,7 +85,7 @@ class ReportCheck(unittest.TestCase):
                     data.pop("measurements")
                 path.write_text("{" if change == "invalid_json" else json.dumps(data))
                 report = render_report(root, RUN, [])
-                self.assertIn("0 passed · 0 failed · 0 unsupported · 130 missing", report)
+                self.assertIn("0 passed · 0 failed · 0 unsupported · 148 missing", report)
                 self.assertIn("Missing or invalid results", report)
 
     def test_untrusted_details_cannot_inject_markup_or_mentions(self):
@@ -106,7 +109,7 @@ class ReportCheck(unittest.TestCase):
                 entry["result"] = status
             path.write_text(json.dumps(data))
             report = render_report(root, RUN, [])
-        self.assertIn("10 passed · 0 failed · 0 unsupported · 120 missing", report)
+        self.assertIn("12 passed · 0 failed · 0 unsupported · 136 missing", report)
 
 
 if __name__ == "__main__":

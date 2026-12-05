@@ -14,9 +14,16 @@ TESTS = (
     "handshake", "transfer", "longrtt", "multiplexing", "blackhole",
     "amplificationlimit", "handshakeloss", "transferloss",
     "handshakecorruption", "transfercorruption", "ipv6", "rebind-port",
-    "rebind-addr",
+    "rebind-addr", "keyupdate", "http3",
 )
 MEASUREMENTS = ("goodput", "crosstraffic")
+
+
+def selected_tests(client, server):
+    # MsQuic's QNS entry point exits 127 for http3; its keyupdate is supported.
+    if "msquic" in (client, server):
+        return tuple(name for name in TESTS if name != "http3")
+    return TESTS
 
 
 def check_results(data, client, server, measurements=False):
@@ -25,7 +32,7 @@ def check_results(data, client, server, measurements=False):
         raise ValueError("result does not describe the requested client/server pair")
     rows = []
     for category, expected in (
-        ("results", TESTS),
+        ("results", selected_tests(client, server)),
         ("measurements", MEASUREMENTS if measurements else ()),
     ):
         groups = data[category]
@@ -72,7 +79,7 @@ def main():
     with (output / "images.json").open("w") as file:
         subprocess.run(["docker", "image", "inspect", "dquic-interop:local", *images], stdout=file, check=True)
 
-    tests = [*TESTS, *(MEASUREMENTS if args.measurements else ())]
+    tests = [*selected_tests("dquic", args.peer), *(MEASUREMENTS if args.measurements else ())]
     summary = [f"## dquic ↔ {args.peer}", "", "| Client | Server | Test | Result | Details |", "| --- | --- | --- | --- | --- |"]
     failed = False
     for client, server in (("dquic", args.peer), (args.peer, "dquic")):

@@ -1,6 +1,7 @@
 # QUIC Interop endpoint
 
-The `interop` example implements HTTP/0.9 over QUIC using `hq-interop` ALPN.
+The `interop` example implements HTTP/0.9 over QUIC using `hq-interop` ALPN and
+HTTP/3 using h3x and `h3` ALPN. It also initiates QUIC key updates.
 It shares dquic's connection and transport implementation. Its source, tests and
 container entry point live in this directory.
 See [validation results](VALIDATION.md) for completed checks and the
@@ -33,6 +34,17 @@ The default is disabled. `SSLKEYLOGFILE` alone does not enable logging.
 The example's `--keylog` flag calls this API; the container entry point enables
 it for Runner packet analysis. Key log files can decrypt captured traffic.
 
+`ArcConnection::update_keys()` initiates an update through the existing 1-RTT
+key state. It returns an error before handshake confirmation, or when a previous
+update has not yet been acknowledged. The `keyupdate` client calls it after
+reading the first 64 KiB of the response and continues the same download.
+The Runner uses `transfer` on the peer server for this scenario.
+
+The published `h3x` 0.8 crate and HTTP body helpers are dev dependencies for the
+example and its tests. The interop stream wrapper implements h3x's published
+qrecovery cancellation traits and delegates to native dquic streams. It needs
+no workspace dependency overrides.
+
 ## Build and test
 
 Run from the repository root:
@@ -46,13 +58,16 @@ cargo test -p qtls --features ocsp-must-staple --tests -- --test-threads=1
 
 The interop tests include a real loopback QUIC connection, binary file transfers
 over 128 streams, small receive windows, FIN handling and file root containment.
+They also cover a 3 MiB download with an explicit key update, concurrent HTTP/3
+downloads on one connection, empty files, HTTP errors, and a reset response that
+must leave only a `.part` file.
 The QUIC test omits OCSP by default and supplies a valid staple when
 `ocsp-must-staple` is enabled. These tests do not require Docker.
 
 ## Runner contract
 
 `ROLE` is `client` or `server`. Supported `TESTCASE` values are `handshake`,
-`transfer` and `multiconnect`; other values exit 127. Client errors exit 1;
+`transfer`, `multiconnect`, `keyupdate` and `http3`; other values exit 127. Client errors exit 1;
 completed downloads exit 0. The server keeps serving until stopped.
 
 The server loads `/certs/cert.pem` and `/certs/priv.key`, trusts `/certs/ca.pem`,
@@ -64,6 +79,9 @@ Duplicate basenames are rejected. URL paths are literal file paths; query
 strings and fragments are not supported.
 
 `handshake` and `transfer` use one connection per origin and concurrent streams.
+`keyupdate` and `http3` also share one connection per origin. HTTP/3 uses h3x's
+control and QPACK streams and streams file bodies without loading entire files.
+It advertises credit for three unidirectional streams with 64 KiB receive windows.
 `multiconnect` establishes a new connection for every file. Initial receive
 windows are 64 KiB per stream and 1 MiB per connection, with 32 initial
 bidirectional streams. Temporary sockets
@@ -134,8 +152,8 @@ Add the following member to the Runner's `implementations_quic.json`:
 Then run both directions from the Runner checkout:
 
 ```sh
-python3 run.py -s quic-go -c dquic -t handshake,transfer -n quic-go,dquic
-python3 run.py -s dquic -c quic-go -t handshake,transfer -n quic-go,dquic
+python3 run.py -s quic-go -c dquic -t handshake,transfer,keyupdate,http3 -n quic-go,dquic
+python3 run.py -s dquic -c quic-go -t handshake,transfer,keyupdate,http3 -n quic-go,dquic
 ```
 
 The endpoint base image provides `/setup.sh` and `/wait-for-it.sh`.
@@ -144,8 +162,8 @@ Server and client diagnostics are saved to `/logs/interop.log`.
 Set `RUST_LOG=debug` when diagnosing handshake or transport failures.
 
 Several Runner tests map to the endpoint's `transfer` behavior; supporting that
-behavior does not declare those tests passed. Retry, resumption, 0-RTT, HTTP/3,
-v2, explicit key-update initiation and preferred-address migration are not
+behavior does not declare those tests passed. Retry, resumption, 0-RTT,
+v2 and preferred-address migration are not
 implemented here. Version Negotiation responses are also not implemented.
 QLOGDIR export is not wired by this adapter. The Docker image
 and cross-implementation matrix run on Linux in the workflow below.
@@ -168,9 +186,14 @@ Each peer job runs both client/server directions through the official
 * `handshake`, `transfer`, `longrtt`, `multiplexing`, `blackhole`;
 * `amplificationlimit`, `handshakeloss`, `transferloss`;
 * `handshakecorruption`, `transfercorruption`, `ipv6`;
-* `rebind-port`, `rebind-addr`.
+* `rebind-port`, `rebind-addr`, `keyupdate`;
+* `http3` with quic-go, ngtcp2, quinn and aioquic, in both directions.
 
-All 130 selected checks must succeed. A failed, unsupported, missing, duplicate
+All 148 selected checks must succeed. MsQuic's official
+[QNS entry point](https://github.com/microsoft/msquic/blob/main/scripts/run_endpoint.sh)
+does not expose HTTP/3, so only its two `http3` checks are not selected; the report
+marks them with `—`. Its `keyupdate` checks remain required.
+A failed, unsupported, missing, duplicate
 or unrun result fails CI. Automatic conversion of failures to unsupported is
 disabled. The workspace regression runs with default features and with
 `dquic/ocsp-must-staple` enabled.
@@ -242,7 +265,7 @@ already exist. Add `--measurements` to include the performance checks.
 
 ## Functional coverage
 
-The report describes the HTTP/0.9 interop endpoint and its shared dquic stack.
+The report describes the HTTP/0.9 and HTTP/3 interop endpoint and its shared dquic stack.
 The latest completed results and limitations are recorded in
 [VALIDATION.md](VALIDATION.md).
 
@@ -256,11 +279,13 @@ The latest completed results and limitations are recorded in
 | Address validation and amplification limits with a nine-certificate chain | `amplificationlimit` |
 | Handshake and transfer under packet loss/corruption | four loss/corruption scenarios |
 | NAT port and address rebinding | `rebind-port`, `rebind-addr` |
+| Explicit key-update initiation and peer response | `keyupdate`, native key-authorization and 3 MiB transfer tests |
+| HTTP/3 via h3x, `h3` ALPN, concurrent streamed files | `http3` with four peers, native binary/empty-file and error tests |
 | Full TLS verification with up to 16 supplied certificates | native mutual-authentication, OCSP, invalid-chain and resource-limit regressions |
 | Optional NSS TLS key logging | native subprocess test and Runner packet analysis |
 
-The endpoint does not expose Retry, resumption, 0-RTT, HTTP/3, QUIC v2,
-explicit key-update initiation or preferred-address migration. ECN and native
+The endpoint does not expose Retry, resumption, 0-RTT, QUIC v2,
+or preferred-address migration. ECN and native
 STUN/Forward/hole-punching extensions are outside this standard-peer matrix.
 Throughput and TCP cross-traffic measurements require a separate manual run;
 correctness results do not provide hardware throughput measurements.

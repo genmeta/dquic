@@ -1,11 +1,144 @@
 use endpoint::http09;
 
+static QUIC_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[allow(dead_code)]
 mod endpoint {
     include!("main.rs");
 
     pub(super) async fn download(endpoint: &QuicEndpoint, authority: String, directory: &Path) -> Result<(), Error> {
-        download_files(endpoint, vec![Request::parse(&format!("https://{authority}/late.bin"))?], directory).await
+        download_files(endpoint, vec![Request::parse(&format!("https://{authority}/late.bin"))?], directory, "transfer").await
+    }
+
+    #[tokio::test]
+    async fn keyupdate_and_http3_transfer_binary_files_over_quic() {
+        use std::time::Duration;
+
+        use dquic::{Scope, qtls::PemObject};
+
+        let _guard = super::QUIC_TEST_LOCK.lock().await;
+        let root = std::env::temp_dir().join(format!("dquic-new-interop-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let payload: Vec<_> = (0..3 * 1024 * 1024).map(|n| (n % 251) as u8).collect();
+        for (name, length) in [
+            ("keyupdate.bin", payload.len()),
+            ("small.bin", 5 * 1024),
+            ("medium.bin", 10 * 1024),
+            ("large.bin", 500 * 1024),
+            ("empty.bin", 0),
+        ] {
+            std::fs::write(root.join(name), &payload[..length]).unwrap();
+        }
+        RootCerts::set([CertificateDer::from_pem_slice(include_bytes!("../../qtls/tests/keychain/localhost/ca.cert")).unwrap()]).unwrap();
+        NameService::add(Arc::new(SystemDNS));
+        let server_socket = Dock::global().ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
+        let client_socket = Dock::global().ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
+        let client_address = client_socket.socket().address();
+        ArcAddrBook::global().add_sock_addr(client_address);
+        let authority = format!("localhost:{}", server_socket.socket().address().port());
+        for testcase in ["keyupdate", "http3"] {
+            let identity = Endpoint::new(
+                "localhost",
+                vec![CertificateDer::from_pem_slice(include_bytes!("../../qtls/tests/keychain/localhost/server.cert")).unwrap()],
+                PrivateKeyDer::from_pem_slice(include_bytes!("../../qtls/tests/keychain/localhost/server.key")).unwrap(),
+                if cfg!(feature = "ocsp-must-staple") {
+                    include_bytes!("../../qtls/tests/keychain/localhost/server.ocsp").to_vec()
+                } else {
+                    Vec::new()
+                },
+            )
+            .unwrap();
+            let mut server: QuicEndpoint = identity.into();
+            configure(&mut server, Role::Server, false, testcase).unwrap();
+            let (accepted, mut incoming) = tokio::sync::mpsc::unbounded_channel();
+            server
+                .listen(Scope::Loopback, move |connection| {
+                    accepted.send(connection).unwrap();
+                })
+                .unwrap();
+            let mut client = QuicEndpoint::anonymous();
+            configure(&mut client, Role::Client, false, testcase).unwrap();
+            client.set_parameters(Role::Client, ParameterId::InitialMaxData, 64 * 1024_u32).unwrap();
+            client.set_parameters(Role::Client, ParameterId::InitialMaxStreamDataBidiLocal, 16 * 1024_u32).unwrap();
+            let directory = root.join(testcase);
+            std::fs::create_dir_all(&directory).unwrap();
+            let names = if testcase == "keyupdate" {
+                vec!["keyupdate.bin"]
+            } else {
+                vec!["small.bin", "medium.bin", "large.bin", "empty.bin"]
+            };
+            let requests = names.iter().map(|name| Request::parse(&format!("https://{authority}/{name}")).unwrap()).collect();
+            tokio::time::timeout(Duration::from_secs(30), async {
+                let serve = async {
+                    let (_, _, native) = incoming.recv().await.unwrap();
+                    assert_eq!(
+                        native.alpn(),
+                        if testcase == "http3" {
+                            h3x::ALPN
+                        } else {
+                            http09::ALPN
+                        }
+                    );
+                    if testcase == "http3" {
+                        http3::serve(native, Arc::new(root.clone())).await.unwrap();
+                    } else {
+                        serve_connection(native, Arc::new(root.clone())).await;
+                    }
+                };
+                let download = download_files(&client, requests, &directory, testcase);
+                let ((), result) = tokio::join!(serve, download);
+                result.unwrap();
+            })
+            .await
+            .expect("new interop scenarios must complete with small receive windows");
+            for name in names {
+                assert_eq!(std::fs::read(directory.join(name)).unwrap(), std::fs::read(root.join(name)).unwrap());
+                assert!(!directory.join(format!("{name}.part")).exists());
+            }
+            assert!(incoming.try_recv().is_err(), "all requests must share one connection");
+            if testcase == "http3" {
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    let serve = async {
+                        let (_, _, native) = incoming.recv().await.unwrap();
+                        http3::serve(native, Arc::new(root.clone())).await.unwrap();
+                    };
+                    let requests = vec![Request::parse(&format!("https://{authority}/missing.bin")).unwrap()];
+                    let ((), result) = tokio::join!(serve, download_files(&client, requests, &directory, testcase));
+                    assert!(result.unwrap_err().to_string().contains("404"));
+                })
+                .await
+                .expect("HTTP/3 failures must finish");
+                assert!(!directory.join("missing.bin").exists());
+
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+                    let serve = async {
+                        let (_, _, native) = incoming.recv().await.unwrap();
+                        let h3 = http3::connection(native.clone(), h3x::Role::Server).unwrap();
+                        let (_, (mut reader, mut writer)) = native.accept_bi_stream().await.unwrap();
+                        reader.read_to_end(&mut Vec::new()).await.unwrap();
+                        // A 200 HEADERS frame and DATA, followed by RESET instead of FIN.
+                        writer.write_all(b"\x01\x03\x00\x00\xd9\x00\x03abc").await.unwrap();
+                        writer.flush().await.unwrap();
+                        dquic::CancelStream::cancel(&mut writer, h3x::ErrorCode::RequestCancelled.as_u64());
+                        let _ = native.accept_bi_stream().await;
+                        drop(h3);
+                    };
+                    let requests = vec![Request::parse(&format!("https://{authority}/reset.bin")).unwrap()];
+                    let ((), result) = tokio::join!(serve, download_files(&client, requests, &directory, testcase));
+                    assert!(result.is_err(), "a reset response must fail the download");
+                })
+                .await
+                .expect("a reset HTTP/3 response must terminate the client");
+                assert!(!directory.join("reset.bin").exists());
+                assert!(directory.join("reset.bin.part").exists());
+            }
+            ServerRegistry::global().remove("localhost");
+        }
+        ArcAddrBook::global().del_sock_addr(client_address);
+        drop((server_socket, client_socket));
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
 
@@ -70,7 +203,7 @@ async fn files_are_transferred_concurrently_with_fin_and_binary_contents() {
             let mut output = Vec::new();
             let (sent, received) = tokio::join!(
                 http09::serve(server_read, server_write, &root),
-                http09::download(client_read, client_write, "/payload.bin", &mut output),
+                http09::download(client_read, client_write, "/payload.bin", &mut output, None),
             );
             assert_eq!(sent.unwrap(), expected.len() as u64);
             assert_eq!(received.unwrap(), expected.len() as u64);
@@ -103,6 +236,7 @@ async fn symlinks_cannot_escape_the_file_root() {
 
 #[tokio::test]
 async fn quic_http09_transfers_with_small_windows() {
+    let _guard = QUIC_TEST_LOCK.lock().await;
     use std::{
         sync::{
             Arc,
@@ -175,7 +309,7 @@ async fn quic_http09_transfers_with_small_windows() {
                 let expected = payload.clone();
                 tasks.spawn(async move {
                     let mut output = Vec::new();
-                    let bytes = http09::download(reader, writer, "/payload.bin", &mut output).await.unwrap();
+                    let bytes = http09::download(reader, writer, "/payload.bin", &mut output, None).await.unwrap();
                     assert_eq!(bytes, expected.len() as u64);
                     assert_eq!(output, expected);
                 });
