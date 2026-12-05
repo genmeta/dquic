@@ -74,8 +74,8 @@ jobs:
             qprotocol
             qcongestion
             qrecovery
-            qtransport
             qtraversal
+            qtransport
             qconnection
             dquic
           )

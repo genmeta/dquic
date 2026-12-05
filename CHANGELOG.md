@@ -2,10 +2,72 @@
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-05
+
+### Added
+
+- Add ESP-IDF UDP support, smaller TLS and recovery memory budgets, and
+  ESP32-C3/C6 examples for QUIC echo, Wi-Fi provisioning, and h3x HTTP/3 lamp
+  control; see [the ESP-IDF guide](dquic/esp-idf/README.md).
+- Add an HTTP/0.9 QUIC interoperability endpoint and CI coverage against
+  quic-go, ngtcp2, MsQuic, Quinn, and aioquic, with per-scenario reports.
+- Add concurrent endpoint resolution and publication through `qdns::Service`
+  and `NameService`. Sources are registered explicitly with `NameService::add`;
+  use `NameService::get` to take a snapshot of the registered backends.
+- Add runtime TLS key logging through `QuicEndpoint::set_keylog` and the
+  corresponding `qtls` client/server APIs.
+
 ### Changed
 
 - Rename `qresolve` to `qdns` to cover both name resolution (`Resolve`) and
   endpoint publication (`Publish`). Use `qdns` or the `dquic::qdns` re-export.
+- Replace the previous resolver registry and HTTP source variants with
+  `NameService`, `Service`, and `Source::Doh`. System DNS is opt-in and supports
+  service names, numeric ports, and explicit address-family selection.
+- Rework socket ownership around `Dock::use_socket` and `ephemeral_socket`;
+  configure STUN nodes separately with `bootstrap4` and `bootstrap6`. Address
+  publication and candidate discovery follow socket and bootstrap changes.
+- Allow UDP binding by interface index, including index zero for system routing,
+  and enable Linux/Android GSO/GRO through the default `udp_offload_opt` feature,
+  replacing `gso`.
+- Rework connection progress, packet spaces, key management, path validation,
+  stream scheduling, and recovery journals. Affected crates move to new minor
+  versions for the public API and shared-type changes.
+- Allow missing OCSP staples by default; enable `ocsp-must-staple` to require
+  them for all certificates. Certificate verification and validation of supplied
+  OCSP responses remain enabled in both modes.
+- Use `qrustls =0.23.46` and updated PKIX verification dependencies. Non-ESP
+  builds support up to 16 supplied certificates within the TLS resource limits.
+
+### Fixed
+
+- Preserve the largest received packet after sending an ACK, apply the peer's
+  ACK delay exponent, and coordinate anti-amplification credit with recovery.
+- Recycle failed UDP sockets, withdraw their routes and addresses, and wake
+  pending receivers when a socket closes.
+- Wait for connection shutdown in clients and release transport resources after
+  termination, including cancelled connection attempts.
+- Correct long-chain and OCSP verification, and handle temporary ESP-IDF UDP
+  transmit-buffer exhaustion without discarding the pending datagrams.
+
+### Published crates
+
+- `qtls` v0.2.0
+- `qbase` v0.8.0
+- `qdatagram` v0.8.0
+- `qevent` v0.8.0
+- `qdns` v0.9.0 (first release under the new name)
+- `qudp` v0.9.0
+- `qprotocol` v0.8.0
+- `qcongestion` v0.8.0
+- `qrecovery` v0.8.0
+- `qtraversal` v0.9.0
+- `qtransport` v0.2.0
+- `qconnection` v0.10.0
+- `dquic` v0.9.0
+
+`qmacro` remains on v0.6.0. The standalone `dquic-esp-idf` example is not
+published to crates.io.
 
 ## [0.8.1] - 2026-10-12
 
