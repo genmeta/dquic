@@ -2,6 +2,8 @@
 mod opening;
 #[path = "../support/path.rs"]
 mod path_fixture;
+#[path = "../support/paths.rs"]
+mod paths_fixture;
 use std::{
     sync::{
         Arc,
@@ -41,7 +43,7 @@ use crate::{
     *,
 };
 
-/// Test wiring for packet components; application connections only retain streams.
+/// Test wiring for packet components.
 pub(crate) struct Transport {
     pub(crate) data: Arc<DataSpace>,
     pub(crate) parameters: ArcParameters,
@@ -181,9 +183,8 @@ pub(crate) fn pair(limits: u32) -> [(ArcConnection, Arc<Transport>, Arc<Path>); 
         .zip(summaries)
         .map(|(transport, summary)| {
             let path = path(&transport, 0);
-            let terminator = qtransport::terminate::ArcTerminator::no_error();
-            terminator.register(Arc::new(transport.data.streams.clone()));
-            let conn = ArcConnection::new(summary.alpn.unwrap(), transport.data.streams.clone(), terminator);
+            let paths = paths_fixture::paths(&transport.data, transport.parameters.role());
+            let conn = ArcConnection::new(summary.alpn.unwrap(), transport.data.clone(), paths);
             (conn, transport, path)
         })
         .collect::<Vec<_>>()
@@ -652,9 +653,8 @@ async fn router_and_receive_deliver_streams_and_keep_close_receiving() {
 
     use crate::router::QuicRouter;
     let [(client, ct, cp), (_old_server, st, sp)] = pair(2);
-    let close = qtransport::terminate::ArcTerminator::no_error();
-    close.register(Arc::new(st.data.streams.clone()));
-    let server = ArcConnection::new(Bytes::from_static(b"h3"), st.data.streams.clone(), close.clone());
+    let paths = paths_fixture::paths(&st.data, st.parameters.role());
+    let server = ArcConnection::new(Bytes::from_static(b"h3"), st.data.clone(), paths);
     let close_seen = qbase::ArcReceiving::default();
     let close_sink = close_seen.clone();
     let streams_seen = Arc::new(AtomicUsize::new(0));
@@ -1066,11 +1066,11 @@ async fn close_fails_business_apis_and_preserves_data_keys() {
 
 #[tokio::test(start_paused = true)]
 async fn peer_key_update_is_authenticated_before_installing_and_old_keys_expire() {
-    let [(_client, ct, cp), (_server, st, sp)] = pair(1);
+    let [(client, ct, cp), (_server, st, sp)] = pair(1);
     let old = ping(&keys(&ct), 0);
     let later_old = ping(&keys(&ct), 1);
     keys(&ct).on_ack(0);
-    keys(&ct).update().unwrap();
+    client.update_keys().unwrap();
     let next = ping(&keys(&ct), 2);
     let mut forged = next.clone();
     let index = forged.len() - 1;

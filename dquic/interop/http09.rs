@@ -4,7 +4,7 @@ use std::{
 };
 
 use dquic::{
-    StreamError,
+    ArcConnection, StreamError,
     qbase::error::{Error, ErrorKind},
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -54,13 +54,7 @@ pub(crate) async fn serve(reader: impl AsyncRead + Unpin, mut writer: impl Async
         .and_then(|request| request.strip_prefix("GET "))
         .and_then(|path| path.strip_suffix("\r\n"))
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "expected GET /path followed by CRLF and FIN"))?;
-    let relative = relative_path(path)?;
-    let root = tokio::fs::canonicalize(root).await?;
-    let file = tokio::fs::canonicalize(root.join(relative)).await?;
-    if !file.starts_with(&root) {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "request escapes the file root"));
-    }
-    let mut file = tokio::fs::File::open(file).await?;
+    let mut file = open_file(path, root).await?;
     let bytes = tokio::io::copy(&mut file, &mut writer).await?;
     // copy() flushes the body; the peer may close normally after reading FIN.
     if let Err(error) = writer.shutdown().await
@@ -76,12 +70,29 @@ pub(crate) async fn download(
     mut writer: impl AsyncWrite + Unpin,
     path: &str,
     mut output: impl AsyncWrite + Unpin,
+    key_update: Option<&ArcConnection>,
 ) -> io::Result<u64> {
     writer.write_all(format!("GET {path}\r\n").as_bytes()).await?;
     writer.shutdown().await?;
-    let bytes = tokio::io::copy(&mut reader, &mut output).await?;
+    let mut bytes = 0;
+    if let Some(connection) = key_update {
+        bytes = tokio::io::copy(&mut (&mut reader).take(64 * 1024), &mut output).await?;
+        connection.update_keys().map_err(io::Error::other)?;
+        eprintln!("Initiated key update after {bytes} response bytes");
+    }
+    bytes += tokio::io::copy(&mut reader, &mut output).await?;
     output.flush().await?;
     Ok(bytes)
+}
+
+pub(crate) async fn open_file(path: &str, root: &Path) -> io::Result<tokio::fs::File> {
+    let relative = relative_path(path)?;
+    let root = tokio::fs::canonicalize(root).await?;
+    let file = tokio::fs::canonicalize(root.join(relative)).await?;
+    if !file.starts_with(&root) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "request escapes the file root"));
+    }
+    tokio::fs::File::open(file).await
 }
 
 fn relative_path(path: &str) -> io::Result<PathBuf> {

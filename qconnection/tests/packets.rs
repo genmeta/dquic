@@ -312,12 +312,13 @@ async fn close_at_client_stage(wait: ClientWait) {
         assert!(delivery.await.unwrap().is_err());
     }
     assert!(tls.read_keys().await.is_err());
+    // An established connection now owns Paths until its last handle is released.
+    drop(connection);
     common::drop_paths_and_wait(paths).await;
     assert!(handshake.keys.get().is_err());
     assert!(handshake.crypto.writer().write(&[]).await.is_err());
     assert!(!route_exists(&router, cid).await);
     QuicProtocol::global().unregister(local, &socket);
-    drop(connection);
 }
 
 #[tokio::test(start_paused = true)]

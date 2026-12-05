@@ -370,3 +370,32 @@ records failures and missing data as such, and its TLS note reflects the
 published long-chain support. See the [functional coverage table](README.md#functional-coverage)
 for the relation between scenarios and endpoint functions. Optional throughput
 measurements and endpoint features outside the matrix are listed separately.
+
+### Explicit key updates and HTTP/3 (2026-12-05)
+
+The endpoint now accepts `keyupdate` and `http3`. `ArcConnection::update_keys()`
+uses the Data space's existing key state and preserves handshake-confirmation
+and current-generation ACK requirements. The keyupdate client initiates the
+update after the first 64 KiB of the response. HTTP/3 uses the published h3x 0.8
+crate, negotiates `h3`, and streams concurrent file responses on one connection.
+
+The required matrix grows from 130 to 148 checks: both keyupdate directions for
+all five peers and both HTTP/3 directions for quic-go, ngtcp2, quinn and aioquic.
+The official [MsQuic QNS entry point](https://github.com/microsoft/msquic/blob/main/scripts/run_endpoint.sh)
+accepts `keyupdate` but exits 127 for `http3`; its two HTTP/3 checks are explicitly
+not selected and are displayed as `—`. Failure, unsupported and missing results
+still fail every selected check.
+
+On macOS, the complete default workspace passed 1058 tests and doctests, with
+eight ignored. The `dquic/ocsp-must-staple` workspace passed 1058, with eight
+ignored. The native endpoint tests cover a 3 MiB download with an initiated key
+update, concurrent 5 KiB, 10 KiB, 500 KiB and empty HTTP/3 files, small receive
+windows, binary content, a single connection per origin, HTTP errors and a
+reset response that must not be renamed from `.part`. Additional tests cover
+key-update authorization, authenticated peer key updates, file-root containment
+and HTTP method/path validation. All 14 Python report/CI checks, six comment
+checks, workspace formatting and affected-crate Clippy with warnings denied passed.
+
+These are native results. No new cross-implementation Docker result is claimed:
+Docker is unavailable on this host. The 148-check Linux Runner matrix remains
+to be executed by the interop workflow; earlier 130-check runs above are historical.
