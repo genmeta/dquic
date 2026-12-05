@@ -370,3 +370,77 @@ records failures and missing data as such, and its TLS note reflects the
 published long-chain support. See the [functional coverage table](README.md#functional-coverage)
 for the relation between scenarios and endpoint functions. Optional throughput
 measurements and endpoint features outside the matrix are listed separately.
+
+### Explicit key updates and HTTP/3 (2026-12-05)
+
+The endpoint now accepts `keyupdate` and `http3`. `ArcConnection::update_keys()`
+uses the Data space's existing key state and preserves handshake-confirmation
+and current-generation ACK requirements. The keyupdate client initiates the
+update after the first 64 KiB of the response. HTTP/3 uses the published h3x 0.8
+crate, negotiates `h3`, and streams concurrent file responses on one connection.
+
+The required matrix grows from 130 to 148 checks: both keyupdate directions for
+all five peers and both HTTP/3 directions for quic-go, ngtcp2, quinn and aioquic.
+The official [MsQuic QNS entry point](https://github.com/microsoft/msquic/blob/main/scripts/run_endpoint.sh)
+accepts `keyupdate` but exits 127 for `http3`; its two HTTP/3 checks are explicitly
+not selected and are displayed as `—`. Failure, unsupported and missing results
+still fail every selected check.
+
+On macOS, the complete default workspace passed 1058 tests and doctests, with
+eight ignored. The `dquic/ocsp-must-staple` workspace passed 1058, with eight
+ignored. The native endpoint tests cover a 3 MiB download with an initiated key
+update, concurrent 5 KiB, 10 KiB, 500 KiB and empty HTTP/3 files, small receive
+windows, binary content, a single connection per origin, HTTP errors and a
+reset response that must not be renamed from `.part`. Additional tests cover
+key-update authorization, authenticated peer key updates, file-root containment
+and HTTP method/path validation. All 14 Python report/CI checks, six comment
+checks, workspace formatting and affected-crate Clippy with warnings denied passed.
+
+These are native results. No new cross-implementation Docker result is claimed:
+Docker is unavailable on this host. The 148-check Linux Runner matrix remains
+to be executed by the interop workflow; earlier 130-check runs above are historical.
+
+### Container entrypoint and handshake liveness (2026-12-06)
+
+[Run 47540313338](https://github.com/genmeta/dquic/actions/runs/47540313338)
+tested `66a836eff940e4de693f85773cdc9d5f713a6a64`. Image creation and workspace
+regressions passed. The Runner reported 133 successes, 13 unsupported results
+and two failures, making all five peer jobs fail their strict result checks.
+
+The container's `run_endpoint.sh` guard still accepted only `handshake`,
+`transfer` and `multiconnect`. It rejected `keyupdate` and `http3` with exit 127
+before starting the Rust endpoint. This accounts for all 13 unsupported checks:
+five dquic-client keyupdate checks and eight HTTP/3 checks. The guard now accepts
+both new cases. A Python regression executes the actual guard before container
+network setup, verifying supported cases and rejection of unknown/missing cases.
+Both new cases failed that regression before the guard correction.
+
+The other failures were dquic-client/ngtcp2-server `handshakecorruption` and
+dquic-client/quinn-server `handshakeloss`. Endpoint logs and packet captures
+show Initial ACKs continuing while ServerHello delivery is lost or corrupted;
+the client then aborts with `no acknowledgment after 7 PTOs`. The failure check
+used the same counter as exponential backoff. Client Initial ACKs deliberately
+preserve that backoff before address validation, as specified in
+[RFC 9002 section 6.2.1](https://www.rfc-editor.org/rfc/rfc9002.html#section-6.2.1).
+
+Path failure now requires both more than six PTO expirations and at least
+16 seconds in the current recovery window. Only the RFC backoff counter is
+retained, with a timestamp recorded when recovery is first armed. Eligible ACK
+progress and epoch retirement reset both; client Initial ACKs before address
+validation, duplicate ACKs and outgoing probes do not extend the window. The
+elapsed-time condition is checked on every recovery tick, including between PTO
+deadlines. This is separate from the negotiated connection idle timer, which
+still restarts on successfully processed packets per
+[RFC 9000 section 10.1](https://www.rfc-editor.org/rfc/rfc9000.html#section-10.1).
+
+Native regressions failed before adding the minimum duration and now verify
+survival before 16 seconds, expiry at the bound with or without fresh Initial
+ACKs, seven-PTO recovery on slow RTTs, and a new window after validated ACK
+progress. All 42 congestion checks pass. The full native workspace passes
+1061 tests/doctests with eight ignored under each OCSP policy. Formatting,
+whitespace checks and Clippy for the affected crates with warnings denied pass.
+The earlier entrypoint/report validation also passed 16 Python checks, six
+PR-comment checks and shell syntax checks.
+
+The fixed 148-check Docker matrix has not been rerun on this host; Docker is
+unavailable. These changes still require a fresh Linux Runner execution.

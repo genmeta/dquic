@@ -1640,7 +1640,7 @@ async fn collection_reports_unanswered_probes_as_an_io_timeout() {
         tokio::time::advance(deadline.saturating_duration_since(tokio::time::Instant::now())).await;
         path.cc.do_tick().unwrap();
     }
-    let deadline = sent_at + path.cc.get_pto(Epoch::Initial);
+    let deadline = (sent_at + path.cc.get_pto(Epoch::Initial)).max(sent_at + Duration::from_secs(16));
     tokio::time::advance(deadline.saturating_duration_since(tokio::time::Instant::now())).await;
     let mut datagrams = [Datagram::default()];
     let mut frames = Vec::new();
