@@ -40,10 +40,8 @@ no sibling checkout or Git dependency is required. Test certificates needed by
 each crate are included under that crate's `tests/keychain/` directory. These are
 public test fixtures, not credentials for deployment.
 
-The standalone `dquic/esp-idf` workspace is not published and will move to h3x
-later. Its sibling h3x dependency requirements and separate `Cargo.lock` will be
-updated as part of that migration, outside this release. The main workspace
-does not require h3x.
+The standalone ESP-IDF examples have moved to h3x. The main workspace does not
+require h3x.
 
 ## CI authentication
 
