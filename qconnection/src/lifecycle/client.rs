@@ -120,17 +120,7 @@ pub async fn client_growing(
                 (
                     summary.local,
                     remote_authority,
-                    qtransport::ArcConnection::new(summary.alpn.unwrap_or_default(), data_space.streams.clone(), terminator.clone())
-                        .with_path_observer({
-                            let paths = Arc::downgrade(&paths);
-                            move |visit| {
-                                if let Some(paths) = paths.upgrade() {
-                                    for path in paths.entries.lock().unwrap().values() {
-                                        visit(path);
-                                    }
-                                }
-                            }
-                        }),
+                    qtransport::ArcConnection::new(summary.alpn.unwrap_or_default(), data_space, paths.clone()),
                 ),
                 hs_done,
                 puncher,
