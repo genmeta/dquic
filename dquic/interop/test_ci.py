@@ -6,14 +6,14 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from ci import MEASUREMENTS, TESTS, check_results, main
+from ci import MEASUREMENTS, TESTS, check_results, main, selected_tests
 
 
-def result(measurements=False):
+def result(measurements=False, client="dquic", server="quic-go"):
     return {
-        "clients": ["dquic"],
-        "servers": ["quic-go"],
-        "results": [[{"name": name, "result": "succeeded"} for name in TESTS]],
+        "clients": [client],
+        "servers": [server],
+        "results": [[{"name": name, "result": "succeeded"} for name in selected_tests(client, server)]],
         "measurements": [[
             {"name": name, "result": "succeeded", "details": "9500 kbps"}
             for name in (MEASUREMENTS if measurements else ())
@@ -22,10 +22,34 @@ def result(measurements=False):
 
 
 class ResultCheck(unittest.TestCase):
+    def test_keyupdate_and_http3_are_required_and_cannot_be_unsupported(self):
+        for name in ("keyupdate", "http3"):
+            with self.subTest(name=name):
+                self.assertIn(name, TESTS)
+                data = result()
+                data["results"][0] = [entry for entry in data["results"][0] if entry["name"] != name]
+                with self.assertRaises(ValueError):
+                    check_results(data, "dquic", "quic-go")
+                data["results"][0].append({"name": name, "result": "unsupported"})
+                _, passed = check_results(data, "dquic", "quic-go")
+                self.assertFalse(passed)
+
     def test_complete_matrix(self):
         rows, passed = check_results(result(), "dquic", "quic-go")
         self.assertEqual(len(rows), len(TESTS))
         self.assertTrue(passed)
+
+    def test_msquic_excludes_only_http3_in_both_directions(self):
+        for client, server in (("dquic", "msquic"), ("msquic", "dquic")):
+            with self.subTest(client=client, server=server):
+                self.assertEqual(set(selected_tests(client, server)), set(TESTS) - {"http3"})
+                data = result(client=client, server=server)
+                rows, passed = check_results(data, client, server)
+                self.assertTrue(passed)
+                self.assertEqual(len(rows), 14)
+                data["results"][0].append({"name": "http3", "result": "succeeded"})
+                with self.assertRaises(ValueError):
+                    check_results(data, client, server)
 
     def test_wrong_direction_is_rejected(self):
         with self.assertRaises(ValueError):
@@ -69,8 +93,8 @@ class ResultCheck(unittest.TestCase):
                 client = command[command.index("-c") + 1]
                 server = command[command.index("-s") + 1]
                 waits[server] = options.get("env", {}).get("INTEROP_WAIT_FOR_SERVER")
-                data = result()
-                data.update(clients=[client], servers=[server])
+                self.assertEqual(set(command[command.index("-t") + 1].split(",")), set(TESTS) - {"http3"})
+                data = result(client=client, server=server)
                 Path(command[command.index("-j") + 1]).write_text(json.dumps(data))
             return subprocess.CompletedProcess(command, 0)
 

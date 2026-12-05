@@ -16,6 +16,7 @@ use tokio::time::{Duration, Instant};
 mod common;
 mod congestion {
     mod handshake_retirement;
+    mod pto_timeout;
 }
 
 fn amplification_controller(feedback: Arc<dyn Resend>) -> (ArcCC, ArcValidation) {
@@ -404,20 +405,19 @@ async fn packet_threshold_survives_removing_the_queue_front() {
 #[tokio::test(start_paused = true)]
 async fn one_way_receive_traffic_cannot_starve_pto() {
     let cc = controller();
+    cc.do_tick().unwrap();
     let sent_at = Instant::now();
     cc.on_pkt_sent(Epoch::Data, 0, true, MSS, true, None);
     for pn in 1..=7 {
         cc.on_pkt_rcvd(Epoch::Data, pn, true);
         let deadline = sent_at + cc.get_pto(Epoch::Data);
         tokio::time::advance(deadline.saturating_duration_since(Instant::now())).await;
-        let result = cc.do_tick();
-        if pn < 7 {
-            result.unwrap();
-        } else {
-            assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
-        }
+        cc.do_tick().unwrap();
         assert_eq!(cc.need_send_ack_eliciting(Epoch::Data), pn as usize);
     }
+    tokio::time::advance(sent_at + Duration::from_secs(16) - Instant::now()).await;
+    cc.on_pkt_rcvd(Epoch::Data, 8, true);
+    assert_eq!(cc.do_tick().unwrap_err().kind(), std::io::ErrorKind::TimedOut);
 }
 
 #[tokio::test(start_paused = true)]
@@ -425,6 +425,8 @@ async fn ack_ranges_keep_healthy_path_alive_while_other_path_times_out() {
     let recovered = Arc::new(Mutex::new(Vec::new()));
     let healthy = controller_with_feedback(Arc::new(RecordingFeedback(recovered.clone())));
     let black_holed = controller();
+    healthy.do_tick().unwrap();
+    black_holed.do_tick().unwrap();
     let sent_at = Instant::now();
     healthy.on_pkt_sent(Epoch::Data, 8, true, MSS, true, None);
     black_holed.on_pkt_sent(Epoch::Data, 9, true, MSS, true, None);
@@ -440,14 +442,12 @@ async fn ack_ranges_keep_healthy_path_alive_while_other_path_times_out() {
         healthy.do_tick().unwrap();
         assert_eq!(healthy.need_send_ack_eliciting(Epoch::Data), 0);
         assert_eq!(healthy.get_pto(Epoch::Data), healthy.pto_base(Epoch::Data));
-        let result = black_holed.do_tick();
-        if timeout_count < 7 {
-            result.unwrap();
-        } else {
-            assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
-        }
+        black_holed.do_tick().unwrap();
     }
     assert_eq!(black_holed.need_send_ack_eliciting(Epoch::Data), 7);
+    tokio::time::advance(sent_at + Duration::from_secs(16) - Instant::now()).await;
+    healthy.do_tick().unwrap();
+    assert_eq!(black_holed.do_tick().unwrap_err().kind(), std::io::ErrorKind::TimedOut);
     healthy.on_path_lost();
     assert!(recovered.lock().unwrap().is_empty(), "all ACK ranges must clear the healthy path");
 }

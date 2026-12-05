@@ -2,7 +2,7 @@
 set -euo pipefail
 
 case "${TESTCASE:-}" in
-    handshake|transfer|multiconnect) ;;
+    handshake|transfer|multiconnect|keyupdate|http3) ;;
     *) exit 127 ;;
 esac
 

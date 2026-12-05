@@ -21,8 +21,9 @@ use crate::{
 
 const INIT_CWND: usize = MSS * 10;
 const PACKET_THRESHOLD: usize = 3;
-// Report path failure when the PTO count exceeds this limit.
+// Bound recovery by both the PTO backoff count and a minimum elapsed time.
 const MAX_PTO_COUNT: u32 = 6;
+const MIN_PTO_TIMEOUT: Duration = Duration::from_secs(16);
 const TICK_INTERVAL: Duration = Duration::from_millis(10);
 
 /// Imple RFC 9002 Appendix A. Loss Recovery
@@ -32,9 +33,10 @@ pub struct CongestionController {
     // The Round-Trip Time (RTT) estimator.
     rtt: ArcRtt,
     loss_detection_timer: Option<Instant>,
-    // The number of times a PTO has been sent without receiving an acknowledgment.
-    // Use to pto backoff
+    // Exponential backoff is preserved across Initial ACKs before address validation.
     pto_count: u32,
+    // Start of this recovery window; reset alongside the PTO backoff.
+    pto_since: Option<Instant>,
     max_ack_delay: Duration,
     packet_spaces: [PacketSpace; Epoch::count()],
     discarded_epochs: [bool; Epoch::count()],
@@ -77,6 +79,7 @@ impl CongestionController {
             rtt: ArcRtt::new(),
             loss_detection_timer: None,
             pto_count: 0,
+            pto_since: None,
             max_ack_delay,
             packet_spaces: [
                 PacketSpace::with_epoch(Epoch::Initial, Duration::ZERO),
@@ -227,6 +230,7 @@ impl CongestionController {
 
         if self.peer_completed_address_validation() {
             self.pto_count = 0;
+            self.pto_since = None;
         }
         self.set_loss_detection_timer();
     }
@@ -271,6 +275,9 @@ impl CongestionController {
         }
 
         self.loss_detection_timer = self.get_pto_time_and_epoch().map(|(timeout, _)| timeout);
+        if self.loss_detection_timer.is_some() {
+            self.pto_since.get_or_insert(Instant::now());
+        }
     }
 
     // A.9. On Timeout
@@ -301,7 +308,7 @@ impl CongestionController {
     ///
     ///   pto_count++
     ///   SetLossDetectionTimer()
-    fn on_loss_detection_timeout(&mut self, peer_validated: bool) -> u32 {
+    fn on_loss_detection_timeout(&mut self, peer_validated: bool) {
         if let Some((_, epoch)) = self.get_loss_time_and_epoch() {
             let mut loss_pns =
                 self.packet_spaces[epoch].detect_lost_packets(self.rtt.loss_delay(), PACKET_THRESHOLD, &mut self.algorithm).peekable();
@@ -314,7 +321,7 @@ impl CongestionController {
                 }
             }
             self.set_loss_detection_timer();
-            return self.pto_count;
+            return;
         }
 
         if self.no_ack_eliciting_in_flight() {
@@ -339,7 +346,6 @@ impl CongestionController {
 
         self.pto_count += 1;
         self.set_loss_detection_timer();
-        self.pto_count
     }
 
     /// GetLossTimeAndSpace():
@@ -483,6 +489,7 @@ impl CongestionController {
         self.need_send_ack_eliciting_packets[epoch] = 0;
         self.loss_detection_timer = None;
         self.pto_count = 0;
+        self.pto_since = None;
         self.set_loss_detection_timer();
     }
 
@@ -510,10 +517,10 @@ impl CongestionController {
             self.set_loss_detection_timer();
         }
         if self.loss_detection_timer.is_some_and(|t| t <= Instant::now()) {
-            let count = self.on_loss_detection_timeout(peer_validated);
-            if count > MAX_PTO_COUNT {
-                return Err(io::Error::new(io::ErrorKind::TimedOut, format!("no acknowledgment after {count} PTOs")));
-            }
+            self.on_loss_detection_timeout(peer_validated);
+        }
+        if self.pto_count > MAX_PTO_COUNT && self.pto_since.is_some_and(|since| since.elapsed() >= MIN_PTO_TIMEOUT) {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, format!("loss recovery timed out after {} PTOs", self.pto_count)));
         }
         Ok(())
     }
