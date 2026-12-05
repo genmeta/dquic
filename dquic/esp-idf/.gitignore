@@ -1,7 +1,0 @@
-/.embuild/
-/target/
-/validation/
-/sdkconfig
-/sdkconfig.old
-__pycache__/
-!/Cargo.lock

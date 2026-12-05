@@ -2,13 +2,17 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Remove the ESP-IDF example workspace after its migration to h3x.
+
 ## [0.9.0] - 2026-12-05
 
 ### Added
 
 - Add ESP-IDF UDP support, smaller TLS and recovery memory budgets, and
   ESP32-C3/C6 examples for QUIC echo, Wi-Fi provisioning, and h3x HTTP/3 lamp
-  control; see [the ESP-IDF guide](dquic/esp-idf/README.md).
+  control; these examples are now maintained in h3x.
 - Add an HTTP/0.9 QUIC interoperability endpoint and CI coverage against
   quic-go, ngtcp2, MsQuic, Quinn, and aioquic, with per-scenario reports.
 - Add concurrent endpoint resolution and publication through `qdns::Service`
