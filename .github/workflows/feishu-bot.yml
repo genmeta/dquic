@@ -55,6 +55,8 @@ on:
   # schedule:
   #   - cron: "30 2 * * *"
 
+permissions: {}
+
 jobs:
   send-event:
     name: Webhook
