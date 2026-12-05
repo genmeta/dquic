@@ -144,21 +144,7 @@ pub async fn server_growing(initial_space: Arc<InitialSpace>, rcvd_pkt: RcvdPack
             progress.on_handshake_done(&paths);
 
             Ok::<_, Error>((
-                (
-                    summary.remote,
-                    local,
-                    qtransport::ArcConnection::new(summary.alpn.unwrap_or_default(), data_space.streams.clone(), terminator.clone())
-                        .with_path_observer({
-                            let paths = Arc::downgrade(&paths);
-                            move |visit| {
-                                if let Some(paths) = paths.upgrade() {
-                                    for path in paths.entries.lock().unwrap().values() {
-                                        visit(path);
-                                    }
-                                }
-                            }
-                        }),
-                ),
+                (summary.remote, local, qtransport::ArcConnection::new(summary.alpn.unwrap_or_default(), data_space, paths.clone())),
                 puncher,
             ))
         };
