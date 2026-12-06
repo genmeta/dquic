@@ -1,5 +1,6 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
+    io,
     net::SocketAddr,
     sync::{Arc, Mutex, OnceLock},
     time::Duration,
@@ -41,7 +42,20 @@ impl Binding {
                 }
             });
         });
-        Dock::global().with_socket_factory(Arc::new(|addr| UdpSocket::bind(addr, crate::common::loopback_ifindex())));
+        Dock::global().with_socket_factory(Arc::new(|addr| {
+            static USED: OnceLock<Mutex<HashSet<SocketAddr>>> = OnceLock::new();
+            loop {
+                let socket = UdpSocket::bind(addr, crate::common::loopback_ifindex())?;
+                // Prediction creates and drops many sockets. Keep every test binding
+                // distinct, including ports whose old receive task has not exited yet.
+                if USED.get_or_init(|| Mutex::new(HashSet::new())).lock().unwrap().insert(socket.address()) {
+                    return Ok(socket);
+                }
+                if addr.port() != 0 {
+                    return Err(io::Error::new(io::ErrorKind::AddrInUse, "test socket address already used"));
+                }
+            }
+        }));
         let owner = Dock::global().ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
         let (sent, received) = mpsc::unbounded_channel();
         receivers().lock().unwrap().insert(owner.socket().address(), sent);

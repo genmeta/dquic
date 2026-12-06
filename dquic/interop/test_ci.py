@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -87,12 +88,35 @@ class ResultCheck(unittest.TestCase):
 
     def test_msquic_runs_both_directions_and_retains_server_readiness_rules(self):
         waits = {}
+        run_readiness = subprocess.run
 
         def run(command, **options):
             if "run.py" in command:
                 client = command[command.index("-c") + 1]
                 server = command[command.index("-s") + 1]
                 waits[server] = options.get("env", {}).get("INTEROP_WAIT_FOR_SERVER")
+                override = (root / "docker-compose.override.yml").read_text()
+                if server == "dquic":
+                    self.assertIn("wait_for_server.sh", override, "the peer must wait until dquic is listening")
+                    services = json.loads(override)["services"]
+                    self.assertNotIn("depends_on", services["client"], "compliance checks must not start a server")
+                    self.assertEqual(services["client"]["entrypoint"],
+                                     ["/bin/sh", "/wait_for_server.sh", "/server-logs/ready.log", "/run_endpoint.sh"])
+                    self.assertIn("${SERVER_LOGS}:/server-logs:ro", services["client"]["volumes"])
+                    self.assertIn("${SERVER_LOGS}:/server-state", services["server"]["volumes"])
+                    health = services["server"]["healthcheck"]["test"]
+                    self.assertEqual(health[0], "CMD-SHELL")
+                    source, ready = root / "server.log", root / "ready.log"
+                    check = health[1].replace("/logs/interop.log", shlex.quote(str(source)))
+                    check = check.replace("/server-state/ready.log", shlex.quote(str(ready)))
+                    for content, expected in (("Setting up routes...\n", False),
+                                              ("Serving HTTP/0.9 from /www\n", True),
+                                              ("Serving HTTP/3 from /www\n", True)):
+                        source.write_text(content)
+                        self.assertEqual(run_readiness(check, shell=True).returncode == 0, expected)
+                        self.assertEqual(ready.read_text().startswith("Serving HTTP/"), expected)
+                else:
+                    self.assertNotIn("wait_for_server.sh", override)
                 self.assertEqual(set(command[command.index("-t") + 1].split(",")), set(TESTS) - {"http3"})
                 data = result(client=client, server=server)
                 Path(command[command.index("-j") + 1]).write_text(json.dumps(data))
@@ -111,6 +135,30 @@ class ResultCheck(unittest.TestCase):
                 self.assertEqual(main(), 0)
             self.assertIn("INTEROP_WAIT_FOR_SERVER", (root / "docker-compose.override.yml").read_text())
         self.assertEqual(waits, {"msquic": "server:443", "dquic": ""})
+
+    def test_unsupported_checks_keep_the_runner_log_and_fail_the_job(self):
+        def run(command, **options):
+            if "run.py" in command:
+                client = command[command.index("-c") + 1]
+                server = command[command.index("-s") + 1]
+                data = result(client=client, server=server)
+                next(entry for entry in data["results"][0] if entry["name"] == "amplificationlimit")["result"] = "unsupported"
+                Path(command[command.index("-j") + 1]).write_text(json.dumps(data))
+                if log := options.get("stdout"):
+                    self.assertEqual(options["stderr"], subprocess.STDOUT)
+                    log.write("Can't check test result. SSLKEYLOG required.\n")
+            return subprocess.CompletedProcess(command, 0)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "implementations_quic.json").write_text(json.dumps({"msquic": {"image": "test:local"}}))
+            args = ["ci.py", str(root), "msquic", "--output", str(root / "output")]
+            with patch("sys.argv", args), patch("ci.subprocess.run", side_effect=run), patch("builtins.print"):
+                self.assertEqual(main(), 1)
+            for name in ("msquic_dquic", "dquic_msquic"):
+                log = root / "output" / f"{name}.log"
+                self.assertTrue(log.is_file(), "unsupported tests must retain their diagnostics")
+                self.assertIn("SSLKEYLOG required", log.read_text())
 
 
 if __name__ == "__main__":

@@ -26,13 +26,13 @@ def selected_tests(client, server):
     return TESTS
 
 
-def check_results(data, client, server, measurements=False):
-    """Reject incomplete matrices as well as unsuccessful test results."""
+def check_results(data, client, server, measurements=False, *, tests=None):
+    """Validate a complete matrix; tests defaults to this build's required checks."""
     if data["clients"] != [client] or data["servers"] != [server]:
         raise ValueError("result does not describe the requested client/server pair")
     rows = []
     for category, expected in (
-        ("results", selected_tests(client, server)),
+        ("results", selected_tests(client, server) if tests is None else tests),
         ("measurements", MEASUREMENTS if measurements else ()),
     ):
         groups = data[category]
@@ -64,13 +64,6 @@ def main():
         "role": "both",
     }
     manifest.write_text(json.dumps(implementations, indent=2) + "\n")
-    # The simulator's readiness probe requires Version Negotiation, which dquic
-    # does not implement yet. Actual handshake tests still verify server readiness.
-    (runner / "docker-compose.override.yml").write_text(
-        'services:\n  sim:\n    environment:\n      WAITFORSERVER: "${INTEROP_WAIT_FOR_SERVER}"\n'
-        '  server:\n    environment:\n      RUST_LOG: "debug"\n'
-        '  client:\n    environment:\n      RUST_LOG: "debug"\n'
-    )
     images = [implementations[args.peer]["image"], "martenseemann/quic-network-simulator"]
     if args.measurements:
         images.append("martenseemann/quic-interop-iperf-endpoint")
@@ -85,15 +78,41 @@ def main():
     for client, server in (("dquic", args.peer), (args.peer, "dquic")):
         name = f"{server}_{client}"
         result = output / f"{name}.json"
+        # Peer servers retain the simulator's Version Negotiation probe. dquic
+        # signals readiness after its listeners and TLS identities are installed.
+        services = {
+            "sim": {"environment": {"WAITFORSERVER": "${INTEROP_WAIT_FOR_SERVER}"}},
+            "server": {"environment": {"RUST_LOG": "debug"}},
+            "client": {"environment": {"RUST_LOG": "debug"}},
+        }
+        if client == "msquic" and server == "dquic":
+            wrapper = Path(__file__).with_name("wait_for_server.sh").resolve()
+            # Runner copies /logs only after the case ends. Share a separate
+            # readiness line so the client can observe it while the server runs.
+            services["server"].update({
+                "volumes": ["${SERVER_LOGS}:/server-state"],
+                "healthcheck": {
+                    "test": ["CMD-SHELL", "grep '^Serving HTTP/' /logs/interop.log > /server-state/ready.log"],
+                    "interval": "100ms", "timeout": "1s", "retries": 300,
+                },
+            })
+            services["client"].update({
+                "entrypoint": ["/bin/sh", "/wait_for_server.sh", "/server-logs/ready.log", "/run_endpoint.sh"],
+                "volumes": [f"{wrapper}:/wait_for_server.sh:ro", "${SERVER_LOGS}:/server-logs:ro"],
+            })
+        (runner / "docker-compose.override.yml").write_text(json.dumps({"services": services}, indent=2) + "\n")
         command = [
             sys.executable, "run.py", "-d", "-c", client, "-s", server,
             "-t", ",".join(tests), "-n", f"{client},{server}",
             "-l", str(output / name), "-j", str(result),
         ]
         print("Running:", " ".join(command), flush=True)
+        log = output / f"{name}.log"
+        print("Runner output:", log, flush=True)
         # Run the reverse direction even if this direction fails.
         environment = dict(os.environ, INTEROP_WAIT_FOR_SERVER="" if server == "dquic" else "server:443")
-        completed = subprocess.run(command, cwd=runner, env=environment)
+        with log.open("w") as file:
+            completed = subprocess.run(command, cwd=runner, env=environment, stdout=file, stderr=subprocess.STDOUT)
         failed |= completed.returncode != 0
         try:
             rows, passed = check_results(json.loads(result.read_text()), client, server, args.measurements)
