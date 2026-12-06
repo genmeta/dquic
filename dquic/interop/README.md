@@ -220,6 +220,11 @@ and requires a Version Negotiation response. For dquic servers, `ci.py`
 disables this preliminary probe using a Compose override; actual handshake and
 transfer tests must still succeed. Peer servers retain the upstream probe.
 The override also enables Rust debug logs. It does not change Runner test checks.
+For MsQuic clients, a wrapper waits for dquic's listener-ready message before
+starting a real request. A server healthcheck copies that message to a shared
+readiness file; client-only unknown-case compliance checks still run immediately.
+Each direction's complete Runner output is saved as `SERVER_CLIENT.log` in the
+full peer artifact, including diagnostics for unsupported cases.
 
 Enable `measurements` in a manual run to add upstream `goodput` and
 `crosstraffic` measurements in both directions (five repetitions each). Their
@@ -247,7 +252,11 @@ failure, unsupported and missing counts, all individual checks, regression
 and image status, the tested commit and links to full artifacts. Older commits
 and runs cannot overwrite newer results. Missing or invalid JSON stays missing.
 The reporting workflow runs trusted default-branch code and reads only JSON
-artifacts from the test run. It must first be merged into `main` before GitHub
+artifacts from the test run. Scenario rows and counts come from the Runner's
+declared `tests` map, so a PR that adds scenarios remains readable by an older
+default-branch reporter. Missing declared results remain missing; scenarios not
+selected for a peer are shown as `—`. CI independently enforces its required
+scenario list. The reporting workflow must first be merged into `main` before GitHub
 can trigger its `workflow_run` event. No additional token secret is needed.
 
 To run the same matrix entry locally with Docker and a recent tshark installed:

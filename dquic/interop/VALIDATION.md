@@ -442,5 +442,67 @@ whitespace checks and Clippy for the affected crates with warnings denied pass.
 The earlier entrypoint/report validation also passed 16 Python checks, six
 PR-comment checks and shell syntax checks.
 
-The fixed 148-check Docker matrix has not been rerun on this host; Docker is
-unavailable. These changes still require a fresh Linux Runner execution.
+The Docker matrix was not rerun on this host, where Docker is unavailable.
+Subsequent Linux results are recorded below.
+
+### Comment schema compatibility (2026-12-06)
+
+[PR 856's bot comment](https://github.com/genmeta/dquic/pull/856#issuecomment-7441408603)
+showed zero passes and 130 missing checks despite
+[run 47591577490](https://github.com/genmeta/dquic/actions/runs/47591577490)
+passing all 148 selected checks. Artifact downloads succeeded. The privileged
+comment workflow correctly used trusted `main` code, but that revision's report
+parser required exactly 13 scenarios. The PR's 14/15-scenario JSON files were
+therefore rejected as unexpected results in all ten directions.
+
+The reporter now validates each result file against its own Runner `tests` map
+and renders the union of declared scenarios. Rows and scope counts no longer
+depend on the publisher revision's scenario list. Empty/duplicate declarations,
+incomplete result groups and wrong directions remain invalid; untrusted
+scenario labels are escaped. CI's default validation still requires every
+locally selected scenario, independently of the report declaration.
+
+Regressions reproduced the old-publisher/new-matrix mismatch before the fix.
+All 19 Python checks and six comment-publisher checks pass. Re-rendering real
+artifacts preserves 130/0 for run 47536356899, 146/2 for run 47587524790, and
+148/0 for runs 47591577490 and
+[47594347124](https://github.com/genmeta/dquic/actions/runs/47594347124), each
+with zero unsupported or missing results. The latter is the completed Linux
+`main` run. No live PR comment was edited by this local validation.
+
+### Test socket allocation and MsQuic startup (2026-12-06)
+
+[Rust run 47637408406](https://github.com/genmeta/dquic/actions/runs/47637408406)
+failed Ubuntu's simultaneous punch arbitration when a local socket could no
+longer be found. A deterministic same-port replacement experiment reproduced
+old receiver cleanup removing a replacement registration. Per the user's
+direction, Dock and all production sources remain unchanged. The arbitration
+test's factory instead records every allocated address, including temporary
+predictor sockets, and requests another ephemeral port if the OS reuses one.
+All role, completion and socket-lifetime assertions remain in place. The full
+arbitration matrix passed 20 consecutive runs with this allocation policy.
+
+[Interop run 47637527985](https://github.com/genmeta/dquic/actions/runs/47637527985)
+reported 147 successes and one unsupported result: MsQuic-client/dquic-server
+`amplificationlimit`. The raw job log shows the client connecting before the
+server's setup output, then ending an unsuccessful handshake after 10 seconds.
+Neither side supplies a usable handshake key log, so the Runner returns
+unsupported before checking amplification. The scenario deliberately drops
+client datagrams 2..7. The Runner deletes per-case diagnostics for unsupported
+outcomes, and the cached `gh run view` log omitted the relevant later output;
+the complete job log was retrieved directly from the Actions jobs API.
+
+Only the test harness changes: a MsQuic-client wrapper waits for dquic's existing
+`Serving HTTP/...` line, published by a server healthcheck into a shared
+readiness file. Client-only unknown-case compliance probes immediately execute
+the original MsQuic entrypoint. Other directions retain their previous startup
+rules. Full Runner stdout/stderr is retained per direction even for unsupported
+outcomes. All 148 scenarios remain required, with no result conversion or retry.
+
+The default native workspace passed 1061 tests/doctests, with eight ignored.
+All 23 Python checks, six comment-publisher checks, qtraversal Clippy, formatting
+and shell syntax checks pass. The OCSP-required workspace compiled successfully
+with `--no-run`; its extra UDP test execution and a same-version Compose CLI
+download were not started because automatic permission review timed out.
+Docker is unavailable locally, so a new Linux QNS run is required to verify the
+MsQuic result with this startup ordering.
