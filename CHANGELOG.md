@@ -2,9 +2,46 @@
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-08
+
+### Added
+
+- Add `ArcConnection::update_keys()` to initiate a 1-RTT key update after
+  handshake confirmation and acknowledgement of the current sending generation.
+- Add HTTP/3 transfers using the published `h3x 0.8.0` crate and explicit key
+  updates to the interoperability endpoint, with regression tests and CI reports.
+
 ### Changed
 
+- Retain the Data space and paths until the last connection handle is released.
+  The low-level `qtransport::ArcConnection::new` constructor now accepts shared
+  `DataSpace` and `Paths` owners; `with_path_observer` is removed. Publish
+  `qtransport 0.3.0` and its integration in `qconnection 0.11.0` together so older
+  `qconnection 0.10` consumers retain the compatible `qtransport 0.2` dependency.
+- Upgrade the compatible PKIX verification pair to `pkix-path 0.7.1` and
+  `pkix-revocation 0.6.2`, and Windows socket bindings to `windows-sys 0.101`.
 - Remove the ESP-IDF example workspace after its migration to h3x.
+
+### Fixed
+
+- Require both more than six PTOs and at least 16 seconds of recovery before
+  declaring a path timed out. Preserve exponential backoff across Initial ACKs
+  before address validation, and start a fresh recovery window after a validated
+  ACK.
+- Correct interoperability report validation and server startup readiness.
+
+### Published crates
+
+- `qtls` v0.2.1
+- `qdns` v0.9.1
+- `qudp` v0.9.1
+- `qcongestion` v0.8.1
+- `qtransport` v0.3.0
+- `qconnection` v0.11.0
+- `dquic` v0.9.1
+
+Unchanged workspace crates retain their published versions. `h3x` remains on
+v0.8.0 and does not require a coordinated release.
 
 ## [0.9.0] - 2026-12-05
 
