@@ -17,7 +17,7 @@ qbase = { workspace = true }
 smallvec = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinSock"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Networking_WinSock"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
