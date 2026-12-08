@@ -15,7 +15,7 @@
 
 **English** | [简体中文](README_CN.md)
 
-The 0.8.0 release uses the crates.io `qrustls` package through `qtls` for its
+The 0.9.1 release uses the crates.io `qrustls` package through `qtls` for its
 custom TLS backend. All workspace crates are configured for publication through
 CI. See [the changelog](CHANGELOG.md) for API migration notes and
 [the release guide](RELEASING.md) for crate versions and the publication procedure.

@@ -1,6 +1,6 @@
 [package]
 name = "qtls"
-version = "0.2.0"
+version = "0.2.1"
 edition.workspace = true
 description = "Connection-independent QUIC TLS 1.3 state machine for dquic"
 readme.workspace = true
