@@ -13,8 +13,8 @@ rust-version.workspace = true
 [dependencies]
 bytes = { workspace = true }
 der = "0.8"
-pkix-path = { version = "0.4.6", default-features = false, features = ["std"] }
-pkix-revocation = { version = "0.6.0", default-features = false, features = ["ocsp"] }
+pkix-path = { version = "0.7.1", default-features = false, features = ["std"] }
+pkix-revocation = { version = "0.6.2", default-features = false, features = ["ocsp"] }
 ring = { workspace = true, optional = true }
 aws-lc-rs = { version = "1.12", optional = true, default-features = false }
 rustls = { package = "qrustls", version = "=0.23.46", default-features = false, features = ["std"] }
