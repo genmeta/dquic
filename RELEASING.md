@@ -39,6 +39,13 @@ dependency order: `qtls`, `qdns`, `qudp`, `qcongestion`, `qtransport`,
 `qconnection`, then `dquic`. Unchanged workspace crates keep their published
 versions.
 
+Dry runs use `cargo publish --dry-run --locked --workspace` to stage and verify
+the complete dependency graph, including unchanged workspace crates. Selecting
+only the seven new versions leaves registry dependencies such as `qbase 0.8.0`
+locked to the previously published `qtls 0.2.0`, which conflicts with the new
+`qtls 0.2.1` requirement. Full-workspace staging validates the new combination;
+actual uploads still use only the changed-package list above.
+
 `qtls` and the TLS test dependencies use the published `qrustls =0.23.46` package;
 no sibling checkout or Git dependency is required. Test certificates needed by
 each crate are included under that crate's `tests/keychain/` directory. These are
