@@ -164,12 +164,10 @@ jobs:
           fi
 
           if [[ "$mode" == "dry-run" ]]; then
-            publish_args=(cargo publish --dry-run --locked)
-            echo "dry-run publish packages: ${packages_to_publish[*]}"
-            for package in "${packages_to_publish[@]}"; do
-              publish_args+=(-p "$package")
-            done
-            "${publish_args[@]}"
+            echo "new versions to publish: ${packages_to_publish[*]}"
+            # Stage unchanged workspace dependencies too, so their transitive
+            # dependencies can resolve the new versions before publication.
+            cargo publish --dry-run --locked --workspace
           else
             echo "publish packages: ${packages_to_publish[*]}"
             for package in "${packages_to_publish[@]}"; do
