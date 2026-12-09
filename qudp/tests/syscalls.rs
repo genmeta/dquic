@@ -56,7 +56,7 @@ pub unsafe fn sendmmsg(fd: c_int, msgs: *mut mmsghdr, len: c_uint, flags: c_int)
         error.set();
         return -1;
     }
-    unsafe { real_libc::sendmmsg(fd, msgs, len, flags) }
+    unsafe { real_libc::sendmmsg(fd, msgs, len, flags as _) }
 }
 
 /// # Safety
@@ -73,7 +73,7 @@ pub unsafe fn recvmmsg(fd: c_int, msgs: *mut mmsghdr, len: c_uint, flags: c_int,
         error.set();
         return -1;
     }
-    let received = unsafe { real_libc::recvmmsg(fd, msgs, len, flags, timeout) };
+    let received = unsafe { real_libc::recvmmsg(fd, msgs, len, flags as _, timeout) };
     if received > 0 && TRUNCATE_CONTROL.take() {
         unsafe { (*msgs).msg_hdr.msg_flags |= MSG_CTRUNC };
     }

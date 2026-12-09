@@ -31,6 +31,18 @@ jobs:
         run: cargo test --workspace --verbose -- --test-threads=1
       - name: Run interop tests
         run: cargo test --manifest-path dquic/interop/Cargo.toml --verbose -- --test-threads=1
+      - name: Install the musl toolchain
+        if: matrix.target == 'ubuntu'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --assume-yes --no-install-recommends musl-tools
+          rustup target add x86_64-unknown-linux-musl
+      - name: Run UDP tests with musl
+        if: matrix.target == 'ubuntu'
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+          CC_x86_64_unknown_linux_musl: musl-gcc
+        run: cargo test -p qudp --target x86_64-unknown-linux-musl --all-targets -- --test-threads=1
       - name: Run UDP tests without offload
         if: matrix.target == 'ubuntu'
         run: cargo test -p qudp --no-default-features -- --test-threads=1
