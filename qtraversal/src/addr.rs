@@ -68,7 +68,9 @@ impl PunchAddresses {
         self.local
             .values()
             .filter(|local| {
-                local.frame.tire() == remote.tire() && EndpointAddr::direct(*local.frame).can_connect_to(EndpointAddr::direct(*remote))
+                local.frame.tire() == remote.tire()
+                    && *local.frame != *remote
+                    && EndpointAddr::direct(*local.frame).can_connect_to(EndpointAddr::direct(*remote))
             })
             .min_by_key(|local| {
                 (

@@ -121,8 +121,7 @@ impl EndpointAddr {
     /// Mediated endpoints retain their own agents and outer mappings.
     /// Socket binding, interface constraints and reachability are checked by the caller.
     pub fn can_connect_to(&self, peer: Self) -> bool {
-        *self != peer
-            && self.kind() == peer.kind()
+        self.kind() == peer.kind()
             && self.addr().family() == peer.addr().family()
             && self.is_usable()
             && peer.is_usable()

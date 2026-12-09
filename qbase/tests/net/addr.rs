@@ -5,11 +5,10 @@ fn matches_peer_allows_nat_across_non_loopback_scopes() {
     let endpoints = ["192.168.1.10:4433", "8.8.4.4:50000", "100.64.0.1:4433"].map(|addr| EndpointAddr::direct(addr.parse().unwrap()));
     for local in endpoints {
         for peer in endpoints {
-            assert_eq!(local.can_connect_to(peer), local != peer);
+            assert!(local.can_connect_to(peer));
         }
     }
     let local = endpoints[0];
-    assert!(!local.can_connect_to(local));
     for invalid_peer in ["0.0.0.0:443", "1.1.1.1:0", "224.0.0.1:443", "255.255.255.255:443", "[::1]:443"] {
         assert!(!local.can_connect_to(EndpointAddr::direct(invalid_peer.parse().unwrap())));
     }
