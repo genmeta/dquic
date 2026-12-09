@@ -1,6 +1,6 @@
 # QUIC Interop endpoint
 
-The `interop` example implements HTTP/0.9 over QUIC using `hq-interop` ALPN and
+The `dquic-interop` standalone crate implements HTTP/0.9 over QUIC using `hq-interop` ALPN and
 HTTP/3 using h3x and `h3` ALPN. It also initiates QUIC key updates.
 It shares dquic's connection and transport implementation. Its source, tests and
 container entry point live in this directory.
@@ -31,7 +31,7 @@ endpoint.set_keylog(false);
 ```
 
 The default is disabled. `SSLKEYLOGFILE` alone does not enable logging.
-The example's `--keylog` flag calls this API; the container entry point enables
+The endpoint's `--keylog` flag calls this API; the container entry point enables
 it for Runner packet analysis. Key log files can decrypt captured traffic.
 
 `ArcConnection::update_keys()` initiates an update through the existing 1-RTT
@@ -40,18 +40,19 @@ update has not yet been acknowledged. The `keyupdate` client calls it after
 reading the first 64 KiB of the response and continues the same download.
 The Runner uses `transfer` on the peer server for this scenario.
 
-The published `h3x` 0.8 crate and HTTP body helpers are dev dependencies for the
-example and its tests. The interop stream wrapper implements h3x's published
-qrecovery cancellation traits and delegates to native dquic streams. It needs
-no workspace dependency overrides.
+The published `h3x` 0.8 crate and HTTP body helpers live in this excluded
+standalone workspace (`dquic/interop`), keeping them out of the root workspace's
+`Cargo.lock` and the published `dquic` manifest. The interop stream wrapper
+implements h3x's published qrecovery cancellation traits and delegates to native
+dquic streams. It needs no workspace dependency overrides.
 
 ## Build and test
 
 Run from the repository root:
 
 ```sh
-cargo build -p dquic --example interop
-cargo test -p dquic --test interop
+cargo build --manifest-path dquic/interop/Cargo.toml --bin interop
+cargo test --manifest-path dquic/interop/Cargo.toml --test interop
 cargo test -p qtls --tests -- --test-threads=1
 cargo test -p qtls --features ocsp-must-staple --tests -- --test-threads=1
 ```
@@ -101,13 +102,13 @@ override `--bind`, `--certs`, `--www`, `--downloads`, and `--name` as needed:
 ```sh
 # Server, using a PEM certificate directory containing ca.pem, cert.pem, priv.key
 ROLE=server TESTCASE=transfer SSLKEYLOGFILE=/tmp/server.keys \
-  target/debug/examples/interop --bind 127.0.0.1:4433 --name localhost \
+  dquic/interop/target/debug/interop --bind 127.0.0.1:4433 --name localhost \
   --certs /tmp/interop-certs --www /tmp/interop-www --keylog
 
 # Client, in another terminal
 ROLE=client TESTCASE=transfer SSLKEYLOGFILE=/tmp/client.keys \
   REQUESTS='https://localhost:4433/file.bin' \
-  target/debug/examples/interop --bind 127.0.0.1:0 \
+  dquic/interop/target/debug/interop --bind 127.0.0.1:0 \
   --certs /tmp/interop-certs --downloads /tmp/interop-downloads --keylog
 ```
 
@@ -126,18 +127,11 @@ and credentials out of the build context. It follows the
 The image retains the resolved Cargo.lock at `/usr/local/share/dquic/Cargo.lock`.
 Pin base image digests and preserve the lockfile for repeatable benchmarks.
 
-The build uses pinned `cargo-chef` 0.1.78 to cache third-party dependencies
-separately from project sources. Workflow files and reporting scripts do not
-enter the build context; `dquic/README.md` remains because the library includes
-it. The final executable is built from the real sources with the planner's
-original lockfile and `--locked`, after restoring local package versions.
-This container alone disables release debug symbols to reduce cache and image
-transfers; workspace profiles, tracing and TLS key logging are unchanged.
-Actions exports intermediate layers with `mode=max`, builds the image once,
-and shares a zstd artifact without recompressing it. Source changes can reuse
-dependency layers when manifests and dependency resolution stay unchanged.
-GitHub's branch cache access rules still apply: main builds seed the cache
-available to PRs; a new PR cannot reuse another feature branch's private cache.
+BuildKit caches Cargo registry downloads on the builder. The build copies the
+real sources, generates `dquic/interop/Cargo.lock`, and builds with `--locked`.
+The build context includes `dquic/README.md` because the library includes it.
+The container build disables release debug symbols to reduce image size.
+CI builds the image once and shares a compressed artifact with the Runner jobs.
 
 Add the following member to the Runner's `implementations_quic.json`:
 
@@ -195,8 +189,8 @@ does not expose HTTP/3, so only its two `http3` checks are not selected; the rep
 marks them with `—`. Its `keyupdate` checks remain required.
 A failed, unsupported, missing, duplicate
 or unrun result fails CI. Automatic conversion of failures to unsupported is
-disabled. The workspace regression runs with default features and with
-`dquic/ocsp-must-staple` enabled.
+disabled. The workspace and interop regressions run with default features and
+with `ocsp-must-staple` enabled.
 The unsupported features listed above, and the ECN scenario requiring ECN
 marking/validation, are outside this required set. A green workflow only covers
 the selected scenarios.

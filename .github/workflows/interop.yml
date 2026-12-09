@@ -42,9 +42,13 @@ jobs:
       - name: Test PR comments
         run: node --test dquic/interop/test_comment.cjs
       - name: Test workspace with default OCSP policy
-        run: cargo test --workspace -- --test-threads=1
+        run: |
+          cargo test --workspace -- --test-threads=1
+          cargo test --manifest-path dquic/interop/Cargo.toml -- --test-threads=1
       - name: Test workspace with required OCSP staples
-        run: cargo test --workspace --features dquic/ocsp-must-staple -- --test-threads=1
+        run: |
+          cargo test --workspace --features dquic/ocsp-must-staple -- --test-threads=1
+          cargo test --manifest-path dquic/interop/Cargo.toml --features ocsp-must-staple -- --test-threads=1
 
   image:
     if: >-

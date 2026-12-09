@@ -12,10 +12,12 @@ The same-socket QUIC fix publishes `qbase 0.8.1`, `qtraversal 0.9.1`,
 version requires the updated NAT traversal guards. The other workspace crates
 keep their published versions.
 
-Dry runs stage the full workspace with
+Dry runs stage the full root workspace with
 `cargo publish --dry-run --locked --workspace` so dependencies of both changed
-and unchanged crates are available for verification. The tag workflow uploads
-only the four new versions.
+and unchanged crates are available for verification. The `dquic/interop`
+endpoint lives in its own excluded Cargo workspace so its published `h3x` and
+`qrecovery` dependencies never enter the root `Cargo.lock`, while CI still
+runs its tests separately. The tag workflow uploads only the four new versions.
 
 ## CI authentication
 

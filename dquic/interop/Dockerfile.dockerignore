@@ -5,7 +5,8 @@
 .aws
 .cargo
 AGENTS.md
-target
+**/target
+**/Cargo.lock
 design
 images
 **/*.md

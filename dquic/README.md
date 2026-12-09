@@ -61,12 +61,13 @@ for the complete setup.
 
 ## Interop testing and TLS key logging
 
-The [interop example](interop/README.md) provides an HTTP/0.9 client and server
-for the QUIC Interop Runner. Default builds allow missing peer and local OCSP.
-Enable `--features ocsp-must-staple` to require OCSP for all certificates.
-This is a local policy independent of the certificate's TLS Feature extension.
-Both modes check certificate names, chains, signatures and validity, and reject
-invalid supplied OCSP. The interop example needs no extra features.
+The [interop endpoint](https://github.com/genmeta/dquic/tree/main/dquic/interop#quic-interop-endpoint) (`dquic/interop`) provides an HTTP/0.9
+and HTTP/3 client and server for the QUIC Interop Runner. Default builds allow
+missing peer and local OCSP. Enable `--features ocsp-must-staple` to require
+OCSP for all certificates. This is a local policy independent of the
+certificate's TLS Feature extension. Both modes check certificate names, chains,
+signatures and validity, and reject invalid supplied OCSP. The interop endpoint
+needs no extra features.
 
 TLS key logging is controlled by code and is disabled by default:
 

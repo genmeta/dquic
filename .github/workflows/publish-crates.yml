@@ -41,7 +41,9 @@ jobs:
         uses: actions-rust-lang/setup-rust-toolchain@v1
 
       - name: Test workspace
-        run: cargo test --workspace --all-features --all-targets -- --test-threads=1
+        run: |
+          cargo test --workspace --all-features --all-targets -- --test-threads=1
+          cargo test --manifest-path dquic/interop/Cargo.toml --all-features --all-targets -- --test-threads=1
 
       - name: Authenticate to crates.io
         if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')

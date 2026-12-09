@@ -16,6 +16,9 @@ members = [
     "qtraversal",
     "qdns",
 ]
+exclude = [
+    "dquic/interop",
+]
 default-members = [
     "dquic",
     "qmacro",

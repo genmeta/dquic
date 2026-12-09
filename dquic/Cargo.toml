@@ -19,26 +19,8 @@ qtls.workspace = true
 qtransport.workspace = true
 
 [dev-dependencies]
-bytes.workspace = true
-clap.workspace = true
-futures.workspace = true
-h3x = "0.8"
-http = "1"
-http-body = "1"
-http-body-util = "0.1"
 netwatcher.workspace = true
-# Implement the cancellation traits required by the published h3x crate.
-qrecovery = "0.8"
-tracing-subscriber = { workspace = true, features = ["env-filter"] }
-tokio = { workspace = true, features = ["rt", "macros", "io-util", "signal", "fs", "time"] }
+tokio = { workspace = true, features = ["rt", "macros", "io-util", "signal"] }
 
 [features]
 ocsp-must-staple = ["qconnection/ocsp-must-staple"]
-
-[[example]]
-name = "interop"
-path = "interop/main.rs"
-
-[[test]]
-name = "interop"
-path = "interop/tests.rs"
