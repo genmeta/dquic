@@ -127,7 +127,10 @@ where
     }
 
     fn try_start_active(&self, local: LocalAddress, remote: AddAddressFrame) {
-        if local.frame.tire() != remote.tire() || !EndpointAddr::direct(*local.frame).can_connect_to(EndpointAddr::direct(*remote)) {
+        if local.frame.tire() != remote.tire()
+            || *local.frame == *remote
+            || !EndpointAddr::direct(*local.frame).can_connect_to(EndpointAddr::direct(*remote))
+        {
             return;
         }
         let id = (&local.frame, &remote).punch_id();

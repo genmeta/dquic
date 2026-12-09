@@ -672,7 +672,8 @@ fn matches_direct_peers_by_family_and_loopback_scope_without_nat() {
         (direct("[2606:4700::1]:443"), vec![private_v6, public_v6]),
         (direct("127.0.0.2:443"), vec![loopback_v4]),
         (direct("[::1]:443"), vec![loopback_v6]),
-        (public_v4, vec![private_v4]),
+        (public_v4, vec![private_v4, public_v4]),
+        (loopback_v4, vec![loopback_v4]),
     ] {
         expected.sort_unstable();
         assert_eq!(book.matches(peer).as_slice(), expected.as_slice());
