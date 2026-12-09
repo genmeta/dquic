@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [0.9.2] - Unreleased
+
+### Fixed
+
+- Allow two authenticated QUIC endpoints in one process to exchange streams
+  through the same UDP socket, including endpoints discovered through mDNS.
+- Keep NAT hole punching from pairing an address with itself.
+
+### Crates
+
+- `qbase` v0.8.1
+- `qtraversal` v0.9.1
+- `qtransport` v0.3.1
+- `dquic` v0.9.2
+
+`qtransport 0.3.1` requires the matching traversal fix so a retained lock file
+cannot keep `qtraversal 0.9.0` alongside the updated address matching.
+
 ## [0.9.1] - 2026-12-08
 
 ### Added
