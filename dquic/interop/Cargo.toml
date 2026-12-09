@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+
+[package]
+name = "dquic-interop"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.88.0"
+publish = false
+
+[dependencies]
+bytes = "1"
+clap = { version = "4", features = ["derive"] }
+dquic = { path = ".." }
+futures = "0.3"
+h3x = "0.8"
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+netwatcher = "0.8"
+# Implement the cancellation traits required by the published h3x crate.
+qrecovery = "0.8"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tokio = { version = "1", features = ["rt", "macros", "io-util", "signal", "fs", "time"] }
+
+[features]
+ocsp-must-staple = ["dquic/ocsp-must-staple"]
+
+[[bin]]
+name = "interop"
+path = "main.rs"
+
+[[test]]
+name = "interop"
+path = "tests.rs"

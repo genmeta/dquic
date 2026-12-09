@@ -29,6 +29,8 @@ jobs:
         # Limit test parallelism to 1 thread to avoid resource contention
         # GitHub runners have limited cores (ubuntu/windows=2, macos=3)
         run: cargo test --workspace --verbose -- --test-threads=1
+      - name: Run interop tests
+        run: cargo test --manifest-path dquic/interop/Cargo.toml --verbose -- --test-threads=1
       - name: Run UDP tests without offload
         if: matrix.target == 'ubuntu'
         run: cargo test -p qudp --no-default-features -- --test-threads=1
@@ -43,7 +45,9 @@ jobs:
           toolchain: nightly
           components: rustfmt
       - name: Run rustfmt
-        run: cargo +nightly fmt --all -- --check
+        run: |
+          cargo +nightly fmt --all -- --check
+          cargo +nightly fmt --manifest-path dquic/interop/Cargo.toml --all -- --check
   clippy:
     runs-on: ubuntu-latest
     steps:
@@ -54,7 +58,9 @@ jobs:
           toolchain: nightly
           components: clippy
       - name: Run clippy
-        run: cargo +nightly clippy --all-targets --all-features -- -Dwarnings
+        run: |
+          cargo +nightly clippy --all-targets --all-features -- -Dwarnings
+          cargo +nightly clippy --manifest-path dquic/interop/Cargo.toml --all-targets --all-features -- -Dwarnings
   doc:
     runs-on: ubuntu-latest
     steps:
