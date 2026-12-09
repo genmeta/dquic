@@ -47,11 +47,9 @@ pub(super) fn sendmsg(socket: &UdpSocket, buffers: &[IoSlice<'_>], line: &Line) 
         // The aligned, zeroed buffer has space for both GSO and packet info.
         unsafe {
             let header = control_ptr.cast::<libc::cmsghdr>();
-            *header = libc::cmsghdr {
-                cmsg_len: libc::CMSG_LEN(size_of::<u16>() as _) as _,
-                cmsg_level: libc::SOL_UDP,
-                cmsg_type: libc::UDP_SEGMENT,
-            };
+            (*header).cmsg_len = libc::CMSG_LEN(size_of::<u16>() as _) as _;
+            (*header).cmsg_level = libc::SOL_UDP;
+            (*header).cmsg_type = libc::UDP_SEGMENT;
             ptr::copy_nonoverlapping(ptr::from_ref(&line.seg_size).cast::<u8>(), libc::CMSG_DATA(header), size_of::<u16>());
             len += libc::CMSG_SPACE(size_of::<u16>() as _) as usize;
         }
@@ -63,7 +61,9 @@ pub(super) fn sendmsg(socket: &UdpSocket, buffers: &[IoSlice<'_>], line: &Line) 
             // CMSG_SPACE keeps the offset aligned; either payload fits the remaining space.
             unsafe {
                 let header = control_ptr.add(len).cast::<libc::cmsghdr>();
-                *header = libc::cmsghdr { cmsg_len: libc::CMSG_LEN(size as _) as _, cmsg_level: level, cmsg_type: kind };
+                (*header).cmsg_len = libc::CMSG_LEN(size as _) as _;
+                (*header).cmsg_level = level;
+                (*header).cmsg_type = kind;
                 ptr::copy_nonoverlapping(data, libc::CMSG_DATA(header), size);
                 len += libc::CMSG_SPACE(size as _) as usize;
             }
@@ -144,7 +144,8 @@ pub(super) fn recvmsg(socket: &UdpSocket, bufs: &mut [IoSliceMut<'_>], recv_line
             message.msg_hdr.msg_controllen = RECV_CONTROL_BUFFER_SIZE as _;
         }
         // Each writable payload, address and aligned control buffer remains live and disjoint.
-        match Errno::result(unsafe { libc::recvmmsg(fd, messages.as_mut_ptr(), batch_size as _, libc::MSG_DONTWAIT, ptr::null_mut()) }) {
+        match Errno::result(unsafe { libc::recvmmsg(fd, messages.as_mut_ptr(), batch_size as _, libc::MSG_DONTWAIT as _, ptr::null_mut()) })
+        {
             Ok(count) => break count as usize,
             Err(Errno::EINTR) => continue,
             Err(e) => return Err(e.into()),
