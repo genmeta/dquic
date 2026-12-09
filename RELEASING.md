@@ -68,3 +68,10 @@ publication stays in CI. A local package check with uncommitted changes requires
 
 Publish qudp 0.8.1 and dquic 0.8.1 for Android IPv6 packet-info compatibility.
 All other workspace versions remain unchanged and are skipped during upload.
+
+## qudp 0.9.2 standalone release
+
+The `qudp-v0.9.2` tag publishes only `qudp` through the existing crates.io
+workflow. This patch builds the UDP socket control messages with musl's ABI.
+The ordinary `v*` tags continue to publish the DQUIC workspace. Merge after the
+workspace and musl tests pass, then attach the qudp release notes to the tag.

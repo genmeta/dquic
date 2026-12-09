@@ -8,6 +8,7 @@ on:
       - main
     tags:
       - "v*"
+      - "qudp-v*"
 
 env:
   CARGO_TERM_COLOR: always
@@ -23,16 +24,17 @@ jobs:
       - uses: actions/checkout@v6
 
       - name: Validate release tag version
-        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+        if: github.ref_type == 'tag'
         run: |
           python3 - "$GITHUB_REF_NAME" <<'PY'
           import sys
           import tomllib
           from pathlib import Path
 
-          manifest = tomllib.loads(Path("dquic/Cargo.toml").read_text())
-          package = manifest.get("package", manifest.get("workspace", {}).get("package", {}))
-          expected = f"v{package['version']}"
+          ref = sys.argv[1]
+          crate, prefix = ("qudp", "qudp-v") if ref.startswith("qudp-v") else ("dquic", "v")
+          manifest = tomllib.loads(Path(f"{crate}/Cargo.toml").read_text())
+          expected = f"{prefix}{manifest['package']['version']}"
           if sys.argv[1] != expected:
               raise SystemExit(f"release tag {sys.argv[1]} must match {expected}")
           PY
@@ -46,7 +48,7 @@ jobs:
           cargo test --manifest-path dquic/interop/Cargo.toml --all-features --all-targets -- --test-threads=1
 
       - name: Authenticate to crates.io
-        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+        if: github.ref_type == 'tag'
         uses: rust-lang/crates-io-auth-action@v1
         id: auth
 
@@ -58,7 +60,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" == v* ]]; then
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             mode=publish
           else
             mode=dry-run
@@ -81,6 +83,9 @@ jobs:
             qconnection
             dquic
           )
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" == qudp-v* ]]; then
+            packages=(qudp)
+          fi
 
           cargo metadata --format-version 1 > "$RUNNER_TEMP/workspace-metadata.json"
           package_versions="$(
@@ -184,7 +189,7 @@ jobs:
           fi
 
       - name: Create GitHub Release
-        if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -219,9 +224,12 @@ jobs:
           fi
 
           release_args=()
-          version="${GITHUB_REF_NAME#v}"
+          version="${GITHUB_REF_NAME#qudp-}"
+          version="${version#v}"
           if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-.+ ]]; then
             release_args+=(--prerelease --latest=false)
+          elif [[ "$GITHUB_REF_NAME" == qudp-v* ]]; then
+            release_args+=(--latest=false)
           fi
 
           gh release create "$GITHUB_REF_NAME" \

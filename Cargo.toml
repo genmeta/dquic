@@ -89,7 +89,7 @@ tracing-subscriber = "0.3"
 qmacro = { path = "./qmacro", version = "0.6.0" }
 qbase = { path = "./qbase", version = "0.8.1" }
 qevent = { path = "./qevent", version = "0.8.0" }
-qudp = { path = "./qudp", version = "0.9.1" }
+qudp = { path = "./qudp", version = "0.9.2" }
 # qdatagram = { path = "./qdatagram", version = "0.8.0" }
 qdns = { path = "./qdns", version = "0.9.1" }
 qrecovery = { path = "./qrecovery", version = "0.8.0" }
