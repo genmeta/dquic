@@ -9,6 +9,7 @@ mod send {
 
     use bytes::{BufMut, Bytes};
     use qbase::{
+        Epoch,
         error::{Error, ErrorKind, QuicError},
         frame::{CryptoFrame, FrameType},
         handshake::HandshakeFacts,
@@ -19,12 +20,18 @@ mod send {
     };
     use tokio::io::AsyncWrite;
 
-    use crate::{CRYPTO_SEND_WINDOW, send::SendBuf};
+    use crate::{
+        CRYPTO_SEND_WINDOW,
+        mphs::ArcMultiBufMap,
+        send::{BufMap, SendBuf},
+    };
 
     #[derive(Debug)]
     pub(super) struct Sender {
+        epoch: Epoch,
         sndbuf: SendBuf,
         facts: Arc<HandshakeFacts>,
+        shared_state: ArcMultiBufMap,
         writable_waker: Option<Waker>,
         flush_waker: Option<Waker>,
         tx_wakers: WakerGroup,
@@ -57,13 +64,10 @@ mod send {
         }
 
         fn on_data_acked(&mut self, crypto_frame: &CryptoFrame) {
-            let advance = self.sndbuf.on_data_acked(&crypto_frame.range());
+            let advance = self.sndbuf.on_data_acked(&crypto_frame.range(), true);
             let max_data = self.sndbuf.max_data();
             if advance > 0 && max_data < VARINT_MAX {
                 self.sndbuf.extend((max_data + advance).min(VARINT_MAX));
-            }
-            if !crypto_frame.range().is_empty() {
-                self.facts.quit_mp_replaying();
             }
             if self.sndbuf.remaining_mut() > 0
                 && let Some(waker) = self.writable_waker.take()
@@ -121,14 +125,43 @@ mod send {
 
     impl ArcSender {
         /// Create a sender with a shared policy for unacknowledged CRYPTO data.
-        pub fn with_facts(facts: Arc<HandshakeFacts>) -> Self {
+        pub fn new(epoch: Epoch, facts: Arc<HandshakeFacts>, shared_state: ArcMultiBufMap) -> Self {
             Self(Arc::new(Mutex::new(Ok(Sender {
+                epoch,
                 sndbuf: SendBuf::with_capacity(CRYPTO_SEND_WINDOW),
                 facts,
+                shared_state,
                 writable_waker: None,
                 flush_waker: None,
                 tx_wakers: WakerGroup::new(),
             }))))
+        }
+
+        /// Exchange range state without moving the shared TLS bytes.
+        pub fn swap_state(&self, state: &mut BufMap) {
+            if let Ok(sender) = self.0.lock().unwrap().as_mut() {
+                sender.sndbuf.swap_state(state);
+            }
+        }
+
+        fn on_data_acked(&self, frame: &CryptoFrame) {
+            // Clone the context, then release sender before waiting for the burst lock.
+            let context =
+                self.0.lock().unwrap().as_ref().ok().map(|sender| (sender.epoch, sender.facts.clone(), sender.shared_state.clone()));
+            let Some((epoch, facts, multi_bufmap)) = context else {
+                return;
+            };
+            if epoch != Epoch::Data && facts.is_mp_replaying() {
+                let mut maps = multi_bufmap.lock_guard();
+                if let Ok(sender) = self.0.lock().unwrap().as_mut() {
+                    if facts.is_mp_replaying() {
+                        maps.on_data_acked(epoch, &frame.range());
+                    }
+                    sender.on_data_acked(frame);
+                }
+            } else if let Ok(sender) = self.0.lock().unwrap().as_mut() {
+                sender.on_data_acked(frame);
+            }
         }
 
         /// Abandon this encryption level's CRYPTO output and fail its writer with BrokenPipe.
@@ -193,9 +226,7 @@ mod send {
         /// Acknowledgment of data may free up a segment in the [`SendBuf`], thus waking up the
         /// writing task,
         pub fn on_data_acked(&self, crypto_frame: &CryptoFrame) {
-            if let Ok(sender) = self.0.0.lock().unwrap().as_mut() {
-                sender.on_data_acked(crypto_frame);
-            }
+            self.0.on_data_acked(crypto_frame);
         }
 
         /// Called when the crypto frame sent may loss.
@@ -213,12 +244,7 @@ mod send {
                 Ok(inner) => inner,
                 Err(_) => return Poll::Ready(0),
             };
-            let result = inner.poll_dump(cx, buffer);
-            // Keep assembly and replay rearming under the same sender lock.
-            if inner.facts.is_mp_replaying() {
-                inner.sndbuf.multipath_handshake();
-            }
-            result
+            inner.poll_dump(cx, buffer)
         }
     }
 
@@ -341,9 +367,11 @@ mod recv {
 
 use std::sync::Arc;
 
-use qbase::{Close, error::Error, handshake::HandshakeFacts};
+use qbase::{Close, Epoch, error::Error, handshake::HandshakeFacts};
 pub use recv::{ArcRecver, CryptoStreamIncoming, CryptoStreamReader};
 pub use send::{ArcSender, CryptoStreamOutgoing, CryptoStreamWriter};
+
+use crate::mphs::ArcMultiBufMap;
 
 /// Crypto data stream.
 #[derive(Debug, Clone)]
@@ -365,10 +393,10 @@ impl CryptoStream {
         self.recver.on_error(error);
     }
 
-    /// Create a CRYPTO stream using the connection's shared handshake facts.
-    /// Acknowledging data in any stream sharing these facts disables automatic replay.
-    pub fn with_facts(facts: Arc<HandshakeFacts>) -> Self {
-        Self { sender: ArcSender::with_facts(facts), recver: recv::create() }
+    /// Create a CRYPTO stream using the connection's shared handshake facts and send states.
+    /// The epoch identifies which multipath send state receives CRYPTO acknowledgements.
+    pub fn new(epoch: Epoch, facts: Arc<HandshakeFacts>, shared_state: ArcMultiBufMap) -> Self {
+        Self { sender: ArcSender::new(epoch, facts, shared_state), recver: recv::create() }
     }
 
     /// Create a [`CryptoStreamWriter`] which belong to this crypto stream.

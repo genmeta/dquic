@@ -190,8 +190,14 @@ pub fn initial_paths_with_timeouts(
     let router = Arc::new(qtransport::router::QuicRouter::new());
     let (inbox, _) = qtransport::packet::channel::new();
     let local_cids = qtransport::ArcLocalCids::new(role, odcid, scid, router.registry_on_issuing_scid(inbox, reliable_frames.clone()));
-    let initial_space =
-        Arc::new(qtransport::space::InitialSpace::new(scid, qtransport::keys::ArcKeys::new(Arc::new(keys)), None, facts.clone()));
+    let mpbuf_states = qrecovery::mphs::ArcMultiBufMap::new();
+    let initial_space = Arc::new(qtransport::space::InitialSpace::new(
+        scid,
+        qtransport::keys::ArcKeys::new(Arc::new(keys)),
+        None,
+        facts.clone(),
+        mpbuf_states.clone(),
+    ));
     let remote_cids = match role {
         qbase::role::Role::Client => qtransport::ArcRemoteCids::client(odcid, reliable_frames.clone()),
         qbase::role::Role::Server => qtransport::ArcRemoteCids::server(odcid, reliable_frames.clone()),
@@ -200,6 +206,7 @@ pub fn initial_paths_with_timeouts(
     qtransport::Paths::new(
         initial_space,
         facts,
+        mpbuf_states,
         qtransport::CidRegistry::new(local_cids, remote_cids),
         reliable_frames,
         max_idle_timeout,

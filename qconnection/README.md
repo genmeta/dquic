@@ -11,7 +11,7 @@
 - `DataStreams`：持有连接级流控，在 STREAM 封装时预留和结算共享额度，接收 STREAM/RESET_STREAM 时记账，并处理 MAX_DATA/DATA_BLOCKED。
 - ACK 生成日志持有本地 delay exponent；DataSpace 持有对端 exponent。growing 协程验证并分发参数，Paths 和 Burst 不保存参数表。
 - `client_growing`、`server_growing`：消费 TLS 密钥和结果，组装组件，推进接收拓扑与关闭流程。
-- 路径发送任务：每轮 Burst 读取空间快照，结合 ACK、路径验证、心跳、拥塞和反放大预算组包，再批量发送。路径激活通过 `Path::send_waker` 唤醒任务，调用者也可显式使用 `Paths::wake_all_to_send()`；首次 peer SCID 由 `Progress` 记录，CID cell 只唤醒等待该 CID 的选中路径。
+- 路径发送任务：每轮 Burst 直接读取已发布的空间，结合 ACK、路径验证、心跳、拥塞和反放大预算组包，再批量发送。路径激活通过 `Path::send_waker` 唤醒任务，调用者也可显式使用 `Paths::wake_all_to_send()`；首次 peer SCID 由 `Progress` 记录，CID cell 只唤醒等待该 CID 的选中路径。
 - `Paths::add_path`、`get_or_create_path`：登记或复用同一 Pathway 的路径，启动该路径唯一的发送任务。`del_path` 删除路径并停止其任务。
 
 ## 全局入口
@@ -87,7 +87,7 @@ Endpoint 列表与 NAT 分类独立，outer 就绪即可用于普通通信。握
 
 客户端调用者准备 TLS context、本地参数、Initial keys 和 `Paths`，向 Router 注册 SCID，并通过 `Paths::add_path` 添加可用路径。`client_growing` 接收同一份 `Paths`。服务端收到第一条 Initial 后创建 `Paths` 并添加来源路径；原始 DCID 仍由 listener 通过同一 Router 注册，listener 保留其 entry 至成长协程退出。
 
-`Paths::new(initial_space, facts, cid_registry, reliable_frames, max_idle_timeout, defer_idle_timeout)` 创建连接共享的 `ArcIdleTimer`，并启动等待 `timeout().await` 的任务；超时通过 `close_reason` 进入已有关闭流程。各空间成功收发的所有包都通知该计时器，包括 ACK-only 和 PING。每条路径单独持有 `ArcHeartbeat`，接收真实的 `PacketContent`，并作为 `Package` 参与 Initial、Handshake 和 Data 组包；只有有效载荷更新其活动计时。参数协商后更新连接超时和已有路径的心跳间隔，新路径使用更新后的配置。关闭连接时取消空闲计时和心跳，路径退休时取消该路径的心跳。
+`Paths::new(initial_space, facts, mpbuf_states, cid_registry, reliable_frames, max_idle_timeout, defer_idle_timeout)` 创建连接共享的 `ArcIdleTimer`，并启动等待 `timeout().await` 的任务；超时通过 `close_reason` 进入已有关闭流程。各空间成功收发的所有包都通知该计时器，包括 ACK-only 和 PING。每条路径单独持有 `ArcHeartbeat`，接收真实的 `PacketContent`，并作为 `Package` 参与 Initial、Handshake 和 Data 组包；只有有效载荷更新其活动计时。参数协商后更新连接超时和已有路径的心跳间隔，新路径使用更新后的配置。关闭连接时取消空闲计时和心跳，路径退休时取消该路径的心跳。
 
 客户端和服务端都在创建连接任务时，将成长协程与 `recv::tick(paths.clone())` 放进同一个 `tokio::join!`。直接使用底层成长协程的调用者也需要这样接线；取消连接任务会同时取消 tick。
 
@@ -100,11 +100,12 @@ let cid_registry = qconnection::CidRegistry::new(
     qconnection::ArcRemoteCids::client(original_dcid, reliable_frames.clone()),
 );
 let facts = Arc::new(qbase::handshake::HandshakeFacts::with_role(Role::Client));
+let mpbuf_states = qrecovery::mphs::ArcMultiBufMap::new();
 let initial_space = Arc::new(InitialSpace::new(
-    scid, initial_keys, None, facts.clone(),
+    scid, initial_keys, None, facts.clone(), mpbuf_states.clone(),
 ));
 let paths = qconnection::Paths::new(
-    initial_space.clone(), facts, cid_registry, reliable_frames,
+    initial_space.clone(), facts, mpbuf_states, cid_registry, reliable_frames,
     max_idle_timeout, defer_idle_timeout,
 );
 
@@ -136,7 +137,7 @@ tokio::spawn(async move { tokio::join!(growing, tick).0 });
 
 外层 select 覆盖每次 TLS 等待、HANDSHAKE_DONE 等待和成熟阶段，close 可在任一阶段打断成长。关闭只处理已经建立的空间，不为清理预建 Handshake 或 Data。
 
-恢复跟踪器由 `Paths` 持有，与包空间一同安装和退休。各路径发送任务在被唤醒后重新读取空间快照，尚未发布的空间不参与组包。
+恢复跟踪器由 `Paths` 持有，与包空间一同安装和退休。各路径发送任务在被唤醒后重新读取已发布的空间，尚未发布的空间不参与组包。
 
 Initial、Handshake、1-RTT 各自持有 typed receiver 并独立等待该空间密钥；没有统一 Packet 队列或中间分流任务。Closing 期间这些任务继续接收 CLOSE；Draining 结束后 growing 取消接收任务、淘汰密钥并释放 CID 与路由守卫。额外 ODCID entry 的拥有者在协程退出后释放它。
 

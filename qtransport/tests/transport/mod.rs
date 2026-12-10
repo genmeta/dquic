@@ -171,6 +171,7 @@ fn transport(role: Role, keys: qtls::OneRttKeyMaterial, limits: u32) -> Arc<Tran
         reliable,
         params.local::<u64>(qbase::param::ParameterId::AckDelayExponent) as u32,
         confirmed_handshake(role),
+        Default::default(),
     ));
     data.keys.allow_update();
     Arc::new(Transport { data, parameters: params })
@@ -443,7 +444,7 @@ async fn address_validation_uses_available_budget_without_forcing_padding() {
         let mut bytes = vec![0; length];
         let (size, packets) = spaces.poll_dump(
             &mut cx,
-            &path.cc,
+            &mut path.cc.lock(),
             0,
             ConnectionId::from_slice(b"original"),
             &mut bytes,
@@ -470,8 +471,12 @@ async fn address_validation_coalesces_without_forcing_minimum_mtu() {
     use tokio::io::AsyncWriteExt;
 
     let [(_client, transport, path), _] = pair(1);
-    let handshake =
-        Arc::new(HandshakeSpace::new(Default::default(), ArcKeys::new(Arc::new(fixed_keys())), confirmed_handshake(Role::Client)));
+    let handshake = Arc::new(HandshakeSpace::new(
+        Default::default(),
+        ArcKeys::new(Arc::new(fixed_keys())),
+        confirmed_handshake(Role::Client),
+        Default::default(),
+    ));
     handshake.crypto.writer().write_all(b"handshake").await.unwrap();
     let spaces = ArcSpaces::default();
     spaces.retire(Epoch::Initial);
@@ -481,7 +486,7 @@ async fn address_validation_coalesces_without_forcing_minimum_mtu() {
     let mut bytes = [0; 1200];
     let (size, packets) = spaces.poll_dump(
         &mut Context::from_waker(std::task::Waker::noop()),
-        &path.cc,
+        &mut path.cc.lock(),
         0,
         ConnectionId::from_slice(b"original"),
         &mut bytes,
@@ -547,7 +552,7 @@ async fn long_header_receive_uses_each_spaces_keys_and_journal() {
         material.opening.seal(0, &mut bytes, offset, offset + pn_len, material.opening.packet.tag_len()).unwrap();
         let facts = Arc::new(qbase::handshake::HandshakeFacts::with_role(Role::Server));
         facts.quit_mp_replaying();
-        let space = Arc::new(Space::new(epoch, Default::default(), ArcKeys::new(Arc::new(material)), facts));
+        let space = Arc::new(Space::new(epoch, Default::default(), ArcKeys::new(Arc::new(material)), facts, Default::default()));
         let ready = space.keys.get().unwrap();
         assert!(Arc::ptr_eq(&space.keys.get().unwrap(), &ready));
         let (inbox, rcvd_pkt) = channel::new();
@@ -1500,6 +1505,7 @@ async fn empty_inbox_wait_ends_when_channel_closes() {
         Default::default(),
         crate::keys::ArcKeys::new(Arc::new(fixed_keys())),
         Arc::new(qbase::handshake::HandshakeFacts::with_role(Role::Server)),
+        Default::default(),
     ));
     let mut task = tokio::spawn(receive_packets(
         rcvd_pkt.initial,

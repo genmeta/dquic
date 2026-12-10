@@ -17,6 +17,7 @@ use qbase::{
 };
 use qcongestion::{Algorithm, ArcCC, CongestionController, MSS};
 use qprotocol::QuicProtocol;
+use qrecovery::mphs::ArcMultiBufMap;
 use tokio::time::Instant;
 
 use crate::{ArcDcid, ArcProgress, ArcResend, space::ArcSpaces, terminate::ArcTerminator};
@@ -31,6 +32,7 @@ pub struct Path {
     pub pathway: Pathway,
     pub dcid: ArcDcid,
     pub cc: ArcCC,
+    pub mpbuf_states: ArcMultiBufMap,
     pub send_waker: Arc<SendWaker>,
     /// Only path shutdown/disable interrupts a pending socket submission.
     io_waker: Mutex<Option<Waker>>,
@@ -54,6 +56,7 @@ impl Path {
         dcid: ArcDcid,
         pathway: Pathway,
         hs_facts: Arc<HandshakeFacts>,
+        mpbuf_states: ArcMultiBufMap,
         spaces: ArcSpaces,
         resenders: ArcResend,
         heartbeat: ArcHeartbeat,
@@ -61,6 +64,12 @@ impl Path {
         progress: ArcProgress,
     ) -> Self {
         let is_active = !hs_facts.has_selected_path() || hs_facts.is_handshake_done();
+        if hs_facts.is_mp_replaying() {
+            let mut maps = mpbuf_states.lock_guard();
+            if hs_facts.is_mp_replaying() {
+                maps.add(pathway);
+            }
+        }
         let validation = ArcValidation::new();
         let cc = ArcCC::new(
             Algorithm::NewReno,
@@ -74,6 +83,7 @@ impl Path {
             pathway,
             dcid,
             cc,
+            mpbuf_states,
             send_waker: Arc::default(),
             io_waker: Mutex::new(None),
             validation,

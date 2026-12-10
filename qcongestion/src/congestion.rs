@@ -15,7 +15,7 @@ use crate::{
     Algorithm, MSS, Resend, Transport,
     algorithm::{Control, new_reno::NewReno},
     pacing::{self, Pacer},
-    packets::{PacketSpace, SentPacket},
+    packets::{PacketSpace, SentPacket, State},
     rtt::{ArcRtt, INITIAL_RTT},
 };
 
@@ -340,6 +340,18 @@ impl CongestionController {
             // PTO. Send new data if available, else retransmit old data.
             // If neither is available, send a single PING frame.
             if let Some((_, epoch)) = self.get_pto_time_and_epoch() {
+                if epoch != Epoch::Data {
+                    let tracker = self.resenders.read_guard().get(epoch as u64).cloned();
+                    if let Some(tracker) = tracker {
+                        // Probe this path's handshake flight without declaring it lost in CC.
+                        let mut pns = self.packet_spaces[epoch]
+                            .sent_packets
+                            .iter()
+                            .filter(|packet| packet.state == State::Inflight && packet.ack_eliciting)
+                            .map(|packet| packet.packet_number);
+                        tracker.resend(PacketLostTrigger::PtoExpired, &mut pns);
+                    }
+                }
                 self.send_ack_eliciting_packet(epoch, 1);
             }
         }
@@ -462,13 +474,51 @@ impl CongestionController {
     }
 
     #[inline]
-    fn send_quota(&mut self) -> usize {
+    fn available_quota(&mut self) -> usize {
         let now = Instant::now();
         let pacing_quota =
             self.pacer.schedule(self.rtt.smoothed_rtt(), self.algorithm.congestion_window(), self.mtu(), now, self.algorithm.pacing_rate());
         // Pacing tokens do not permit sending past the outstanding-byte limit.
         let window = self.algorithm.congestion_window().saturating_sub(self.algorithm.bytes_in_flight());
         pacing_quota.min(window)
+    }
+
+    /// Return the prepared assembly budget, or compute live credit outside assembly.
+    pub fn send_quota(&mut self) -> usize {
+        if let Some(budget) = self.burst_budget {
+            return budget;
+        }
+        let send_quota = self.available_quota();
+        self.pending_burst = send_quota < self.mtu();
+        if self.pending_burst { 0 } else { send_quota }
+    }
+
+    /// Return this epoch's outstanding probe allowance under the current guard.
+    pub fn need_send_ack_eliciting(&self, epoch: Epoch) -> usize {
+        self.need_send_ack_eliciting_packets[epoch]
+    }
+
+    /// Charge sealed bytes to the prepared budget without charging submitted bytes.
+    pub fn on_pkt_sealed(&mut self, sent_bytes: usize) {
+        if let Some(budget) = self.burst_budget.as_mut() {
+            *budget = budget.saturating_sub(sent_bytes);
+        }
+    }
+
+    /// Drive recovery and prepare a burst while the caller's path state is installed.
+    pub fn prepare_burst_budget(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
+        // Tick runs inside the sender's poll; it must not notify a previous registration.
+        self.tx_waker = None;
+        self.tick()?;
+        let quota = self.available_quota();
+        // PTO uses each space's probe allowance for one datagram.
+        let probe = self.need_send_ack_eliciting_packets.iter().any(|&need| need > 0);
+        self.pending_burst = quota < self.mtu() || probe;
+        self.burst_budget = Some(if self.pending_burst { 0 } else { quota });
+        // ACK/recovery timers also need this waiter when quota is already available.
+        // The path cancels it if the complete collect poll returns Ready.
+        self.tx_waker = Some(cx.waker().clone());
+        Ok(())
     }
 
     //OnPacketNumberSpaceDiscarded(pn_space):
@@ -612,9 +662,7 @@ impl ArcCC {
     }
 
     pub fn on_pkt_sealed(&self, sent_bytes: usize) {
-        if let Some(budget) = self.lock().burst_budget.as_mut() {
-            *budget = budget.saturating_sub(sent_bytes);
-        }
+        self.lock().on_pkt_sealed(sent_bytes);
     }
 
     /// Install negotiated local ACK scheduling and peer ACK/PTO bounds.
@@ -654,19 +702,7 @@ impl super::Transport for ArcCC {
     }
 
     fn prepare_burst_budget(&self, cx: &mut Context<'_>) -> io::Result<()> {
-        let mut cc = self.lock();
-        // Tick runs inside the sender's poll; it must not notify a previous registration.
-        cc.tx_waker = None;
-        cc.tick()?;
-        let quota = cc.send_quota();
-        // PTO uses each space's probe allowance for one datagram.
-        let probe = cc.need_send_ack_eliciting_packets.iter().any(|&need| need > 0);
-        cc.pending_burst = quota < cc.mtu() || probe;
-        cc.burst_budget = Some(if cc.pending_burst { 0 } else { quota });
-        // ACK/recovery timers also need this waiter when quota is already available.
-        // The path cancels it if the complete collect poll returns Ready.
-        cc.tx_waker = Some(cx.waker().clone());
-        Ok(())
+        self.lock().prepare_burst_budget(cx)
     }
 
     fn refresh_budget(&self) {
@@ -677,7 +713,7 @@ impl super::Transport for ArcCC {
         let mut guard = self.0.lock().unwrap();
         guard.tick()?;
 
-        if guard.pending_burst && guard.send_quota() >= guard.mtu() {
+        if guard.pending_burst && guard.available_quota() >= guard.mtu() {
             guard.pending_burst = false;
             guard.wake_sender();
         }
@@ -689,13 +725,7 @@ impl super::Transport for ArcCC {
     }
 
     fn send_quota(&self) -> usize {
-        let mut guard = self.0.lock().unwrap();
-        if let Some(budget) = guard.burst_budget {
-            return budget;
-        }
-        let send_quota = guard.send_quota();
-        guard.pending_burst = send_quota < guard.mtu();
-        if guard.pending_burst { 0 } else { send_quota }
+        self.lock().send_quota()
     }
 
     fn retransmit_and_expire_time(&self, epoch: Epoch) -> (Duration, Duration) {
@@ -744,8 +774,7 @@ impl super::Transport for ArcCC {
     }
 
     fn need_send_ack_eliciting(&self, epoch: Epoch) -> usize {
-        let guard = self.0.lock().unwrap();
-        guard.need_send_ack_eliciting_packets[epoch]
+        self.lock().need_send_ack_eliciting(epoch)
     }
 }
 

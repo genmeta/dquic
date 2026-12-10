@@ -83,16 +83,17 @@ impl Debug for State {
  * 之所以采用这种数据结构，是考虑到CPU缓存行有64字节，可一次处理8段数据，足够很多小流传输了，很高效。
  * 即便是大流，其中相同状态的合并起来，各种不同状态的区间也不会很多，相比于链表、跳表、线段树等结构依然很高效。
  */
-#[derive(Default, Debug)]
-struct BufMap(VecDeque<State>, u64);
+/// Byte-range progress independent of its buffered payload.
+#[derive(Default, Debug, Clone)]
+pub struct BufMap(VecDeque<State>, u64);
 
 impl BufMap {
-    fn size(&self) -> u64 {
+    pub(crate) fn size(&self) -> u64 {
         self.1
     }
 
     // 追加写数据
-    fn extend_to(&mut self, pos: u64) -> u64 {
+    pub(crate) fn extend_to(&mut self, pos: u64) -> u64 {
         debug_assert!(pos < (1 << 62), "pos({pos}) overflow",);
         debug_assert!(pos >= self.size(), "pos({pos}) less than {}", self.size());
 
@@ -191,14 +192,19 @@ impl BufMap {
 
     // 收到了ack确认，确认的数据不需再发送，对于头部连续确认的数据，就可以删掉。
     // 寻找到ack区间所在的位置，将这些区间都染成Recved，然后检查前后是否有需要合并的区间，合并之。
-    // ack区间，不能ack到Pending的数据，因为Pending的数据尚未发送过，当然无法被ack。
-    fn ack_rcvd(&mut self, range: &Range<u64>) {
+    // 普通流不能确认 Pending；CRYPTO 的其他路径副本收到确认时允许。
+    pub(crate) fn ack_rcvd(&mut self, range: &Range<u64>, allow_pending: bool) {
         let pos = self.0.binary_search_by(|s| s.offset().cmp(&range.start));
         let (mut drain_start, need_insert_at_start, mut drain_end, mut pre_color) = match pos {
             Ok(idx) => {
                 let s = self.0.get_mut(idx).unwrap();
                 let pre_color = s.color();
-                debug_assert!(pre_color != Color::Pending, "Recved Range({:?}) covered Pending part from {}", range, s.offset());
+                debug_assert!(
+                    allow_pending || pre_color != Color::Pending,
+                    "Recved Range({:?}) covered Pending part from {}",
+                    range,
+                    s.offset()
+                );
                 s.set_color(Color::Recved);
                 (self.same_before(idx, Color::Recved) + 1, false, idx + 1, pre_color)
             }
@@ -208,7 +214,12 @@ impl BufMap {
                 } else {
                     let s = self.0.get(idx - 1).unwrap();
                     let pre_color = s.color();
-                    debug_assert!(pre_color != Color::Pending, "Recved Range({:?}) covered Pending part from {}", range, s.offset());
+                    debug_assert!(
+                        allow_pending || pre_color != Color::Pending,
+                        "Recved Range({:?}) covered Pending part from {}",
+                        range,
+                        s.offset()
+                    );
                     (idx, pre_color != Color::Recved, idx, pre_color)
                 }
             }
@@ -220,7 +231,12 @@ impl BufMap {
             match entry {
                 Some(s) => match s.offset().cmp(&range.end) {
                     Ordering::Less => {
-                        debug_assert!(s.color() != Color::Pending, "Recved Range({:?}) covered Pending parts from {}", range, s.offset());
+                        debug_assert!(
+                            allow_pending || s.color() != Color::Pending,
+                            "Recved Range({:?}) covered Pending parts from {}",
+                            range,
+                            s.offset()
+                        );
                         drain_end += 1;
                         pre_color = s.color();
                     }
@@ -265,7 +281,7 @@ impl BufMap {
 
     // 寻找第一个不是Recved的位置，意味着之前的数据都已经被确认接收，
     // 发送缓冲区可以移动到该位置，以让发送缓冲区腾出更多空间
-    fn shift(&mut self) -> u64 {
+    pub(crate) fn shift(&mut self) -> u64 {
         loop {
             let entry = self.0.front();
             match entry {
@@ -389,14 +405,6 @@ impl BufMap {
             self.0.drain(drain_start..drain_end);
         }
     }
-
-    fn mark_flighting_lost(&mut self) {
-        for state in self.0.iter_mut() {
-            if state.color() == Color::Flighting {
-                state.set_color(Color::Lost);
-            }
-        }
-    }
 }
 
 impl BufMap {
@@ -511,6 +519,11 @@ impl SendBuf {
     /// Create a new [`SendBuf`] with the given size.
     pub fn with_capacity(capacity: u64) -> Self {
         Self { offset: 0, data: VecDeque::new(), max_data: capacity, state: BufMap::default() }
+    }
+
+    pub(crate) fn swap_state(&mut self, state: &mut BufMap) {
+        std::mem::swap(&mut self.state, state);
+        self.state.extend_to(self.written().min(self.max_data));
     }
 
     /// Write data to the [`SendBuf`].
@@ -630,10 +643,11 @@ impl SendBuf {
     ///
     /// The `range` is the range of data that has been acknowledged.
     /// Returns the number of bytes by which the acknowledged prefix advanced.
+    /// `allow_pending` lets a CRYPTO copy acknowledge bytes sent by another path.
     // 通过传输层接收到的对方的ack帧，确认某些包已经被接收到，这些包携带的数据即被确认。
-    // ack只能确认Flighting/Lost状态的区间；如果确认的是Lost区间，意味着之前的判定丢包是错误的。
-    pub fn on_data_acked(&mut self, range: &Range<u64>) -> u64 {
-        self.state.ack_rcvd(range);
+    // 普通流只确认Flighting/Lost；CRYPTO副本可以确认Pending。
+    pub fn on_data_acked(&mut self, range: &Range<u64>, allow_pending: bool) -> u64 {
+        self.state.ack_rcvd(range, allow_pending);
         // 对于头部连续确认接收到的，还要前进，以免浪费空间
         let min_unacked_pos = self.state.shift();
         let advance = min_unacked_pos.saturating_sub(self.offset);
@@ -664,12 +678,6 @@ impl SendBuf {
     // 或者距离发送该段数据之后相当长一段时间都没收到它的确认。
     pub fn may_loss_data(&mut self, range: &Range<u64>) {
         self.state.may_loss(range);
-    }
-
-    /// Make all unacknowledged flighting ranges available for retransmission.
-    /// Call after all ranges have been picked so a packet cannot repeat its own data.
-    pub fn multipath_handshake(&mut self) {
-        self.state.mark_flighting_lost();
     }
 
     /// Return whether all data currently written has been received(acknowledged) by the peer.
@@ -764,13 +772,13 @@ mod tests {
         let mut buf_map = BufMap::default();
         buf_map.extend_to(200);
         assert!(buf_map.pick(|_| Some(120), usize::MAX, u64::MAX).is_ok());
-        buf_map.ack_rcvd(&(0..20));
+        buf_map.ack_rcvd(&(0..20), false);
         assert_eq!(
             buf_map.0,
             vec![State::encode(0, Color::Recved), State::encode(20, Color::Flighting), State::encode(120, Color::Pending)]
         );
 
-        buf_map.ack_rcvd(&(30..50));
+        buf_map.ack_rcvd(&(30..50), false);
         assert_eq!(
             buf_map.0,
             vec![
@@ -782,7 +790,7 @@ mod tests {
             ]
         );
 
-        buf_map.ack_rcvd(&(25..55));
+        buf_map.ack_rcvd(&(25..55), false);
         assert_eq!(
             buf_map.0,
             vec![
@@ -794,20 +802,20 @@ mod tests {
             ]
         );
 
-        buf_map.ack_rcvd(&(20..25));
+        buf_map.ack_rcvd(&(20..25), false);
         assert_eq!(
             buf_map.0,
             vec![State::encode(0, Color::Recved), State::encode(55, Color::Flighting), State::encode(120, Color::Pending)]
         );
 
         buf_map.0.pop_front();
-        buf_map.ack_rcvd(&(20..55));
+        buf_map.ack_rcvd(&(20..55), false);
         assert_eq!(buf_map.0, vec![State::encode(55, Color::Flighting), State::encode(120, Color::Pending)]);
 
-        buf_map.ack_rcvd(&(30..70));
+        buf_map.ack_rcvd(&(30..70), false);
         assert_eq!(buf_map.0, vec![State::encode(70, Color::Flighting), State::encode(120, Color::Pending)]);
 
-        buf_map.ack_rcvd(&(100..119));
+        buf_map.ack_rcvd(&(100..119), false);
         assert_eq!(
             buf_map.0,
             vec![
@@ -824,12 +832,12 @@ mod tests {
             vec![State::encode(70, Color::Flighting), State::encode(100, Color::Recved), State::encode(119, Color::Flighting),]
         );
 
-        buf_map.ack_rcvd(&(119..150));
+        buf_map.ack_rcvd(&(119..150), false);
         assert_eq!(
             buf_map.0,
             vec![State::encode(70, Color::Flighting), State::encode(100, Color::Recved), State::encode(150, Color::Flighting),]
         );
-        buf_map.ack_rcvd(&(150..200));
+        buf_map.ack_rcvd(&(150..200), false);
         assert_eq!(buf_map.0, vec![State::encode(70, Color::Flighting), State::encode(100, Color::Recved),]);
     }
 
@@ -839,7 +847,7 @@ mod tests {
         let mut buf_map = BufMap::default();
         buf_map.extend_to(200);
         assert!(buf_map.pick(|_| Some(120), usize::MAX, u64::MAX).is_ok());
-        buf_map.ack_rcvd(&(20..40));
+        buf_map.ack_rcvd(&(20..40), false);
         buf_map.0.insert(2, State::encode(30, Color::Pending));
         assert_eq!(
             buf_map.0,
@@ -852,7 +860,7 @@ mod tests {
                 State::encode(120, Color::Pending)
             ]
         );
-        buf_map.ack_rcvd(&(0..50));
+        buf_map.ack_rcvd(&(0..50), false);
     }
 
     #[test]
@@ -880,8 +888,8 @@ mod tests {
             ]
         );
 
-        buf_map.ack_rcvd(&(0..10));
-        buf_map.ack_rcvd(&(70..100));
+        buf_map.ack_rcvd(&(0..10), false);
+        buf_map.ack_rcvd(&(70..100), false);
         buf_map.0.pop_front();
         assert_eq!(
             buf_map.0,
@@ -940,7 +948,7 @@ mod tests {
             ]
         );
 
-        buf_map.ack_rcvd(&(20..55));
+        buf_map.ack_rcvd(&(20..55), false);
         assert_eq!(
             buf_map.0,
             vec![
@@ -969,7 +977,7 @@ mod tests {
             ]
         );
 
-        buf_map.ack_rcvd(&(20..120));
+        buf_map.ack_rcvd(&(20..120), false);
         assert_eq!(buf_map.0, vec![State::encode(10, Color::Lost), State::encode(20, Color::Recved), State::encode(120, Color::Pending),]);
 
         buf_map.may_loss(&(50..80));
@@ -989,7 +997,7 @@ mod tests {
         assert!(buf_map.pick(|_| Some(46), usize::MAX, u64::MAX).is_ok());
         assert_eq!(buf_map.0, vec![State::encode(0, Color::Flighting)]);
 
-        buf_map.ack_rcvd(&(0..2));
+        buf_map.ack_rcvd(&(0..2), false);
         assert_eq!(buf_map.0, vec![State::encode(0, Color::Recved), State::encode(2, Color::Flighting)]);
 
         buf_map.may_loss(&(0..46));

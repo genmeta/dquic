@@ -17,13 +17,12 @@ use qbase::{
     },
     util::IndexDeque,
 };
-use qcongestion::{ArcCC, Transport as _};
+use qcongestion::CongestionController;
 use smallvec::SmallVec;
 use tokio::time::Instant;
 
 use super::Encapsulate;
 
-#[derive(Clone)]
 struct Spaces(IndexDeque<Arc<dyn Encapsulate>, 2>);
 
 /// Shared packet-number spaces. Queue membership is accessed through space operations.
@@ -66,9 +65,9 @@ impl ArcSpaces {
         Epoch::EPOCHS.into_iter().filter_map(|epoch| self.get(epoch))
     }
 
-    /// Drive recovery timers for the installed spaces.
+    /// Drive Data recovery; early-space retransmission belongs to each path's CC.
     pub fn on_tick(&self, now: Instant) {
-        for space in self.iter() {
+        if let Some(space) = self.get(Epoch::Data) {
             space.on_tick(now);
         }
     }
@@ -78,7 +77,7 @@ impl ArcSpaces {
     pub fn poll_dump(
         &self,
         cx: &mut Context<'_>,
-        cc: &ArcCC,
+        cc: &mut CongestionController,
         overhead: usize,
         dcid: ConnectionId,
         bytes: &mut [u8],
@@ -86,7 +85,7 @@ impl ArcSpaces {
         frames: &mut Vec<GuaranteedFrame>,
         sources: &mut [&mut dyn for<'b> Package<&'b mut [u8]>],
     ) -> (usize, SmallVec<[Metadata; 1]>) {
-        let spaces = self.0.read().unwrap().clone();
+        let spaces = self.0.read().unwrap();
         let quota = cc.send_quota();
         let length = bytes.len().min(if quota == 0 {
             usize::MAX
@@ -94,12 +93,12 @@ impl ArcSpaces {
             quota.saturating_sub(overhead)
         });
         let mut datagram = Cursor::new(&mut bytes[..length]);
-        let (size, packets) = spaces.poll_dump_at(cx, cc, dcid, Epoch::Initial, &mut datagram, packet_content, None, frames, sources);
-        let in_flight: usize = packets.iter().filter(|meta| meta.in_flight).map(|meta| meta.pktlen).sum();
+        let result = spaces.poll_dump_at(cx, cc, dcid, Epoch::Initial, &mut datagram, packet_content, None, frames, sources);
+        let in_flight: usize = result.1.iter().filter(|meta| meta.in_flight).map(|meta| meta.pktlen).sum();
         if in_flight > 0 {
             cc.on_pkt_sealed(in_flight + overhead);
         }
-        (size, packets)
+        result
     }
 }
 
@@ -116,7 +115,7 @@ impl Spaces {
     fn poll_dump_at(
         &self,
         cx: &mut Context<'_>,
-        cc: &ArcCC,
+        cc: &mut CongestionController,
         dcid: ConnectionId,
         epoch: Epoch,
         datagram: &mut Cursor<&mut [u8]>,

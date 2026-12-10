@@ -29,6 +29,7 @@
 //! [`CryptoStream`]: crate::crypto::CryptoStream
 pub mod crypto;
 pub mod journal;
+pub mod mphs;
 pub mod recv;
 pub mod reliable;
 pub mod send;

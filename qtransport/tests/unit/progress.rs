@@ -139,6 +139,7 @@ async fn packet_events_retire_initial_from_both_queues() {
             Default::default(),
             qtransport::keys::ArcKeys::new(std::sync::Arc::new(crate::common::initial_keys(role == Role::Server))),
             paths.progress.facts(),
+            paths.mpbuf_states.clone(),
         ));
         assert!(paths.progress.install_handshake(handshake.clone()));
         paths.progress.on_handshake_sent();
@@ -151,4 +152,36 @@ async fn packet_events_retire_initial_from_both_queues() {
         paths.retire_all();
         assert!(handshake.keys.get().is_err());
     }
+}
+
+#[tokio::test]
+async fn space_installation_waits_for_the_current_handshake_burst() {
+    use std::{sync::Arc, time::Duration};
+
+    use qbase::{Epoch, role::Role};
+
+    let paths = crate::common::initial_paths(Role::Server, Default::default(), Default::default(), crate::common::initial_keys(true));
+    let handshake = Arc::new(qtransport::space::HandshakeSpace::new(
+        Default::default(),
+        qtransport::keys::ArcKeys::new(Arc::new(crate::common::initial_keys(true))),
+        paths.progress.facts(),
+        paths.mpbuf_states.clone(),
+    ));
+    let guard = paths.mpbuf_states.lock_guard();
+    let progress = paths.progress.clone();
+    let (started, start) = std::sync::mpsc::channel();
+    let (done, completed) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        started.send(()).unwrap();
+        let installed = progress.install_handshake(handshake);
+        done.send(installed).unwrap();
+    });
+    start.recv().unwrap();
+    assert!(matches!(completed.recv_timeout(Duration::from_millis(50)), Err(std::sync::mpsc::RecvTimeoutError::Timeout)));
+    assert!(paths.spaces.get(Epoch::Handshake).is_none());
+    drop(guard);
+    assert!(completed.recv_timeout(Duration::from_secs(2)).unwrap());
+    thread.join().unwrap();
+    assert!(paths.spaces.get(Epoch::Handshake).is_some());
+    paths.retire_all();
 }

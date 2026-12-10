@@ -38,6 +38,7 @@ fn data(receiver: &super::DataFixture, keys: ArcOneRttKeys) -> Arc<DataSpace> {
         receiver.spaces.data.reliable_frames.clone(),
         0,
         receiver.paths.progress.facts(),
+        receiver.paths.mpbuf_states.clone(),
     ))
 }
 
@@ -126,6 +127,7 @@ async fn authentication_budget_spans_levels_paths_and_generations_and_stops_queu
             Default::default(),
             qtransport::keys::ArcKeys::new(Arc::new(crate::common::initial_keys(true))),
             paths.progress.facts(),
+            paths.mpbuf_states.clone(),
         ));
         let link = Link::new("127.0.0.1:48001".parse().unwrap(), format!("127.0.0.1:{}", 49000 + epoch as u16).parse().unwrap());
         let credit = packet.bytes.len();

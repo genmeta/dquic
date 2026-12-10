@@ -19,11 +19,12 @@ use qbase::{
         assemble::{Metadata, Package},
     },
 };
-use qcongestion::{ArcCC, Transport as _};
+use qcongestion::CongestionController;
 use qevent::quic::recovery::PacketLostTrigger;
 use qrecovery::{
     crypto::CryptoStream,
     journal::{ArcRcvdJournal, ArcSentJournal},
+    mphs::ArcMultiBufMap,
 };
 use smallvec::SmallVec;
 use tokio::time::Instant;
@@ -60,12 +61,12 @@ impl<K> AsRef<Space<K>> for Space<K> {
 
 impl<K> Space<K> {
     /// Create a packet-number space with ready keys.
-    pub fn new(epoch: Epoch, initial_scid: ConnectionId, keys: K, facts: Arc<HandshakeFacts>) -> Self {
+    pub fn new(epoch: Epoch, initial_scid: ConnectionId, keys: K, facts: Arc<HandshakeFacts>, mpbuf_states: ArcMultiBufMap) -> Self {
         Self {
             initial_scid,
             epoch,
             keys,
-            crypto: CryptoStream::with_facts(facts),
+            crypto: CryptoStream::new(epoch, facts, mpbuf_states),
             sent_journal: ArcSentJournal::default(),
             rcvd_journal: ArcRcvdJournal::with_capacity(0, None),
         }
@@ -100,13 +101,17 @@ impl<K> ReceiveFrame<AckFrame> for Space<K> {
 
     /// The caller holds the receiving path's CC lock before entering the journal.
     fn recv_frame(&self, frame: AckFrame) -> Result<Self::Output, Error> {
-        let mut crypto_acked = false;
+        let mut crypto_frames = SmallVec::<[_; 2]>::new();
         self.sent_journal.on_acked(&frame, |frame| {
             if let GuaranteedFrame::Crypto(frame) = frame {
-                crypto_acked |= frame.len() > 0;
-                self.crypto.outgoing().on_data_acked(frame);
+                crypto_frames.push(*frame);
             }
         })?;
+        // Sender acquires MultiBufMap; never wait for it while holding the journal.
+        let crypto_acked = crypto_frames.iter().any(|frame| frame.len() > 0);
+        for frame in crypto_frames {
+            self.crypto.outgoing().on_data_acked(&frame);
+        }
         Ok((frame, crypto_acked))
     }
 }
@@ -282,7 +287,7 @@ pub trait Encapsulate: Transmit {
     fn poll_dump(
         &self,
         cx: &mut Context<'_>,
-        cc: &ArcCC,
+        cc: &mut CongestionController,
         dcid: ConnectionId,
         datagram: &mut Cursor<&mut [u8]>,
         packet_content: PacketContent,

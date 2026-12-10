@@ -78,6 +78,7 @@ pub fn pair() -> [Arc<DataFixture>; 2] {
                 Default::default(),
                 ArcKeys::new(Arc::new(super::initial_keys(role == Role::Server))),
                 facts.clone(),
+                paths.mpbuf_states.clone(),
             ));
             let reliable_frames = paths.reliable_frames.clone();
             let streams = qtransport::DataStreams::new(
@@ -96,6 +97,7 @@ pub fn pair() -> [Arc<DataFixture>; 2] {
                 reliable_frames.clone(),
                 parameters.local::<u64>(qbase::param::ParameterId::AckDelayExponent) as u32,
                 facts,
+                paths.mpbuf_states.clone(),
             ));
             let concrete = SpaceFixture { initial: super::initial_space(&paths.spaces), handshake, data };
             let fixture = Arc::new(DataFixture { paths, parameters, spaces: concrete });

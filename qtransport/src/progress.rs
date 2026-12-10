@@ -2,6 +2,8 @@
 use std::sync::{Arc, Mutex};
 
 use qbase::{Epoch, cid::ConnectionId, handshake::HandshakeFacts, role::Role};
+use qcongestion::Transport as _;
+use qrecovery::mphs::ArcMultiBufMap;
 
 use crate::{
     ArcRemoteCids, ArcResend, Paths,
@@ -17,12 +19,13 @@ pub struct ArcProgress(Arc<Mutex<Progress>>);
 impl ArcProgress {
     pub fn new(
         facts: Arc<HandshakeFacts>,
+        mpbuf_states: ArcMultiBufMap,
         remote_cids: ArcRemoteCids,
         spaces: ArcSpaces,
         resenders: ArcResend,
         terminator: ArcTerminator,
     ) -> Self {
-        Self(Arc::new(Mutex::new(Progress::new(facts, remote_cids, spaces, resenders, terminator))))
+        Self(Arc::new(Mutex::new(Progress::new(facts, mpbuf_states, remote_cids, spaces, resenders, terminator))))
     }
 
     pub fn facts(&self) -> Arc<HandshakeFacts> {
@@ -72,6 +75,7 @@ impl ArcProgress {
 /// Connection resources used by handshake transitions.
 struct Progress {
     facts: Arc<HandshakeFacts>,
+    mpbuf_states: ArcMultiBufMap,
     role: Role,
     remote_cids: ArcRemoteCids,
     spaces: ArcSpaces,
@@ -82,12 +86,13 @@ struct Progress {
 impl Progress {
     fn new(
         facts: Arc<HandshakeFacts>,
+        mpbuf_states: ArcMultiBufMap,
         remote_cids: ArcRemoteCids,
         spaces: ArcSpaces,
         resenders: ArcResend,
         terminator: ArcTerminator,
     ) -> Self {
-        Self { role: facts.role(), facts, remote_cids, spaces, loss_resender: resenders, terminator }
+        Self { role: facts.role(), facts, mpbuf_states, remote_cids, spaces, loss_resender: resenders, terminator }
     }
 
     fn on_initial_received(&mut self, peer_scid: ConnectionId) -> bool {
@@ -144,10 +149,20 @@ impl Progress {
             return false;
         }
         path.dcid.upgrade();
-        self.facts.quit_mp_replaying();
         for other in entries.values() {
             if !Arc::ptr_eq(other, path) {
                 other.disable();
+                for epoch in [Epoch::Initial, Epoch::Handshake] {
+                    other.cc.discard_epoch(epoch);
+                }
+            }
+        }
+        if self.facts.is_mp_replaying() {
+            let senders = [Epoch::Initial, Epoch::Handshake].map(|epoch| self.spaces.get(epoch).map(|space| space.crypto().sender.clone()));
+            let mut maps = paths.mpbuf_states.lock_guard();
+            if self.facts.is_mp_replaying() {
+                maps.upgrade(&path.pathway, &senders);
+                self.facts.quit_mp_replaying();
             }
         }
         path.enable();
@@ -182,9 +197,14 @@ impl Progress {
         self.retire(Epoch::Data);
     }
 
-    /// Called under the lifecycle lock; collection locks never enclose a CC operation.
+    /// Publish new epochs between handshake bursts, without copying the space queue.
     fn install(&self, space: Arc<impl Encapsulate + qcongestion::Resend>) {
-        self.spaces.add(space.clone());
+        if self.facts.is_mp_replaying() {
+            let _guard = self.mpbuf_states.lock_guard();
+            self.spaces.add(space.clone());
+        } else {
+            self.spaces.add(space.clone());
+        }
         self.loss_resender.write_guard().push_back(space.clone()).expect("next recovery epoch");
         self.terminator.register(Arc::new(space.crypto().clone()));
     }

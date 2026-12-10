@@ -41,7 +41,7 @@ impl Sender {
         self.bytes.resize(length, 0);
         let (size, packets) = spaces.poll_dump(
             &mut Context::from_waker(std::task::Waker::noop()),
-            &self.path.cc,
+            &mut self.path.cc.lock(),
             overhead,
             ConnectionId::from_slice(b"original"),
             self.bytes.as_mut(),

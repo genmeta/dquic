@@ -76,7 +76,7 @@ pub async fn server_growing(initial_space: Arc<InitialSpace>, rcvd_pkt: RcvdPack
             cid_registry.remote.set_limit(parameters.local(ParameterId::ActiveConnectionIdLimit));
 
             let hs_keys = tls_ctx.read_keys().await?;
-            let hs_space = Arc::new(HandshakeSpace::new(scid, ArcKeys::from(hs_keys), progress.facts()));
+            let hs_space = Arc::new(HandshakeSpace::new(scid, ArcKeys::from(hs_keys), progress.facts(), paths.mpbuf_states.clone()));
             let _ = progress.install_handshake(hs_space.clone());
 
             tokio::spawn(read_space_to_tls(tls_ctx.clone(), hs_space.as_ref(), paths.clone()));
@@ -96,6 +96,7 @@ pub async fn server_growing(initial_space: Arc<InitialSpace>, rcvd_pkt: RcvdPack
                 reliable_frames.clone(),
                 parameters.local::<u64>(ParameterId::AckDelayExponent) as u32,
                 progress.facts(),
+                paths.mpbuf_states.clone(),
             ));
             let puncher = paths.puncher.clone();
             paths.update_max_idle_timeout(parameters.negotiated_max_idle_timeout());

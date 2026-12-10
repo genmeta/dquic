@@ -321,7 +321,7 @@ impl<TX> SendingSender<TX> {
     }
 
     pub(super) fn on_data_acked(&mut self, frame: &StreamFrame) {
-        self.sndbuf.on_data_acked(&frame.range());
+        self.sndbuf.on_data_acked(&frame.range(), false);
         if self.sndbuf.is_all_rcvd()
             && let Some(waker) = self.flush_waker.take()
         {
@@ -477,7 +477,7 @@ impl<TX> DataSentSender<TX> {
     }
 
     pub(super) fn on_data_acked(&mut self, frame: &StreamFrame) {
-        self.sndbuf.on_data_acked(&frame.range());
+        self.sndbuf.on_data_acked(&frame.range(), false);
         if frame.is_fin() {
             self.fin_state = FinState::Rcvd;
         }

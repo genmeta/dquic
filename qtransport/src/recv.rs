@@ -45,6 +45,7 @@ pub async fn recv_ih_pkt_and_deliver_frames<H>(
     let space = space.as_ref().as_ref();
     let epoch = space.epoch;
     let role = paths.role();
+    let facts = paths.progress.facts();
     let terminator = paths.terminator.clone();
     let idle = paths.idle_timer();
     let mut initial_scid = None;
@@ -149,7 +150,20 @@ pub async fn recv_ih_pkt_and_deliver_frames<H>(
                     Frame::Ack(frame) => {
                         let mut cc = path.cc.lock();
                         let (frame, crypto_acked) = space.recv_frame(frame)?;
-                        cc.on_ack_rcvd(epoch, &frame, Instant::now());
+                        if facts.is_mp_replaying() {
+                            let mut maps = path.mpbuf_states.lock_guard();
+                            if facts.is_mp_replaying() {
+                                let mut state = maps.try_get_state(&path.pathway, epoch);
+                                space.crypto.sender.swap_state(&mut state);
+                                cc.on_ack_rcvd(epoch, &frame, Instant::now());
+                                space.crypto.sender.swap_state(&mut state);
+                                maps.set_state(path.pathway, epoch, state);
+                            } else {
+                                cc.on_ack_rcvd(epoch, &frame, Instant::now());
+                            }
+                        } else {
+                            cc.on_ack_rcvd(epoch, &frame, Instant::now());
+                        }
                         drop(cc);
                         if role == Role::Server && epoch == Epoch::Initial && crypto_acked {
                             paths.progress.on_path_selected(&paths, &path);

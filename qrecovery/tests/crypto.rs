@@ -22,7 +22,7 @@ mod tests {
     fn single_path_stream() -> CryptoStream {
         let facts = Arc::new(HandshakeFacts::with_role(Role::Client));
         facts.quit_mp_replaying();
-        CryptoStream::with_facts(facts)
+        CryptoStream::new(qbase::Epoch::Initial, facts, Default::default())
     }
 
     #[derive(Default)]
@@ -102,63 +102,51 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ack_in_any_crypto_stream_stops_replay_in_every_stream() {
-        for acknowledged in 0..3 {
-            let facts = Arc::new(HandshakeFacts::with_role(Role::Client));
-            let streams = std::array::from_fn::<_, 3, _>(|_| CryptoStream::with_facts(facts.clone()));
-            for stream in &streams {
-                stream.writer().write_all(b"hello world").await.unwrap();
-                for _ in 0..2 {
-                    let mut packet = TestPacket(bytes::BytesMut::with_capacity(64));
-                    assert_eq!(packet.load(&mut stream.outgoing()), Ok(1));
-                }
-            }
-            streams[acknowledged].outgoing().on_data_acked(&CryptoFrame::new(0u32.into(), 0u32.into()));
-            assert!(facts.is_mp_replaying());
-            streams[acknowledged].outgoing().on_data_acked(&CryptoFrame::new(0u32.into(), 5u32.into()));
-            assert!(!facts.is_mp_replaying());
-
-            // Previously Lost ranges can still be sent once; subsequent sends wait for recovery.
-            for stream in &streams {
-                let mut packet = TestPacket(bytes::BytesMut::with_capacity(64));
-                assert_eq!(packet.load(&mut stream.outgoing()), Ok(1));
-                let mut empty = TestPacket(bytes::BytesMut::with_capacity(64));
-                assert!(empty.load(&mut stream.outgoing()).is_err());
-                let frame = CryptoFrame::new(5u32.into(), 6u32.into());
-                stream.outgoing().may_loss_data(&frame);
-                assert_eq!(empty.load(&mut stream.outgoing()), Ok(1));
-            }
-
-            // A later encryption level inherits the already-disabled policy.
-            let later = CryptoStream::with_facts(facts);
-            later.writer().write_all(b"ticket").await.unwrap();
-            let mut packet = TestPacket(bytes::BytesMut::with_capacity(64));
-            assert_eq!(packet.load(&mut later.outgoing()), Ok(1));
-            let mut empty = TestPacket(bytes::BytesMut::with_capacity(64));
-            assert!(empty.load(&mut later.outgoing()).is_err());
-        }
+    async fn crypto_acknowledgement_does_not_end_path_racing() {
+        let facts = Arc::new(HandshakeFacts::with_role(Role::Client));
+        let stream = CryptoStream::new(qbase::Epoch::Initial, facts.clone(), Default::default());
+        stream.writer().write_all(b"hello world").await.unwrap();
+        let mut packet = TestPacket(bytes::BytesMut::with_capacity(64));
+        packet.load(&mut stream.outgoing()).unwrap();
+        stream.outgoing().on_data_acked(&CryptoFrame::new(0u32.into(), 11u32.into()));
+        assert!(facts.is_mp_replaying());
+        stream.writer().flush().await.unwrap();
+        let mut empty = TestPacket(bytes::BytesMut::with_capacity(64));
+        assert!(empty.load(&mut stream.outgoing()).is_err());
     }
 
     #[tokio::test]
     async fn concurrent_paths_each_replay_the_complete_initial_flight_once() {
         use qbase::frame::io::WriteDataFrame;
 
-        let stream = CryptoStream::with_facts(Arc::new(HandshakeFacts::with_role(Role::Client)));
+        let maps = qrecovery::mphs::ArcMultiBufMap::new();
+        let stream = CryptoStream::new(qbase::Epoch::Initial, Arc::new(HandshakeFacts::with_role(Role::Client)), maps.clone());
         stream.writer().write_all(b"ClientHello").await.unwrap();
         let mut expected = bytes::BytesMut::new();
         expected.put_data_frame(&CryptoFrame::new(0u32.into(), 11u32.into()), &b"ClientHello".as_slice());
         let barrier = std::sync::Barrier::new(8);
+
         std::thread::scope(|scope| {
             let workers = (0..8)
-                .map(|_| {
+                .map(|index| {
                     let stream = &stream;
                     let barrier = &barrier;
+                    let maps = &maps;
+                    let pathway = qbase::net::route::Pathway::new(
+                        "127.0.0.1:4000".parse::<qbase::net::addr::EndpointAddr>().unwrap(),
+                        format!("127.0.0.1:{}", 4100 + index).parse().unwrap(),
+                    );
                     scope.spawn(move || {
                         let mut packets = Vec::new();
                         for _ in 0..32 {
                             barrier.wait();
                             let mut packet = TestPacket(bytes::BytesMut::with_capacity(64));
+                            let mut maps = maps.lock_guard();
+                            let mut state = maps.try_get_state(&pathway, qbase::Epoch::Initial);
+                            stream.sender.swap_state(&mut state);
                             let result = packet.load(&mut stream.outgoing());
+                            stream.sender.swap_state(&mut state);
+                            maps.set_state(pathway, qbase::Epoch::Initial, state);
                             packets.push((result, packet.0));
                         }
                         packets
@@ -166,31 +154,34 @@ mod tests {
                 })
                 .collect::<Vec<_>>();
             for worker in workers {
-                for (result, packet) in worker.join().unwrap() {
-                    assert_eq!(result, Ok(1));
-                    assert_eq!(packet, expected);
+                for (pass, (result, packet)) in worker.join().unwrap().into_iter().enumerate() {
+                    if pass == 0 {
+                        assert_eq!(result, Ok(1));
+                        assert_eq!(packet, expected);
+                    } else {
+                        assert!(result.is_err());
+                        assert!(packet.is_empty());
+                    }
                 }
             }
         });
     }
 
     #[tokio::test]
-    async fn multipath_handshaking_leaves_data_available_until_selection() {
+    async fn selecting_a_path_does_not_rearm_in_flight_crypto() {
         let facts = Arc::new(HandshakeFacts::with_role(Role::Client));
-        let stream = CryptoStream::with_facts(facts.clone());
+        let stream = CryptoStream::new(qbase::Epoch::Initial, facts.clone(), Default::default());
         stream.writer().write_all(b"ClientHello").await.unwrap();
         let mut outgoing = stream.outgoing();
         let mut first = TestPacket(bytes::BytesMut::with_capacity(64));
         first.load(&mut outgoing).unwrap();
 
         let mut second = TestPacket(bytes::BytesMut::with_capacity(64));
-        second.load(&mut stream.outgoing()).unwrap();
-        assert_eq!(second.0, first.0);
+        assert!(second.load(&mut stream.outgoing()).is_err());
 
         facts.quit_mp_replaying();
         let mut selected = TestPacket(bytes::BytesMut::with_capacity(64));
-        selected.load(&mut stream.outgoing()).unwrap();
-        assert_eq!(selected.0, first.0);
+        assert!(selected.load(&mut stream.outgoing()).is_err());
         let mut blocked = TestPacket(bytes::BytesMut::with_capacity(64));
         assert!(blocked.load(&mut stream.outgoing()).is_err());
 
@@ -218,16 +209,12 @@ mod tests {
         };
 
         let facts = Arc::new(HandshakeFacts::with_role(Role::Client));
-        let stream = CryptoStream::with_facts(facts.clone());
+        let stream = CryptoStream::new(qbase::Epoch::Initial, facts.clone(), Default::default());
         stream.writer().write_all(&[42; 100]).await.unwrap();
         let mut first = TestPacket(bytes::BytesMut::with_capacity(64));
         first.load(&mut stream.outgoing()).unwrap();
         let prefix = crypto_frame(&first);
         facts.quit_mp_replaying();
-        let mut replayed = TestPacket(bytes::BytesMut::with_capacity(64));
-        replayed.load(&mut stream.outgoing()).unwrap();
-        assert_eq!(crypto_frame(&replayed).range(), prefix.range());
-
         let mut second = TestPacket(bytes::BytesMut::with_capacity(64));
         second.load(&mut stream.outgoing()).unwrap();
         let suffix = crypto_frame(&second);
@@ -457,13 +444,12 @@ mod poll_tests {
     use tokio::io::AsyncWriteExt;
 
     #[tokio::test]
-    async fn multipath_handshaking_repeats_each_packet_once_then_stops() {
+    async fn multipath_handshaking_keeps_flighting_between_polls() {
         let facts = Arc::new(HandshakeFacts::with_role(Role::Client));
-        let stream = CryptoStream::with_facts(facts.clone());
+        let stream = CryptoStream::new(qbase::Epoch::Initial, facts.clone(), Default::default());
         stream.writer().write_all(b"client hello").await.unwrap();
         let ty = LongHeaderBuilder::with_cid(Default::default(), Default::default()).initial(vec![]).get_type();
         let mut cx = Context::from_waker(Waker::noop());
-        let mut previous = None;
         for pass in 0..4 {
             let mut bytes = BytesMut::new();
             let mut frames = Vec::new();
@@ -475,16 +461,12 @@ mod poll_tests {
                 facts.quit_mp_replaying();
             }
             let result = stream.outgoing().poll_dump(&mut cx, &mut buffer);
-            if pass == 3 {
+            if pass != 0 {
                 assert!(result.is_pending());
                 assert!(frames.is_empty());
             } else {
                 assert!(matches!(result, Poll::Ready(1)));
                 assert!(matches!(frames.as_slice(), [qbase::frame::GuaranteedFrame::Crypto(_)]));
-                if let Some(previous) = &previous {
-                    assert_eq!(&bytes, previous);
-                }
-                previous = Some(bytes);
             }
         }
     }

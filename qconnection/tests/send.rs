@@ -79,8 +79,10 @@ fn repeated_assembly_does_not_append_after_close() {
 async fn mixed_packets_record_each_space() {
     use qtransport::space::{ArcSpaces, InitialSpace};
     let facts = common::handshake_facts(Role::Client, false);
-    let initial = Arc::new(InitialSpace::new(Default::default(), ArcKeys::new(Arc::new(keys(false))), None, facts.clone()));
-    let handshake = Arc::new(HandshakeSpace::new(Default::default(), initial.keys.clone(), facts.clone()));
+    let mpbuf_states = qrecovery::mphs::ArcMultiBufMap::new();
+    let initial =
+        Arc::new(InitialSpace::new(Default::default(), ArcKeys::new(Arc::new(keys(false))), None, facts.clone(), mpbuf_states.clone()));
+    let handshake = Arc::new(HandshakeSpace::new(Default::default(), initial.keys.clone(), facts.clone(), mpbuf_states.clone()));
     initial.crypto.writer().write_all(b"hello").await.unwrap();
     handshake.crypto.writer().write_all(b"handshake").await.unwrap();
     let spaces = ArcSpaces::default();
@@ -91,7 +93,7 @@ async fn mixed_packets_record_each_space() {
     let mut cx = Context::from_waker(Waker::noop());
     let (size, pns) = spaces.poll_dump(
         &mut cx,
-        &common::send_cc(),
+        &mut common::send_cc().lock(),
         0,
         Default::default(),
         &mut bytes[..],
@@ -257,7 +259,7 @@ async fn recursive_packing_pads_the_last_packet_and_decrypts_each_space() {
         let mut frames = Vec::new();
         let (size, pns) = spaces.poll_dump(
             &mut Context::from_waker(Waker::noop()),
-            &common::send_cc(),
+            &mut common::send_cc().lock(),
             0,
             sender.peer_cid(),
             &mut bytes[..1200],
@@ -358,7 +360,7 @@ async fn recursive_packing_address_validation_uses_available_capacity() {
         let mut frames = Vec::new();
         let (size, pns) = spaces.poll_dump(
             &mut Context::from_waker(Waker::noop()),
-            &common::send_cc(),
+            &mut common::send_cc().lock(),
             0,
             sender.peer_cid(),
             &mut bytes[..capacity],
@@ -378,7 +380,7 @@ async fn recursive_packing_address_validation_uses_available_capacity() {
         let mut ping = Some(PingFrame);
         let (size, _) = spaces.poll_dump(
             &mut Context::from_waker(Waker::noop()),
-            &common::send_cc(),
+            &mut common::send_cc().lock(),
             0,
             sender.peer_cid(),
             &mut bytes[..1200],
@@ -396,8 +398,15 @@ fn recursive_packing_retains_initial_token_and_skips_closed_sources() {
     use qtransport::space::{ArcSpaces, InitialSpace};
     let scid = ConnectionId::from_slice(b"local000");
     let facts = common::handshake_facts(Role::Client, false);
-    let initial = Arc::new(InitialSpace::new(scid, ArcKeys::new(Arc::new(keys(false))), Some(b"token".to_vec()), facts.clone()));
-    let handshake = Arc::new(HandshakeSpace::new(scid, initial.keys.clone(), facts.clone()));
+    let mpbuf_states = qrecovery::mphs::ArcMultiBufMap::new();
+    let initial = Arc::new(InitialSpace::new(
+        scid,
+        ArcKeys::new(Arc::new(keys(false))),
+        Some(b"token".to_vec()),
+        facts.clone(),
+        mpbuf_states.clone(),
+    ));
+    let handshake = Arc::new(HandshakeSpace::new(scid, initial.keys.clone(), facts.clone(), mpbuf_states.clone()));
     let spaces = ArcSpaces::default();
     spaces.add(initial.clone());
     spaces.add(handshake.clone());
@@ -409,7 +418,7 @@ fn recursive_packing_retains_initial_token_and_skips_closed_sources() {
         let mut ping = Some(PingFrame);
         let (_, pns) = spaces.poll_dump(
             &mut cx,
-            &common::send_cc(),
+            &mut common::send_cc().lock(),
             0,
             dcid,
             &mut bytes[..],
@@ -432,7 +441,7 @@ fn recursive_packing_retains_initial_token_and_skips_closed_sources() {
             .unwrap();
         assert!(FrameReader::new(opened.body(), opened.get_type()).any(|f| matches!(f.unwrap().0, Frame::Ping(_))));
     }
-    let closed = qrecovery::crypto::CryptoStream::with_facts(facts);
+    let closed = qrecovery::crypto::CryptoStream::new(qbase::Epoch::Initial, facts, Default::default());
     closed.sender.retire();
     initial.crypto.writer().write_all(b"retry").now_or_never().unwrap().unwrap();
     handshake.crypto.writer().write_all(b"later").now_or_never().unwrap().unwrap();
@@ -440,7 +449,7 @@ fn recursive_packing_retains_initial_token_and_skips_closed_sources() {
     let mut ping = Some(PingFrame);
     let (size, pns) = spaces.poll_dump(
         &mut cx,
-        &common::send_cc(),
+        &mut common::send_cc().lock(),
         0,
         Default::default(),
         &mut bytes[..],
@@ -467,7 +476,7 @@ fn recursive_packing_retains_initial_token_and_skips_closed_sources() {
     );
     let (size, pns) = spaces.poll_dump(
         &mut cx,
-        &common::send_cc(),
+        &mut common::send_cc().lock(),
         0,
         Default::default(),
         &mut bytes[..],
@@ -490,6 +499,7 @@ fn ack_only_and_in_flight_packets_keep_metadata_and_empty_attempts_stay_empty() 
         Default::default(),
         ArcKeys::new(Arc::new(keys(false))),
         crate::common::handshake_facts(Role::Client, false),
+        Default::default(),
     )));
     for flight in [false, true] {
         let mut ack = Some(AckFrame::new(0u32.into(), 0u32.into(), 0u32.into(), vec![], None));
@@ -500,7 +510,7 @@ fn ack_only_and_in_flight_packets_keep_metadata_and_empty_attempts_stay_empty() 
         let mut cx = Context::from_waker(Waker::noop());
         let (size, pns) = spaces.poll_dump(
             &mut cx,
-            &common::send_cc(),
+            &mut common::send_cc().lock(),
             0,
             Default::default(),
             &mut bytes[..],
@@ -514,7 +524,7 @@ fn ack_only_and_in_flight_packets_keep_metadata_and_empty_attempts_stay_empty() 
         assert_eq!(pns[0].epoch(), Epoch::Handshake);
         let (size, pns) = spaces.poll_dump(
             &mut cx,
-            &common::send_cc(),
+            &mut common::send_cc().lock(),
             0,
             Default::default(),
             &mut bytes[..],
@@ -542,8 +552,16 @@ async fn datagram_windows_bound_payload_and_cc_keeps_ack_progress() {
     let mut bytes = [0xa5; 1200];
     let mut frames = Vec::new();
     let cc = common::send_cc();
-    let (size, packets) =
-        spaces.poll_dump(&mut cx, &cc, 0, sender.peer_cid(), &mut bytes[..278], PacketContent::EffectivePayload, &mut frames, &mut []);
+    let (size, packets) = spaces.poll_dump(
+        &mut cx,
+        &mut cc.lock(),
+        0,
+        sender.peer_cid(),
+        &mut bytes[..278],
+        PacketContent::EffectivePayload,
+        &mut frames,
+        &mut [],
+    );
     assert_eq!(size, 278);
     assert_eq!(&bytes[278..], &[0xa5; 922]);
     assert_eq!(packets[0].pktlen, size);
@@ -553,7 +571,7 @@ async fn datagram_windows_bound_payload_and_cc_keeps_ack_progress() {
     for length in 0..minimum {
         let (size, packets) = spaces.poll_dump(
             &mut cx,
-            &cc,
+            &mut cc.lock(),
             0,
             sender.peer_cid(),
             &mut bytes[..length],
@@ -570,14 +588,30 @@ async fn datagram_windows_bound_payload_and_cc_keeps_ack_progress() {
     assert_eq!(cc.send_quota(), 0);
     let fresh = sender.spaces.data.streams.fresh_bytes();
     let mut ack = Some(AckFrame::new(0u32.into(), 0u32.into(), 0u32.into(), vec![], None));
-    let (size, packets) =
-        spaces.poll_dump(&mut cx, &cc, 0, sender.peer_cid(), &mut bytes[..], PacketContent::EffectivePayload, &mut frames, &mut [&mut ack]);
+    let (size, packets) = spaces.poll_dump(
+        &mut cx,
+        &mut cc.lock(),
+        0,
+        sender.peer_cid(),
+        &mut bytes[..],
+        PacketContent::EffectivePayload,
+        &mut frames,
+        &mut [&mut ack],
+    );
     assert!(size > 0);
     assert_eq!(packets[0].ack, Some(0));
     assert!(!packets[0].in_flight);
     assert_eq!(sender.spaces.data.streams.fresh_bytes(), fresh);
-    let (size, packets) =
-        spaces.poll_dump(&mut cx, &cc, 0, sender.peer_cid(), &mut bytes[..], PacketContent::EffectivePayload, &mut frames, &mut []);
+    let (size, packets) = spaces.poll_dump(
+        &mut cx,
+        &mut cc.lock(),
+        0,
+        sender.peer_cid(),
+        &mut bytes[..],
+        PacketContent::EffectivePayload,
+        &mut frames,
+        &mut [],
+    );
     assert_eq!(size, 0);
     assert!(packets.is_empty());
 }
@@ -598,7 +632,7 @@ async fn data_space_preserves_the_cursor_prefix_with_address_validation() {
         let mut ping = Some(PingFrame);
         let Poll::Ready((Some(packet), size)) = data.poll_dump(
             &mut Context::from_waker(Waker::noop()),
-            &common::send_cc(),
+            &mut common::send_cc().lock(),
             sender.peer_cid(),
             &mut datagram,
             PacketContent::PathValidate,

@@ -10,6 +10,7 @@ use qbase::{
     packet::{DataHeader, LongHeaderBuilder},
 };
 use qevent::quic::recovery::PacketLostTrigger;
+use qrecovery::mphs::ArcMultiBufMap;
 use tokio::time::Instant;
 
 use super::{Allocate, Encapsulate, Recover, Space};
@@ -24,8 +25,14 @@ pub struct InitialSpace {
 }
 
 impl InitialSpace {
-    pub fn new(initial_scid: ConnectionId, keys: ArcKeys, token: Option<Vec<u8>>, facts: Arc<HandshakeFacts>) -> Self {
-        Self { space: Space::new(Epoch::Initial, initial_scid, keys, facts), token }
+    pub fn new(
+        initial_scid: ConnectionId,
+        keys: ArcKeys,
+        token: Option<Vec<u8>>,
+        facts: Arc<HandshakeFacts>,
+        mpbuf_states: ArcMultiBufMap,
+    ) -> Self {
+        Self { space: Space::new(Epoch::Initial, initial_scid, keys, facts, mpbuf_states), token }
     }
 }
 

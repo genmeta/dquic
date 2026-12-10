@@ -95,12 +95,18 @@ async fn pacing_tokens_do_not_bypass_the_congestion_window() {
     let window = cc.send_quota();
     assert_eq!(window, 10 * MSS);
     cc.prepare_burst_budget(&mut std::task::Context::from_waker(std::task::Waker::noop())).unwrap();
-    cc.on_pkt_sealed(window - 300);
-    assert_eq!(cc.send_quota(), 300, "the prepared budget keeps a sub-MTU remainder");
+    {
+        let mut guard = cc.lock();
+        guard.on_pkt_sealed(window - 300);
+        assert_eq!(guard.send_quota(), 300, "the prepared budget keeps a sub-MTU remainder");
+    }
     cc.do_tick().unwrap();
     assert_eq!(cc.send_quota(), 300, "a tick must not refill the assembly budget");
-    cc.on_pkt_sealed(300);
-    assert_eq!(cc.send_quota(), 0, "Some(0) must not fall back to live credit");
+    {
+        let mut guard = cc.lock();
+        guard.on_pkt_sealed(300);
+        assert_eq!(guard.send_quota(), 0, "Some(0) must not fall back to live credit");
+    }
     cc.refresh_budget();
     assert_eq!(cc.send_quota(), window, "discarding sealed packets must not charge the real CC");
     cc.prepare_burst_budget(&mut std::task::Context::from_waker(std::task::Waker::noop())).unwrap();
@@ -176,6 +182,30 @@ async fn negotiated_ack_delays_separate_local_scheduling_from_peer_pto() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn handshake_pto_recovers_unacknowledged_packets_without_releasing_the_window() {
+    for epoch in [Epoch::Initial, Epoch::Handshake] {
+        let facts = Arc::new(HandshakeFacts::with_role(Role::Client));
+        if epoch == Epoch::Handshake {
+            facts.install_handshake_key();
+        }
+        let recovered = Arc::new(Mutex::new(Vec::new()));
+        let cc = controller_with(facts, trackers(Arc::new(RecordingFeedback(recovered.clone()))));
+        cc.on_pkt_sent(epoch, 0, true, MSS, true, None);
+        let quota = cc.send_quota();
+        tokio::time::advance(cc.get_pto(epoch)).await;
+        cc.prepare_burst_budget(&mut std::task::Context::from_waker(std::task::Waker::noop())).unwrap();
+        assert_eq!(*recovered.lock().unwrap(), [0], "a probe must recover the original handshake flight without any ACK");
+        assert_eq!(cc.need_send_ack_eliciting(epoch), 1);
+        cc.refresh_budget();
+        assert_eq!(cc.send_quota(), quota, "a PTO probe must not declare the original packet lost in CC");
+        cc.on_pkt_sent(epoch, 1, true, MSS, true, None);
+        tokio::time::advance(cc.get_pto(epoch)).await;
+        cc.prepare_burst_budget(&mut std::task::Context::from_waker(std::task::Waker::noop())).unwrap();
+        assert_eq!(recovered.lock().unwrap().last(), Some(&1), "a lost retransmission must remain recoverable on the next PTO");
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn handshake_ack_completes_peer_address_validation_before_handshake_done() {
     let handshake = Arc::new(HandshakeFacts::with_role(Role::Client));
     handshake.install_handshake_key();
@@ -184,7 +214,7 @@ async fn handshake_ack_completes_peer_address_validation_before_handshake_done()
     cc.on_pkt_sent(Epoch::Handshake, 0, true, MSS, true, None);
     tokio::time::advance(cc.get_pto(Epoch::Handshake)).await;
     cc.do_tick().unwrap();
-    assert_eq!(cc.need_send_ack_eliciting(Epoch::Handshake), 1);
+    assert_eq!(cc.lock().need_send_ack_eliciting(Epoch::Handshake), 1);
     cc.prepare_burst_budget(&mut std::task::Context::from_waker(std::task::Waker::noop())).unwrap();
     assert_eq!(cc.send_quota(), 0, "PTO uses the space's probe allowance for one datagram");
     assert!(cc.get_pto(Epoch::Handshake) > cc.pto_base(Epoch::Handshake));
@@ -192,7 +222,7 @@ async fn handshake_ack_completes_peer_address_validation_before_handshake_done()
     cc.on_ack_rcvd(Epoch::Handshake, &AckFrame::new(1u32.into(), 0u32.into(), 1u32.into(), vec![], None));
     assert!(!handshake.is_handshake_done());
     assert_eq!(cc.get_pto(Epoch::Handshake), cc.pto_base(Epoch::Handshake));
-    assert_eq!(cc.need_send_ack_eliciting(Epoch::Handshake), 0);
+    assert_eq!(cc.lock().need_send_ack_eliciting(Epoch::Handshake), 0);
     // No anti-deadlock probes remain necessary, even though HANDSHAKE_DONE has not arrived.
     tokio::time::advance(Instant::now() - sent_at + cc.get_pto(Epoch::Handshake) * 2).await;
     cc.do_tick().unwrap();
@@ -235,6 +265,8 @@ async fn discarded_handshake_spaces_do_not_leak_probes_or_recovery() {
     tokio::time::advance(cc.get_pto(Epoch::Initial)).await;
     cc.do_tick().unwrap();
     assert_eq!(cc.need_send_ack_eliciting(Epoch::Initial), 1);
+    assert_eq!(*recovered.lock().unwrap(), [0]);
+    recovered.lock().unwrap().clear();
     handshake.on_handshake_done();
     cc.discard_epoch(Epoch::Initial);
     assert_eq!(cc.need_send_ack_eliciting(Epoch::Initial), 0);

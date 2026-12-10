@@ -92,10 +92,13 @@ async fn client_waits_for_keys_before_creating_handshake_space() {
         router.insert(cid.into(), inbox, reliable_frames.clone()),
     );
     let facts = crate::common::handshake_facts(Role::Client, true);
-    let initial_space = Arc::new(InitialSpace::new(cid, ArcKeys::new(Arc::new(initial_keys(false))), None, facts.clone()));
+    let mpbuf_states = qrecovery::mphs::ArcMultiBufMap::new();
+    let initial_space =
+        Arc::new(InitialSpace::new(cid, ArcKeys::new(Arc::new(initial_keys(false))), None, facts.clone(), mpbuf_states.clone()));
     let paths = Paths::new(
         initial_space.clone(),
         facts,
+        mpbuf_states,
         qconnection::CidRegistry::new(
             local_cids,
             qconnection::ArcRemoteCids::client(ConnectionId::from_slice(b"original"), reliable_frames.clone()),
@@ -171,10 +174,13 @@ async fn close_at_client_stage(wait: ClientWait) {
         router.insert(cid.into(), inbox, reliable_frames.clone()),
     );
     let facts = crate::common::handshake_facts(Role::Client, true);
-    let initial_space = Arc::new(InitialSpace::new(cid, ArcKeys::new(Arc::new(initial_keys(false))), None, facts.clone()));
+    let mpbuf_states = qrecovery::mphs::ArcMultiBufMap::new();
+    let initial_space =
+        Arc::new(InitialSpace::new(cid, ArcKeys::new(Arc::new(initial_keys(false))), None, facts.clone(), mpbuf_states.clone()));
     let paths = Paths::new(
         initial_space.clone(),
         facts,
+        mpbuf_states,
         qconnection::CidRegistry::new(
             local_cids,
             qconnection::ArcRemoteCids::client(ConnectionId::from_slice(b"original"), reliable_frames.clone()),

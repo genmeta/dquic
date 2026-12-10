@@ -60,10 +60,12 @@ async fn server_rejects_client_parameters_with_a_different_initial_scid() {
     let local_cids =
         qconnection::ArcLocalCids::new(Role::Server, odcid, scid, router.insert(odcid.into(), inbox.clone(), reliable_frames.clone()));
     let facts = crate::common::handshake_facts(Role::Server, true);
-    let initial_space = Arc::new(InitialSpace::new(scid, ArcKeys::new(Arc::new(server_keys)), None, facts.clone()));
+    let mpbuf_states = qrecovery::mphs::ArcMultiBufMap::new();
+    let initial_space = Arc::new(InitialSpace::new(scid, ArcKeys::new(Arc::new(server_keys)), None, facts.clone(), mpbuf_states.clone()));
     let paths = Paths::new(
         initial_space.clone(),
         facts,
+        mpbuf_states,
         qconnection::CidRegistry::new(
             local_cids,
             qconnection::ArcRemoteCids::server(ConnectionId::from_slice(b"wrongcid"), reliable_frames.clone()),

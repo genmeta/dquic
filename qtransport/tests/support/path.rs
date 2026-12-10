@@ -13,6 +13,8 @@ pub(crate) fn path(
     terminator: ArcTerminator,
 ) -> Path {
     let dcid = remote_cids.apply_dcid();
-    let progress = ArcProgress::new(facts.clone(), remote_cids, spaces.clone(), resenders.clone(), terminator.clone());
-    Path::new(dcid, pathway, facts, spaces, resenders, heartbeat, terminator, progress)
+    let mpbuf_states = qrecovery::mphs::ArcMultiBufMap::new();
+    let progress =
+        ArcProgress::new(facts.clone(), mpbuf_states.clone(), remote_cids, spaces.clone(), resenders.clone(), terminator.clone());
+    Path::new(dcid, pathway, facts, mpbuf_states, spaces, resenders, heartbeat, terminator, progress)
 }
