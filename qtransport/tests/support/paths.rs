@@ -24,7 +24,14 @@ pub(crate) fn paths(data_space: &Arc<DataSpace>, role: Role) -> Arc<Paths> {
             },
             tls_backend::quic::Version::V1,
         );
-    let initial = Arc::new(InitialSpace::new(data_space.initial_scid, ArcKeys::new(Arc::new(keys.into())), None, facts.clone()));
+    let mpbuf_states = qrecovery::mphs::ArcMultiBufMap::new();
+    let initial = Arc::new(InitialSpace::new(
+        data_space.initial_scid,
+        ArcKeys::new(Arc::new(keys.into())),
+        None,
+        facts.clone(),
+        mpbuf_states.clone(),
+    ));
     // CID construction queues NEW_CONNECTION_ID; keep it out of the Data packet fixture.
     let reliable = ArcReliableFrames::with_capacity(0);
     let router = Arc::new(QuicRouter::new());
@@ -34,7 +41,7 @@ pub(crate) fn paths(data_space: &Arc<DataSpace>, role: Role) -> Arc<Paths> {
         Role::Client => ArcRemoteCids::client(odcid, reliable.clone()),
         Role::Server => ArcRemoteCids::server(odcid, reliable.clone()),
     };
-    let paths = Paths::new(initial, facts, CidRegistry::new(local, remote), reliable, Duration::ZERO, Duration::ZERO);
+    let paths = Paths::new(initial, facts, mpbuf_states, CidRegistry::new(local, remote), reliable, Duration::ZERO, Duration::ZERO);
     paths.progress.install_data(data_space.clone());
     paths.terminator.register(Arc::new(data_space.streams.clone()));
     paths

@@ -64,8 +64,9 @@ async fn retiring_early_spaces_preserves_data_and_is_idempotent() {
         .keys(b"original", tls_backend::Side::Client, tls_backend::quic::Version::V1)
         .into();
     let keys = Arc::new(keys);
-    let initial = Arc::new(InitialSpace::new(Default::default(), ArcKeys::new(keys.clone()), None, handshake_facts(false)));
-    let handshake = Arc::new(HandshakeSpace::new(Default::default(), ArcKeys::new(keys), handshake_facts(false)));
+    let initial =
+        Arc::new(InitialSpace::new(Default::default(), ArcKeys::new(keys.clone()), None, handshake_facts(false), Default::default()));
+    let handshake = Arc::new(HandshakeSpace::new(Default::default(), ArcKeys::new(keys), handshake_facts(false), Default::default()));
     let data = support::data::data();
     let spaces = ArcSpaces::default();
     spaces.add(initial.clone());
@@ -88,12 +89,12 @@ async fn retiring_early_spaces_preserves_data_and_is_idempotent() {
 }
 
 #[tokio::test]
-async fn only_crypto_ack_disables_shared_replay_across_spaces() {
+async fn crypto_acknowledgement_does_not_finish_path_selection() {
     use qbase::frame::PingFrame;
 
     for acknowledged in Epoch::EPOCHS {
         let facts = handshake_facts(true);
-        let spaces = Epoch::EPOCHS.map(|epoch| Space::new(epoch, Default::default(), ArcKeys::new(()), facts.clone()));
+        let spaces = Epoch::EPOCHS.map(|epoch| Space::new(epoch, Default::default(), ArcKeys::new(()), facts.clone(), Default::default()));
         let space = &spaces[acknowledged];
         let (ping_pn, _) = space.next_pn();
         space.sent_journal.on_sealed(ping_pn, None, 0, metadata(acknowledged, &[Frame::Ping(PingFrame)]), std::iter::empty());
@@ -109,10 +110,10 @@ async fn only_crypto_ack_disables_shared_replay_across_spaces() {
         }
         let frame = ack(pns[acknowledged]);
         assert_eq!(space.recv_frame(frame.clone()).unwrap(), (frame, true));
-        assert!(!facts.is_mp_replaying());
+        assert!(facts.is_mp_replaying());
         for other in &spaces {
             let frames = support::frames::take_frames(&mut other.crypto.outgoing());
-            assert_eq!(frames.len(), usize::from(other.epoch != acknowledged));
+            assert!(frames.is_empty());
             assert!(support::frames::take_frames(&mut other.crypto.outgoing()).is_empty());
         }
     }
@@ -120,7 +121,7 @@ async fn only_crypto_ack_disables_shared_replay_across_spaces() {
 
 #[tokio::test]
 async fn shared_space_recovers_once_and_stops_after_key_retirement() {
-    let space = Arc::new(Space::new(Epoch::Initial, Default::default(), ArcKeys::new(()), handshake_facts(false)));
+    let space = Arc::new(Space::new(Epoch::Initial, Default::default(), ArcKeys::new(()), handshake_facts(false), Default::default()));
     let paths: [Arc<dyn qcongestion::Resend>; 2] = [space.clone(), space.clone()];
     space.crypto.writer().write_all(b"first").await.unwrap();
     let first = record(&space);
@@ -146,7 +147,7 @@ async fn shared_space_recovers_once_and_stops_after_key_retirement() {
 async fn late_ack_cancels_crypto_recovery() {
     use qcongestion::Resend as _;
 
-    let space = HandshakeSpace::new(Default::default(), ArcKeys::new(()), handshake_facts(false));
+    let space = HandshakeSpace::new(Default::default(), ArcKeys::new(()), handshake_facts(false), Default::default());
     space.crypto.writer().write_all(b"crypto").await.unwrap();
     let pn = record(&space);
     space.resend(PacketLostTrigger::TimeThreshold, &mut [pn].into_iter());
@@ -161,7 +162,7 @@ async fn late_ack_cancels_crypto_recovery() {
 #[tokio::test(start_paused = true)]
 async fn batch_submission_allows_early_ack_and_leaves_suffix_pending() {
     for epoch in [Epoch::Initial, Epoch::Handshake] {
-        let space = Space::new(epoch, Default::default(), ArcKeys::new(()), handshake_facts(false));
+        let space = Space::new(epoch, Default::default(), ArcKeys::new(()), handshake_facts(false), Default::default());
         let mut pns = Vec::new();
         for bytes in [b"first".as_slice(), b"second", b"third"] {
             space.crypto.writer().write_all(bytes).await.unwrap();

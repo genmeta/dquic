@@ -10,6 +10,7 @@ use qbase::{
     packet::{DataHeader, LongHeaderBuilder},
 };
 use qevent::quic::recovery::PacketLostTrigger;
+use qrecovery::mphs::ArcMultiBufMap;
 use tokio::time::Instant;
 
 use super::{Allocate, Encapsulate, Recover, Space};
@@ -20,8 +21,8 @@ use crate::{GuaranteedFrame, keys::ArcKeys, packet::encrypt::Packet};
 pub struct HandshakeSpace<K = ArcKeys>(pub Space<K>);
 
 impl<K> HandshakeSpace<K> {
-    pub fn new(initial_scid: ConnectionId, keys: K, facts: Arc<HandshakeFacts>) -> Self {
-        Self(Space::new(Epoch::Handshake, initial_scid, keys, facts))
+    pub fn new(initial_scid: ConnectionId, keys: K, facts: Arc<HandshakeFacts>, mpbuf_states: ArcMultiBufMap) -> Self {
+        Self(Space::new(Epoch::Handshake, initial_scid, keys, facts, mpbuf_states))
     }
 }
 

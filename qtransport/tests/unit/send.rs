@@ -45,6 +45,7 @@ async fn inactive_paths_keep_acks_and_heartbeats_without_consuming_payload() {
                 paths.cid_registry.remote.apply_dcid(),
                 crate::common::path_fixtures::pathway(34601),
                 paths.progress.facts(),
+                paths.mpbuf_states.clone(),
                 paths.spaces.clone(),
                 paths.resenders.clone(),
                 ArcHeartbeat::new(Duration::from_secs(60), Duration::ZERO),
@@ -124,6 +125,7 @@ async fn deactivation_cancels_unsubmitted_payload_and_keeps_it_for_reactivation(
             paths.cid_registry.remote.apply_dcid(),
             crate::common::path_fixtures::pathway(34601),
             paths.progress.facts(),
+            paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             paths.resenders.clone(),
             ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
@@ -165,7 +167,12 @@ async fn retired_initial_is_discarded_before_polling_an_expired_pto() {
     let trackers = paths.resenders.clone();
     super::install_handshake(
         &paths,
-        Arc::new(HandshakeSpace::new(Default::default(), ArcKeys::new(Arc::new(keys(false))), paths.progress.facts())),
+        Arc::new(HandshakeSpace::new(
+            Default::default(),
+            ArcKeys::new(Arc::new(keys(false))),
+            paths.progress.facts(),
+            paths.mpbuf_states.clone(),
+        )),
     );
     let path = crate::common::registered_path(
         &paths,
@@ -173,6 +180,7 @@ async fn retired_initial_is_discarded_before_polling_an_expired_pto() {
             paths.cid_registry.remote.apply_dcid(),
             Pathway::new("127.0.0.1:4400".parse::<EndpointAddr>().unwrap(), "127.0.0.1:5500".parse().unwrap()),
             paths.progress.facts(),
+            paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             trackers.clone(),
             ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
@@ -213,7 +221,12 @@ async fn collector_mixes_spaces_and_selected_crypto_advances() {
     );
     let message = vec![42; 7200];
     crate::common::initial_space(&paths.spaces).crypto.writer().write_all(&message).await.unwrap();
-    let handshake = Arc::new(HandshakeSpace::new(Default::default(), ArcKeys::new(Arc::new(keys(false))), paths.progress.facts()));
+    let handshake = Arc::new(HandshakeSpace::new(
+        Default::default(),
+        ArcKeys::new(Arc::new(keys(false))),
+        paths.progress.facts(),
+        paths.mpbuf_states.clone(),
+    ));
     handshake.crypto.writer().write_all(b"handshake").await.unwrap();
     crate::common::initial_space(&paths.spaces).rcvd_journal.on_rcvd_pn(3, true, Duration::from_secs(1));
     handshake.rcvd_journal.on_rcvd_pn(7, true, Duration::from_secs(1));
@@ -227,6 +240,7 @@ async fn collector_mixes_spaces_and_selected_crypto_advances() {
             paths.cid_registry.remote.apply_dcid(),
             pathway,
             paths.progress.facts(),
+            paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             trackers.clone(),
             ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
@@ -276,7 +290,7 @@ async fn collector_mixes_spaces_and_selected_crypto_advances() {
 }
 
 #[tokio::test]
-async fn crypto_replays_until_ack_or_path_selection() {
+async fn crypto_is_not_rearmed_by_collection_or_selection() {
     for role in [Role::Client, Role::Server] {
         for handshaking in [false, true] {
             for selected in [u8::MAX, 0, 1, 2] {
@@ -294,6 +308,7 @@ async fn crypto_replays_until_ack_or_path_selection() {
                             Default::default(),
                             crate::common::initial_space(&paths.spaces).keys.clone(),
                             paths.progress.facts(),
+                            paths.mpbuf_states.clone(),
                         )),
                     );
                 }
@@ -306,6 +321,7 @@ async fn crypto_replays_until_ack_or_path_selection() {
                             EndpointAddr::direct("127.0.0.1:35002".parse().unwrap()),
                         ),
                         paths.progress.facts(),
+                        paths.mpbuf_states.clone(),
                         paths.spaces.clone(),
                         paths.resenders.clone(),
                         ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
@@ -323,6 +339,7 @@ async fn crypto_replays_until_ack_or_path_selection() {
                             EndpointAddr::direct("127.0.0.1:35003".parse().unwrap()),
                         ),
                         paths.progress.facts(),
+                        paths.mpbuf_states.clone(),
                         paths.spaces.clone(),
                         paths.resenders.clone(),
                         ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
@@ -360,7 +377,7 @@ async fn crypto_replays_until_ack_or_path_selection() {
                 let mut frames = Vec::new();
                 for attempt in 0..4 {
                     let result = path.collect(&mut datagrams, &mut frames).now_or_never();
-                    if (selected == u8::MAX && attempt < 3) || (matches!(selected, 1 | 2) && attempt == 0) {
+                    if selected != 0 && attempt == 0 {
                         assert!(matches!(result, Some(Ok((1, _)))), "{role:?} {handshaking} {selected} {attempt}");
                         for slots in &mut datagrams {
                             slots.packets.retain(|meta| meta.epoch() != Epoch::Initial);
@@ -397,7 +414,12 @@ async fn closing_is_collected_before_failed_crypto_and_termination_leaves_no_dat
         let mut space = crate::common::initial_space(&paths.spaces);
         let trackers = paths.resenders.clone();
         if epoch == Epoch::Handshake {
-            let handshake = Arc::new(HandshakeSpace::new(Default::default(), ArcKeys::new(Arc::new(keys(true))), paths.progress.facts()));
+            let handshake = Arc::new(HandshakeSpace::new(
+                Default::default(),
+                ArcKeys::new(Arc::new(keys(true))),
+                paths.progress.facts(),
+                paths.mpbuf_states.clone(),
+            ));
             super::install_handshake(&paths, handshake.clone());
             space.retire();
             space = Arc::new(handshake.0.clone());
@@ -411,6 +433,7 @@ async fn closing_is_collected_before_failed_crypto_and_termination_leaves_no_dat
                     EndpointAddr::direct("127.0.0.1:33002".parse().unwrap()),
                 ),
                 paths.progress.facts(),
+                paths.mpbuf_states.clone(),
                 paths.spaces.clone(),
                 trackers.clone(),
                 ArcHeartbeat::new(Duration::from_secs(60), Duration::ZERO),
@@ -538,7 +561,8 @@ pub(super) fn data_spaces(role: Role, defer: Duration) -> (Arc<Paths>, super::Da
     let terminator = &paths.terminator;
     paths.cid_registry.remote.set_limit(parameters.local(ParameterId::ActiveConnectionIdLimit));
     paths.progress.on_initial_received(parameters.remote(ParameterId::InitialSourceConnectionId));
-    let handshake = Arc::new(HandshakeSpace::new(Default::default(), ArcKeys::new(Arc::new(keys(true))), facts.clone()));
+    let handshake =
+        Arc::new(HandshakeSpace::new(Default::default(), ArcKeys::new(Arc::new(keys(true))), facts.clone(), paths.mpbuf_states.clone()));
     terminator.register(Arc::new(handshake.crypto.clone()));
     let reliable_frames = paths.reliable_frames.clone();
     let streams = crate::DataStreams::new(
@@ -558,6 +582,7 @@ pub(super) fn data_spaces(role: Role, defer: Duration) -> (Arc<Paths>, super::Da
         reliable_frames.clone(),
         parameters.local::<u64>(qbase::param::ParameterId::AckDelayExponent) as u32,
         facts,
+        paths.mpbuf_states.clone(),
     ));
     terminator.register(Arc::new(data.crypto.clone()));
     let concrete = super::SpaceFixture { initial: crate::common::initial_space(&paths.spaces), handshake, data };
@@ -609,6 +634,7 @@ async fn publishing_prequeued_spaces_does_not_wake_paths_and_activation_resumes_
                 paths.cid_registry.remote.apply_dcid(),
                 crate::common::path_fixtures::pathway(34501),
                 paths.progress.facts(),
+                paths.mpbuf_states.clone(),
                 paths.spaces.clone(),
                 paths.resenders.clone(),
                 ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
@@ -622,6 +648,7 @@ async fn publishing_prequeued_spaces_does_not_wake_paths_and_activation_resumes_
                 paths.cid_registry.remote.apply_dcid(),
                 crate::common::path_fixtures::pathway(34502),
                 paths.progress.facts(),
+                paths.mpbuf_states.clone(),
                 paths.spaces.clone(),
                 paths.resenders.clone(),
                 ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
@@ -678,6 +705,7 @@ async fn existing_path_recovers_newly_installed_spaces() {
                 EndpointAddr::direct("127.0.0.1:34102".parse().unwrap()),
             ),
             paths.progress.facts(),
+            paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             paths.resenders.clone(),
             ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
@@ -743,6 +771,7 @@ async fn growing_assigns_the_selected_cid_before_releasing_or_creating_other_pat
                 paths.cid_registry.remote.apply_dcid(),
                 Pathway::new(EndpointAddr::direct(([127, 0, 0, 1], port).into()), EndpointAddr::direct("127.0.0.1:34300".parse().unwrap())),
                 paths.progress.facts(),
+                paths.mpbuf_states.clone(),
                 paths.spaces.clone(),
                 paths.resenders.clone(),
                 ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
@@ -795,6 +824,7 @@ async fn mature_packets_wait_for_and_share_the_path_cid() {
                 EndpointAddr::direct("127.0.0.1:34202".parse().unwrap()),
             ),
             paths.progress.facts(),
+            paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             paths.resenders.clone(),
             ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
@@ -869,6 +899,7 @@ async fn mature_server_collects_its_three_spaces_and_one_rtt_close() {
                 EndpointAddr::direct("127.0.0.1:34002".parse().unwrap()),
             ),
             paths.progress.facts(),
+            paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             paths.resenders.clone(),
             ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
@@ -911,6 +942,7 @@ async fn mature_server_collects_its_three_spaces_and_one_rtt_close() {
                 EndpointAddr::direct("127.0.0.1:34002".parse().unwrap()),
             ),
             paths.progress.facts(),
+            paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             paths.resenders.clone(),
             ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
@@ -978,6 +1010,7 @@ async fn heartbeat_wakes_the_collector_and_supplies_ping_in_each_space() {
                 paths.cid_registry.remote.apply_dcid(),
                 Pathway::new("127.0.0.1:30001".parse::<EndpointAddr>().unwrap(), "127.0.0.1:30002".parse().unwrap()),
                 paths.progress.facts(),
+                paths.mpbuf_states.clone(),
                 paths.spaces.clone(),
                 paths.resenders.clone(),
                 ArcHeartbeat::new(Duration::from_secs(60), Duration::ZERO),
@@ -1038,6 +1071,7 @@ async fn trackers_follow_space_creation_and_retirement_in_epoch_order() {
                         EndpointAddr::direct("127.0.0.1:35202".parse().unwrap()),
                     ),
                     paths.progress.facts(),
+                    paths.mpbuf_states.clone(),
                     paths.spaces.clone(),
                     paths.resenders.clone(),
                     ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
@@ -1134,6 +1168,7 @@ async fn amplification_rearms_pto_when_credit_returns() {
                     EndpointAddr::direct("127.0.0.1:35102".parse().unwrap()),
                 ),
                 paths.progress.facts(),
+                paths.mpbuf_states.clone(),
                 paths.spaces.clone(),
                 paths.resenders.clone(),
                 ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
@@ -1223,6 +1258,7 @@ async fn ack_only_submission_leaves_credit_below_threshold_and_blocks_pto_withou
             paths.cid_registry.remote.apply_dcid(),
             Pathway::new(EndpointAddr::direct(socket.address()), EndpointAddr::direct(peer.address())),
             paths.progress.facts(),
+            paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             paths.resenders.clone(),
             ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
@@ -1278,6 +1314,7 @@ async fn path_validation_respects_small_amplification_credit() {
                         EndpointAddr::direct("127.0.0.1:35102".parse().unwrap()),
                     ),
                     paths.progress.facts(),
+                    paths.mpbuf_states.clone(),
                     paths.spaces.clone(),
                     paths.resenders.clone(),
                     ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
@@ -1342,6 +1379,7 @@ async fn idle_and_amplification_blocked_collectors_wait_without_periodic_wakes()
                 paths.cid_registry.remote.apply_dcid(),
                 crate::common::path_fixtures::pathway(34601),
                 paths.progress.facts(),
+                paths.mpbuf_states.clone(),
                 paths.spaces.clone(),
                 paths.resenders.clone(),
                 ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
@@ -1397,6 +1435,7 @@ async fn sending_uses_its_budget_across_multiple_collections() {
             paths.cid_registry.remote.apply_dcid(),
             Pathway::new(local, EndpointAddr::direct(peer.address())),
             paths.progress.facts(),
+            paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             paths.resenders.clone(),
             ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
@@ -1451,6 +1490,7 @@ async fn termination_discards_collected_packets_after_space_retirement() {
             paths.cid_registry.remote.apply_dcid(),
             crate::common::path_fixtures::pathway(34601),
             paths.progress.facts(),
+            paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             paths.resenders.clone(),
             ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
@@ -1505,6 +1545,7 @@ async fn collection_bounds_each_datagram_and_charges_envelopes_once() {
                     paths.cid_registry.remote.apply_dcid(),
                     Pathway::new(local, remote),
                     paths.progress.facts(),
+                    paths.mpbuf_states.clone(),
                     paths.spaces.clone(),
                     paths.resenders.clone(),
                     ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
@@ -1559,6 +1600,7 @@ async fn deleting_a_path_recovers_its_unacknowledged_data_for_another_path() {
                 paths.cid_registry.remote.apply_dcid(),
                 common::path_fixtures::pathway(port),
                 paths.progress.facts(),
+                paths.mpbuf_states.clone(),
                 paths.spaces.clone(),
                 paths.resenders.clone(),
                 ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
@@ -1625,6 +1667,7 @@ async fn collection_reports_unanswered_probes_as_an_io_timeout() {
                 EndpointAddr::direct("127.0.0.1:38002".parse().unwrap()),
             ),
             paths.progress.facts(),
+            paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             paths.resenders.clone(),
             ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
@@ -1673,6 +1716,7 @@ async fn sending_commits_the_udp_prefix_and_recovers_only_the_failed_suffix() {
             paths.cid_registry.remote.apply_dcid(),
             Pathway::new(local, EndpointAddr::direct(peer.address())),
             paths.progress.facts(),
+            paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             paths.resenders.clone(),
             ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
@@ -1758,6 +1802,7 @@ async fn retired_path_rejects_collected_datagrams_before_udp_submission() {
             paths.cid_registry.remote.apply_dcid(),
             Pathway::new(local, EndpointAddr::direct(peer.address())),
             paths.progress.facts(),
+            paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             paths.resenders.clone(),
             ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
@@ -1799,7 +1844,12 @@ async fn submission_skips_retired_initial_and_accounts_live_handshake_and_path()
         keys(true),
     );
     let initial = crate::common::initial_space(&paths.spaces);
-    let handshake = Arc::new(HandshakeSpace::new(Default::default(), ArcKeys::new(Arc::new(keys(true))), paths.progress.facts()));
+    let handshake = Arc::new(HandshakeSpace::new(
+        Default::default(),
+        ArcKeys::new(Arc::new(keys(true))),
+        paths.progress.facts(),
+        paths.mpbuf_states.clone(),
+    ));
     initial.crypto.writer().write_all(b"initial").await.unwrap();
     handshake.crypto.writer().write_all(b"handshake").await.unwrap();
     super::install_handshake(&paths, handshake.clone());
@@ -1809,6 +1859,7 @@ async fn submission_skips_retired_initial_and_accounts_live_handshake_and_path()
             paths.cid_registry.remote.apply_dcid(),
             Pathway::new(local, EndpointAddr::direct(peer.address())),
             paths.progress.facts(),
+            paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             paths.resenders.clone(),
             ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
@@ -1880,6 +1931,7 @@ async fn sender_transmits_with_the_old_cid_until_its_replacement_arrives() {
                 paths.cid_registry.remote.apply_dcid(),
                 Pathway::new(local, EndpointAddr::direct(([127, 0, 0, 1], port).into())),
                 paths.progress.facts(),
+                paths.mpbuf_states.clone(),
                 paths.spaces.clone(),
                 paths.resenders.clone(),
                 ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
@@ -1985,6 +2037,7 @@ async fn deleting_a_removed_path_unregisters_its_late_waiters_and_preserves_its_
                 paths.cid_registry.remote.apply_dcid(),
                 common::path_fixtures::pathway(38021),
                 paths.progress.facts(),
+                paths.mpbuf_states.clone(),
                 paths.spaces.clone(),
                 paths.resenders.clone(),
                 ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
@@ -2198,4 +2251,445 @@ async fn collected_datagrams_cancel_on_deactivation_and_complete_when_cid_source
         common::wait_for_sender_exit(&second).await;
         QuicProtocol::global().unregister(local, &socket);
     }
+}
+
+fn submit_initial(path: &Path, space: &qtransport::space::Space<ArcKeys>, datagrams: &mut [Datagram]) {
+    let mut cc = path.cc.lock();
+    for datagram in datagrams {
+        for meta in datagram.packets.drain(..) {
+            space.on_sent(meta.pn, meta.in_flight, Duration::from_secs(1), Duration::from_secs(3));
+            path.on_sent(&mut cc, [Some(meta), None, None]);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn handshake_paths_send_once_and_share_acknowledgements() {
+    use qbase::frame::AckFrame;
+    let paths =
+        common::initial_paths(Role::Client, ConnectionId::from_slice(b"clientid"), ConnectionId::from_slice(b"original"), keys(false));
+    let space = common::initial_space(&paths.spaces);
+    space.crypto.writer().write_all(b"ClientHello").await.unwrap();
+    let make = |port| {
+        let path = common::registered_path(
+            &paths,
+            Path::new(
+                paths.cid_registry.remote.apply_dcid(),
+                common::path_fixtures::pathway(port),
+                paths.progress.facts(),
+                paths.mpbuf_states.clone(),
+                paths.spaces.clone(),
+                paths.resenders.clone(),
+                ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+                paths.terminator.clone(),
+                paths.progress.clone(),
+            ),
+        );
+        path.validation.exempt().unwrap();
+        path
+    };
+    let first = make(35101);
+    let second = make(35102);
+    let mut datagrams: [_; 8] = std::array::from_fn(|_| Datagram::default());
+    let mut frames = Vec::new();
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(matches!(poll_collect(&first, &mut datagrams, &mut frames, &mut cx), Poll::Ready(Ok(1))));
+    let first_packet = datagram_metadata(&datagrams[0], Epoch::Initial).unwrap();
+    assert_eq!(datagrams[0].bytes.len(), 1200);
+    submit_initial(&first, &space, &mut datagrams);
+    first.refresh(&mut datagrams, &mut frames);
+    assert!(poll_collect(&first, &mut datagrams, &mut frames, &mut cx).is_pending());
+    assert!(matches!(poll_collect(&second, &mut datagrams, &mut frames, &mut cx), Poll::Ready(Ok(1))));
+    let second_packet = datagram_metadata(&datagrams[0], Epoch::Initial).unwrap();
+    let range = |pn| {
+        space
+            .sent_journal
+            .lock_guard()
+            .frames(pn)
+            .find_map(|frame| match frame {
+                GuaranteedFrame::Crypto(frame) => Some(frame.range()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert_eq!(range(first_packet.pn), 0..11);
+    assert_eq!(range(second_packet.pn), 0..11);
+    submit_initial(&second, &space, &mut datagrams);
+    second.refresh(&mut datagrams, &mut frames);
+    let ack = AckFrame::new(first_packet.pn.try_into().unwrap(), 0u32.into(), 0u32.into(), vec![], None);
+    // Receiving this ACK on the second path must confirm every CRYPTO copy.
+    let mut ack = ack;
+    let bytes = common::seal(
+        LongHeaderBuilder::with_cid(ConnectionId::from_slice(b"clientid"), ConnectionId::from_slice(b"serverid")).initial(vec![]),
+        &keys(true).sealing,
+        &Default::default(),
+        [&mut ack],
+    )
+    .unwrap();
+    super::recv::receive_bytes(bytes, space.clone(), &paths, &second).await;
+    assert!(paths.progress.facts().is_mp_replaying());
+    space.crypto.writer().flush().await.unwrap();
+    assert!(poll_collect(&second, &mut datagrams, &mut frames, &mut cx).is_pending());
+    let later = make(35103);
+    assert!(poll_collect(&later, &mut datagrams, &mut frames, &mut cx).is_pending());
+    paths.retire_all();
+}
+
+#[tokio::test(start_paused = true)]
+async fn handshake_bursts_continue_offsets_without_repeating_the_prefix() {
+    let paths =
+        common::initial_paths(Role::Client, ConnectionId::from_slice(b"clientid"), ConnectionId::from_slice(b"original"), keys(false));
+    let space = common::initial_space(&paths.spaces);
+    space.crypto.writer().write_all(&[42; 12 * 1024]).await.unwrap();
+    let make = |port| {
+        let path = common::registered_path(
+            &paths,
+            Path::new(
+                paths.cid_registry.remote.apply_dcid(),
+                common::path_fixtures::pathway(port),
+                paths.progress.facts(),
+                paths.mpbuf_states.clone(),
+                paths.spaces.clone(),
+                paths.resenders.clone(),
+                ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+                paths.terminator.clone(),
+                paths.progress.clone(),
+            ),
+        );
+        path.validation.exempt().unwrap();
+        path
+    };
+    let first = make(35111);
+    let second = make(35112);
+    let mut datagrams: [_; 8] = std::array::from_fn(|_| Datagram::default());
+    let mut frames = Vec::new();
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(matches!(poll_collect(&first, &mut datagrams, &mut frames, &mut cx), Poll::Ready(Ok(8))));
+    let mut next = 0;
+    for meta in metadata(&datagrams) {
+        for frame in space.sent_journal.lock_guard().frames(meta.pn) {
+            let GuaranteedFrame::Crypto(frame) = frame else {
+                continue;
+            };
+            assert_eq!(frame.offset(), next);
+            next = frame.range().end;
+        }
+    }
+    assert!(next > 1200);
+    submit_initial(&first, &space, &mut datagrams);
+    first.refresh(&mut datagrams, &mut frames);
+    assert!(matches!(poll_collect(&first, &mut datagrams, &mut frames, &mut cx), Poll::Ready(Ok(_))));
+    let pn = datagram_metadata(&datagrams[0], Epoch::Initial).unwrap().pn;
+    assert!(matches!(space.sent_journal.lock_guard().frames(pn).next(), Some(GuaranteedFrame::Crypto(frame)) if frame.offset() == next));
+    submit_initial(&first, &space, &mut datagrams);
+    first.refresh(&mut datagrams, &mut frames);
+    assert!(matches!(poll_collect(&second, &mut datagrams, &mut frames, &mut cx), Poll::Ready(Ok(8))));
+    let pn = datagram_metadata(&datagrams[0], Epoch::Initial).unwrap().pn;
+    assert!(matches!(space.sent_journal.lock_guard().frames(pn).next(), Some(GuaranteedFrame::Crypto(frame)) if frame.offset() == 0));
+    second.refresh(&mut datagrams, &mut frames);
+    paths.retire_all();
+}
+
+#[tokio::test(start_paused = true)]
+async fn handshake_loss_requeues_only_the_reporting_path() {
+    use qbase::{
+        frame::AckFrame,
+        packet::{GetType, Package, PacketBuffer},
+    };
+    for delayed in [false, true] {
+        let paths =
+            common::initial_paths(Role::Client, ConnectionId::from_slice(b"clientid"), ConnectionId::from_slice(b"original"), keys(false));
+        let space = common::initial_space(&paths.spaces);
+        space.crypto.writer().write_all(&[42; 6000]).await.unwrap();
+        let make = |port| {
+            let path = common::registered_path(
+                &paths,
+                Path::new(
+                    paths.cid_registry.remote.apply_dcid(),
+                    common::path_fixtures::pathway(port),
+                    paths.progress.facts(),
+                    paths.mpbuf_states.clone(),
+                    paths.spaces.clone(),
+                    paths.resenders.clone(),
+                    ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+                    paths.terminator.clone(),
+                    paths.progress.clone(),
+                ),
+            );
+            path.validation.exempt().unwrap();
+            path
+        };
+        let first = make(35121);
+        let second = make(35122);
+        let mut datagrams: [_; 8] = std::array::from_fn(|_| Datagram::default());
+        let mut frames = Vec::new();
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(matches!(poll_collect(&first, &mut datagrams, &mut frames, &mut cx), Poll::Ready(Ok(n)) if n >= 4));
+        let acknowledged = if delayed {
+            metadata(&datagrams).nth(1).unwrap().pn
+        } else {
+            metadata(&datagrams).last().unwrap().pn
+        };
+        submit_initial(&first, &space, &mut datagrams);
+        first.refresh(&mut datagrams, &mut frames);
+        assert!(matches!(poll_collect(&second, &mut datagrams, &mut frames, &mut cx), Poll::Ready(Ok(_))));
+        submit_initial(&second, &space, &mut datagrams);
+        second.refresh(&mut datagrams, &mut frames);
+        let mut ack = AckFrame::new(acknowledged.try_into().unwrap(), 0u32.into(), 0u32.into(), vec![], None);
+        let bytes = common::seal(
+            LongHeaderBuilder::with_cid(ConnectionId::from_slice(b"clientid"), ConnectionId::from_slice(b"serverid")).initial(vec![]),
+            &keys(true).sealing,
+            &Default::default(),
+            [&mut ack],
+        )
+        .unwrap();
+        super::recv::receive_bytes(bytes, space.clone(), &paths, &first).await;
+        let take = |pathway: Pathway| {
+            let mut maps = paths.mpbuf_states.lock_guard();
+            let mut state = maps.try_get_state(&pathway, Epoch::Initial);
+            space.crypto.sender.swap_state(&mut state);
+            let mut bytes = BytesMut::new();
+            let mut buffer = bytes::BufMut::limit(&mut bytes, 64);
+            let mut frames = Vec::new();
+            let ty = LongHeaderBuilder::with_cid(Default::default(), Default::default()).initial(vec![]).get_type();
+            let mut packet = PacketBuffer::new(&mut buffer, 64, &mut frames, ty, 0, 0);
+            let _ = space.crypto.outgoing().poll_dump(&mut Context::from_waker(Waker::noop()), &mut packet);
+            space.crypto.sender.swap_state(&mut state);
+            maps.set_state(pathway, Epoch::Initial, state);
+            frames.into_iter().find_map(|frame| match frame {
+                GuaranteedFrame::Crypto(frame) => Some(frame.range()),
+                _ => None,
+            })
+        };
+        if delayed {
+            assert!(take(first.pathway).is_none());
+            tokio::time::advance(Duration::from_millis(20)).await;
+            assert!(matches!(poll_collect(&first, &mut datagrams, &mut frames, &mut cx), Poll::Ready(Ok(_))));
+            let pn = datagram_metadata(&datagrams[0], Epoch::Initial).unwrap().pn;
+            assert!(
+                space
+                    .sent_journal
+                    .lock_guard()
+                    .frames(pn)
+                    .any(|frame| matches!(frame, GuaranteedFrame::Crypto(frame) if frame.offset() == 0))
+            );
+            first.refresh(&mut datagrams, &mut frames);
+        }
+        assert_eq!(take(first.pathway).unwrap().start, 0);
+        assert!(take(second.pathway).is_none());
+        assert!(paths.progress.on_path_selected(&paths, &second));
+        paths.spaces.on_tick(tokio::time::Instant::now() + Duration::from_secs(2));
+        // Old packet deadlines from the losing path must not rearm the winner.
+        let mut bytes = BytesMut::new();
+        let mut bytes = bytes::BufMut::limit(&mut bytes, 64);
+        let mut frames = Vec::new();
+        let ty = LongHeaderBuilder::with_cid(Default::default(), Default::default()).initial(vec![]).get_type();
+        let mut packet = PacketBuffer::new(&mut bytes, 64, &mut frames, ty, 0, 0);
+        assert!(space.crypto.outgoing().poll_dump(&mut Context::from_waker(Waker::noop()), &mut packet).is_pending());
+        assert!(frames.is_empty());
+        paths.retire_all();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn handshake_pto_retransmits_only_its_paths_crypto_before_and_after_selection() {
+    use qbase::packet::{GetType, Package, PacketBuffer};
+
+    for epoch in [Epoch::Initial, Epoch::Handshake] {
+        let paths =
+            common::initial_paths(Role::Client, ConnectionId::from_slice(b"clientid"), ConnectionId::from_slice(b"original"), keys(false));
+        if epoch == Epoch::Handshake {
+            super::install_handshake(
+                &paths,
+                Arc::new(HandshakeSpace::new(
+                    Default::default(),
+                    ArcKeys::new(Arc::new(keys(false))),
+                    paths.progress.facts(),
+                    paths.mpbuf_states.clone(),
+                )),
+            );
+            paths.progress.on_handshake_sent();
+        }
+        let space = paths.spaces.get(epoch).unwrap();
+        let flight = b"unacknowledged TLS flight";
+        space.crypto().writer().write_all(flight).await.unwrap();
+        let make = |port| {
+            let path = common::registered_path(
+                &paths,
+                Path::new(
+                    paths.cid_registry.remote.apply_dcid(),
+                    common::path_fixtures::pathway(port),
+                    paths.progress.facts(),
+                    paths.mpbuf_states.clone(),
+                    paths.spaces.clone(),
+                    paths.resenders.clone(),
+                    ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+                    paths.terminator.clone(),
+                    paths.progress.clone(),
+                ),
+            );
+            path.validation.exempt().unwrap();
+            path
+        };
+        let first = make(35141);
+        let second = make(35142);
+        let mut datagrams = [Datagram::default()];
+        let mut frames = Vec::new();
+        let mut cx = Context::from_waker(Waker::noop());
+        for attempt in 0..3 {
+            for path in [&first, &second].into_iter().take(if attempt == 0 { 2 } else { 1 }) {
+                if attempt > 0 {
+                    tokio::time::advance(path.cc.get_pto(epoch)).await;
+                }
+                let collected = poll_collect(path, &mut datagrams, &mut frames, &mut cx);
+                assert!(matches!(collected, Poll::Ready(Ok(1))), "{epoch:?}, attempt {attempt}: {collected:?}");
+                let meta = datagram_metadata(&datagrams[0], epoch).unwrap();
+                assert!(
+                    space
+                        .sent_journal()
+                        .lock_guard()
+                        .frames(meta.pn)
+                        .any(|frame| { matches!(frame, GuaranteedFrame::Crypto(frame) if frame.range() == (0..flight.len() as u64)) }),
+                    "PTO must carry CRYPTO, not only PING: {epoch:?}, attempt {attempt}"
+                );
+                let mut cc = path.cc.lock();
+                for meta in datagrams[0].packets.drain(..) {
+                    space.on_sent(meta.pn, meta.in_flight, Duration::from_secs(1), Duration::from_secs(3));
+                    let mut packets = [None; 3];
+                    packets[epoch as usize] = Some(meta);
+                    path.on_sent(&mut cc, packets);
+                }
+                drop(cc);
+                path.refresh(&mut datagrams, &mut frames);
+            }
+            if attempt == 1 {
+                let mut maps = paths.mpbuf_states.lock_guard();
+                let mut state = maps.try_get_state(&second.pathway, epoch);
+                space.crypto().sender.swap_state(&mut state);
+                let mut bytes = BytesMut::new();
+                let mut bytes = bytes::BufMut::limit(&mut bytes, 64);
+                let ty = LongHeaderBuilder::with_cid(Default::default(), Default::default()).initial(vec![]).get_type();
+                let mut packet = PacketBuffer::new(&mut bytes, 64, &mut frames, ty, 0, 0);
+                assert!(
+                    space.crypto().outgoing().poll_dump(&mut cx, &mut packet).is_pending(),
+                    "another path's PTO must not rearm this copy"
+                );
+                space.crypto().sender.swap_state(&mut state);
+                maps.set_state(second.pathway, epoch, state);
+                drop(maps);
+                paths.progress.on_initial_received(ConnectionId::from_slice(b"serverid"));
+                assert!(paths.progress.on_path_selected(&paths, &first));
+            }
+        }
+        paths.retire_all();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_burst_preparation_preserves_the_selected_paths_send_state() {
+    use qbase::packet::{GetType, Package, PacketBuffer};
+
+    let paths =
+        common::initial_paths(Role::Client, ConnectionId::from_slice(b"clientid"), ConnectionId::from_slice(b"original"), keys(false));
+    let space = common::initial_space(&paths.spaces);
+    space.crypto.writer().write_all(b"ClientHello").await.unwrap();
+    let path = common::registered_path(
+        &paths,
+        Path::new(
+            paths.cid_registry.remote.apply_dcid(),
+            common::path_fixtures::pathway(35125),
+            paths.progress.facts(),
+            paths.mpbuf_states.clone(),
+            paths.spaces.clone(),
+            paths.resenders.clone(),
+            ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+            paths.terminator.clone(),
+            paths.progress.clone(),
+        ),
+    );
+    path.validation.exempt().unwrap();
+    let mut datagrams = [Datagram::default()];
+    let mut frames = Vec::new();
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(matches!(poll_collect(&path, &mut datagrams, &mut frames, &mut cx), Poll::Ready(Ok(1))));
+    submit_initial(&path, &space, &mut datagrams);
+    path.refresh(&mut datagrams, &mut frames);
+    for _ in 0..6 {
+        tokio::time::advance(path.cc.get_pto(Epoch::Initial)).await;
+        assert!(matches!(poll_collect(&path, &mut datagrams, &mut frames, &mut cx), Poll::Ready(Ok(1))));
+        submit_initial(&path, &space, &mut datagrams);
+        path.refresh(&mut datagrams, &mut frames);
+    }
+    // Recovery requires both seven PTOs and its minimum sixteen-second window.
+    tokio::time::advance(path.cc.get_pto(Epoch::Initial).max(Duration::from_secs(16))).await;
+    let result = poll_collect(&path, &mut datagrams, &mut frames, &mut cx);
+    assert!(matches!(&result, Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::TimedOut), "{result:?}");
+    assert!(datagrams[0].packets.is_empty());
+    assert!(paths.progress.on_path_selected(&paths, &path));
+    let mut bytes = BytesMut::new();
+    let mut bytes = bytes::BufMut::limit(&mut bytes, 64);
+    let ty = LongHeaderBuilder::with_cid(Default::default(), Default::default()).initial(vec![]).get_type();
+    let mut packet = PacketBuffer::new(&mut bytes, 64, &mut frames, ty, 0, 0);
+    // Upgrade must retain the ClientHello requeued by the final PTO before the failed poll.
+    assert!(matches!(space.crypto.outgoing().poll_dump(&mut cx, &mut packet), Poll::Ready(1)));
+    assert!(matches!(frames.as_slice(), [GuaranteedFrame::Crypto(frame)] if frame.range() == (0..11)));
+    paths.retire_all();
+}
+
+#[tokio::test(start_paused = true)]
+async fn refresh_waiting_for_upgrade_does_not_requeue_the_losing_path() {
+    let paths =
+        common::initial_paths(Role::Client, ConnectionId::from_slice(b"clientid"), ConnectionId::from_slice(b"original"), keys(false));
+    let space = common::initial_space(&paths.spaces);
+    space.crypto.writer().write_all(b"ClientHello").await.unwrap();
+    let make = |port| {
+        let path = common::registered_path(
+            &paths,
+            Path::new(
+                paths.cid_registry.remote.apply_dcid(),
+                common::path_fixtures::pathway(port),
+                paths.progress.facts(),
+                paths.mpbuf_states.clone(),
+                paths.spaces.clone(),
+                paths.resenders.clone(),
+                ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+                paths.terminator.clone(),
+                paths.progress.clone(),
+            ),
+        );
+        path.validation.exempt().unwrap();
+        path
+    };
+    let first = make(35131);
+    let second = make(35132);
+    let mut datagrams = [Datagram::default()];
+    let mut frames = Vec::new();
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(matches!(poll_collect(&second, &mut datagrams, &mut frames, &mut cx), Poll::Ready(Ok(1))));
+    submit_initial(&second, &space, &mut datagrams);
+    second.refresh(&mut datagrams, &mut frames);
+    assert!(matches!(poll_collect(&first, &mut datagrams, &mut frames, &mut cx), Poll::Ready(Ok(1))));
+    let facts = paths.progress.facts();
+    let mut maps = paths.mpbuf_states.lock_guard();
+    let (started, start) = std::sync::mpsc::channel();
+    let (done, completed) = std::sync::mpsc::channel();
+    let losing = first.clone();
+    let thread = std::thread::spawn(move || {
+        started.send(()).unwrap();
+        losing.refresh(&mut datagrams, &mut frames);
+        done.send(()).unwrap();
+    });
+    start.recv().unwrap();
+    assert!(matches!(completed.recv_timeout(Duration::from_millis(50)), Err(std::sync::mpsc::RecvTimeoutError::Timeout)));
+    // Finish selection while cancellation is waiting for the burst lock.
+    assert!(facts.on_path_selected());
+    first.disable();
+    maps.upgrade(&second.pathway, &[Some(space.crypto.sender.clone()), None]);
+    facts.quit_mp_replaying();
+    drop(maps);
+    completed.recv_timeout(Duration::from_secs(2)).unwrap();
+    thread.join().unwrap();
+    let mut datagrams = [Datagram::default()];
+    assert!(poll_collect(&second, &mut datagrams, &mut Vec::new(), &mut cx).is_pending());
+    paths.retire_all();
 }

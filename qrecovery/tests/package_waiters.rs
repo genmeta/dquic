@@ -48,7 +48,7 @@ fn poll(source: &mut impl for<'b> Package<bytes::buf::Limit<&'b mut BytesMut>>, 
 
 #[tokio::test]
 async fn crypto_notifications_consume_only_the_registered_waiters() {
-    let stream = CryptoStream::with_facts(handshake_facts(false));
+    let stream = CryptoStream::new(qbase::Epoch::Initial, handshake_facts(false), Default::default());
     let first = Arc::new(Counter::default());
     let second = Arc::new(Counter::default());
     let a = Waker::from(first.clone());
@@ -68,7 +68,7 @@ async fn crypto_notifications_consume_only_the_registered_waiters() {
 
 #[tokio::test]
 async fn crypto_and_stream_senders_resume_after_each_new_pending_poll() {
-    let crypto = CryptoStream::with_facts(handshake_facts(false));
+    let crypto = CryptoStream::new(qbase::Epoch::Initial, handshake_facts(false), Default::default());
     let mut crypto_writer = crypto.writer();
     let mut streams = ArcDataStreams::new(
         ArcParameters::new(Role::Client, Arc::new(ClientParameters::default()), Arc::new(ServerParameters::default())),
@@ -125,7 +125,7 @@ async fn empty_crypto_write_does_not_wake_registered_senders() {
 
     use tokio::io::AsyncWrite;
 
-    let stream = CryptoStream::with_facts(handshake_facts(false));
+    let stream = CryptoStream::new(qbase::Epoch::Initial, handshake_facts(false), Default::default());
     let counter = Arc::new(Counter::default());
     let waker = Waker::from(counter.clone());
     assert!(poll(&mut stream.outgoing(), 128, &waker).is_pending());
@@ -144,7 +144,7 @@ async fn empty_crypto_write_does_not_wake_registered_senders() {
 async fn crypto_registers_only_when_no_frame_was_written() {
     for quota in [0, 128] {
         for pending_as_lost in [false, true] {
-            let stream = CryptoStream::with_facts(handshake_facts(pending_as_lost));
+            let stream = CryptoStream::new(qbase::Epoch::Initial, handshake_facts(pending_as_lost), Default::default());
             let mut writer = stream.writer();
             writer.write_all(b"hello").await.unwrap();
             let counter = Arc::new(Counter::default());
@@ -155,7 +155,7 @@ async fn crypto_registers_only_when_no_frame_was_written() {
             assert_eq!(counter.0.load(Ordering::Relaxed), 0);
         }
     }
-    let stream = CryptoStream::with_facts(handshake_facts(false));
+    let stream = CryptoStream::new(qbase::Epoch::Initial, handshake_facts(false), Default::default());
     let counter = Arc::new(Counter::default());
     let waker = Waker::from(counter.clone());
     assert!(poll(&mut stream.outgoing(), 128, &waker).is_pending());
@@ -254,7 +254,7 @@ async fn closed_crypto_sources_are_empty_for_every_close_reason() {
         AppError::new(42u32.into(), "application close").into(),
     ] {
         let facts = handshake_facts(true);
-        let stream = CryptoStream::with_facts(facts.clone());
+        let stream = CryptoStream::new(qbase::Epoch::Initial, facts.clone(), Default::default());
         stream.writer().write_all(b"queued").await.unwrap();
         stream.on_error(&error);
         for enabled in [true, false] {

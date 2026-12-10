@@ -107,15 +107,18 @@ async fn connect(server_socket: &Socket) -> (Peer, Peer) {
         let scid = registry.gen_unique_cid();
         let local_cids = ArcLocalCids::new(Role::Server, odcid, scid, registry);
         let facts = common::handshake_facts(Role::Server, true);
+        let mpbuf_states = qrecovery::mphs::ArcMultiBufMap::new();
         let initial_space = Arc::new(InitialSpace::new(
             scid,
             ArcKeys::new(Arc::new(server.tls_server.initial_keys(qtls::QuicVersion::V1, odcid.as_ref()).unwrap())),
             None,
             facts.clone(),
+            mpbuf_states.clone(),
         ));
         let paths = Paths::new(
             initial_space.clone(),
             facts,
+            mpbuf_states,
             qconnection::CidRegistry::new(local_cids, qconnection::ArcRemoteCids::server(*packet.scid(), reliable.clone())),
             reliable,
             Duration::ZERO,
@@ -140,15 +143,18 @@ async fn connect(server_socket: &Socket) -> (Peer, Peer) {
     let tls = TlsContext::client(&client, "localhost".try_into().unwrap(), &parameters).unwrap();
     let local_cids = ArcLocalCids::new(Role::Client, odcid, scid, registry);
     let facts = common::handshake_facts(Role::Client, true);
+    let mpbuf_states = qrecovery::mphs::ArcMultiBufMap::new();
     let initial_space = Arc::new(InitialSpace::new(
         scid,
         ArcKeys::new(Arc::new(client.initial_keys(qtls::QuicVersion::V1, odcid.as_ref()).unwrap())),
         None,
         facts.clone(),
+        mpbuf_states.clone(),
     ));
     let paths = Paths::new(
         initial_space.clone(),
         facts,
+        mpbuf_states,
         qconnection::CidRegistry::new(local_cids, qconnection::ArcRemoteCids::client(odcid, reliable.clone())),
         reliable,
         Duration::ZERO,

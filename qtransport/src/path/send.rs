@@ -23,7 +23,7 @@ use super::Path;
 #[derive(Default)]
 pub struct Datagram {
     pub(crate) bytes: BytesMut,
-    pub(crate) packets: SmallVec<[Metadata; 1]>,
+    pub(crate) packets: SmallVec<[Metadata; 3]>,
 }
 
 impl Path {
@@ -41,40 +41,74 @@ impl Path {
                 return Poll::Pending;
             }
         };
+        let facts = self.progress.facts();
         let overhead = QuicProtocol::datagram_overhead(self.pathway);
-        self.cc.prepare_burst_budget(cx)?;
-        let packet_content = if self.is_active() {
-            PacketContent::PathValidate
-        } else {
-            PacketContent::JustPing
-        };
-        let mut acks: SmallVec<[_; 3]> =
-            self.spaces.iter().map(|space| (space.epoch(), space.rcvd_journal().ack_package(self.cc.need_ack(space.epoch())))).collect();
-        let mut terminator = &self.terminator;
-        let mut heartbeat = self.heartbeat.clone();
-        let mut validation = self.validation.clone();
-        let mut sources: SmallVec<[_; 6]> = acks.iter_mut().map(|ack| ack as &mut dyn for<'b> Package<&'b mut [u8]>).collect();
-        sources.extend([&mut terminator as &mut dyn for<'b> Package<&'b mut [u8]>, &mut validation, &mut heartbeat]);
-        let mut count = 0;
-        for datagram in datagrams {
-            let buffer = &mut datagram.bytes;
-            let length = credit.map_or(MSS, |credit| MSS.min(credit.saturating_sub(overhead)));
-            buffer.resize(length, 0);
-            let (size, packets) =
-                self.spaces.poll_dump(cx, &self.cc, overhead, dcid, buffer.as_mut(), packet_content, frames, &mut sources);
-            datagram.packets.extend(packets);
-            buffer.truncate(size);
-            if size == 0 {
-                break;
-            }
-            if let Some(credit) = &mut credit {
-                *credit -= size + overhead;
-            }
-            count += 1;
-            if self.cc.send_quota() == 0 {
-                break;
+        let ack_triggers = Epoch::EPOCHS.map(|epoch| self.cc.need_ack(epoch));
+        let mut cc = self.cc.lock();
+        let mut maps = None;
+        if facts.is_mp_replaying() {
+            let guard = self.mpbuf_states.lock_guard();
+            if facts.is_mp_replaying() {
+                maps = Some(guard);
             }
         }
+        let spaces = self.spaces.clone();
+        let senders: [_; 2] = std::array::from_fn(|index| {
+            spaces.iter().find(|space| space.epoch() as usize == index).map(|space| space.crypto().sender.clone())
+        });
+        let mut states: [_; 2] = std::array::from_fn(|index| {
+            let sender = senders[index].as_ref()?;
+            let maps = maps.as_deref_mut()?;
+            let mut state = maps.try_get_state(&self.pathway, Epoch::EPOCHS[index]);
+            sender.swap_state(&mut state);
+            Some(state)
+        });
+        let prepared = cc.prepare_burst_budget(cx);
+        let mut count = 0;
+        if prepared.is_ok() {
+            let packet_content = if self.is_active() {
+                PacketContent::PathValidate
+            } else {
+                PacketContent::JustPing
+            };
+            let mut acks: SmallVec<[_; 3]> = spaces
+                .iter()
+                .map(|space| (space.epoch(), space.rcvd_journal().ack_package(ack_triggers[space.epoch() as usize])))
+                .collect();
+            let mut terminator = &self.terminator;
+            let mut heartbeat = self.heartbeat.clone();
+            let mut validation = self.validation.clone();
+            let mut sources: SmallVec<[_; 6]> = acks.iter_mut().map(|ack| ack as &mut dyn for<'b> Package<&'b mut [u8]>).collect();
+            sources.extend([&mut terminator as &mut dyn for<'b> Package<&'b mut [u8]>, &mut validation, &mut heartbeat]);
+            for datagram in datagrams {
+                let buffer = &mut datagram.bytes;
+                let length = credit.map_or(MSS, |credit| MSS.min(credit.saturating_sub(overhead)));
+                buffer.resize(length, 0);
+                let (size, packets) = spaces.poll_dump(cx, &mut cc, overhead, dcid, buffer.as_mut(), packet_content, frames, &mut sources);
+                datagram.packets.extend(packets);
+                buffer.truncate(size);
+                if size == 0 {
+                    break;
+                }
+                if let Some(credit) = &mut credit {
+                    *credit -= size + overhead;
+                }
+                count += 1;
+                if cc.send_quota() == 0 {
+                    break;
+                }
+            }
+        }
+        if let Some(maps) = maps.as_deref_mut() {
+            for (index, state) in states.iter_mut().enumerate() {
+                if let Some(state) = state {
+                    senders[index].as_ref().unwrap().swap_state(state);
+                    maps.set_state(self.pathway, Epoch::EPOCHS[index], std::mem::take(state));
+                }
+            }
+        }
+        drop(maps);
+        prepared?;
         if count == 0 {
             Poll::Pending
         } else {
@@ -170,14 +204,47 @@ impl Path {
 
     /// Recover unsubmitted packets in live spaces, then reuse buffers and release the CID.
     pub fn refresh(&self, datagrams: &mut [Datagram], frames: &mut Vec<GuaranteedFrame>) {
+        let facts = self.progress.facts();
+        let mut maps = None;
+        if facts.is_mp_replaying() {
+            let guard = self.mpbuf_states.lock_guard();
+            if facts.is_mp_replaying() {
+                maps = Some(guard);
+            }
+        }
+        let discard_early = facts.has_selected_path() && !facts.is_handshake_done() && !self.is_active();
+        let spaces = self.spaces.clone();
+        let senders: [_; 2] = std::array::from_fn(|index| {
+            spaces.iter().find(|space| space.epoch() as usize == index).map(|space| space.crypto().sender.clone())
+        });
+        let mut states: [_; 2] = std::array::from_fn(|index| {
+            let sender = senders[index].as_ref()?;
+            let maps = maps.as_deref_mut()?;
+            let mut state = maps.try_get_state(&self.pathway, Epoch::EPOCHS[index]);
+            sender.swap_state(&mut state);
+            Some(state)
+        });
         for datagram in datagrams {
             for meta in datagram.packets.drain(..) {
                 if let Some(space) = self.spaces.get(meta.epoch()) {
-                    space.cancel(meta.pn, &mut std::iter::empty());
+                    if discard_early && meta.epoch() != Epoch::Data {
+                        space.sent_journal().cancel(meta.pn, drop);
+                    } else {
+                        space.cancel(meta.pn, &mut std::iter::empty());
+                    }
                 }
             }
             datagram.bytes.clear();
         }
+        if let Some(maps) = maps.as_deref_mut() {
+            for (index, state) in states.iter_mut().enumerate() {
+                if let Some(state) = state {
+                    senders[index].as_ref().unwrap().swap_state(state);
+                    maps.set_state(self.pathway, Epoch::EPOCHS[index], std::mem::take(state));
+                }
+            }
+        }
+        drop(maps);
         frames.clear();
         self.cc.refresh_budget();
         self.dcid.refresh();

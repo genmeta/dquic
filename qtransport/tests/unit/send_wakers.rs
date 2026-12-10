@@ -42,6 +42,7 @@ fn path(pathway: Pathway) -> (Arc<Paths>, Arc<Path>) {
             paths.cid_registry.remote.apply_dcid(),
             pathway,
             paths.progress.facts(),
+            paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             paths.resenders.clone(),
             ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),

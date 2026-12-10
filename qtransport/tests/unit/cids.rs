@@ -27,6 +27,7 @@ fn path(paths: &Paths, port: u16) -> Arc<Path> {
             paths.cid_registry.remote.apply_dcid(),
             pathway(port),
             paths.progress.facts(),
+            paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             paths.resenders.clone(),
             ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),

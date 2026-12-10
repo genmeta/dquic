@@ -16,6 +16,7 @@ use qbase::{
     role::Role,
     token::{ArcTokenRegistry, handy::NoopTokenRegistry},
 };
+use qrecovery::mphs::ArcMultiBufMap;
 use qtransport::{keys::ArcKeys, packet::channel, router::QuicRouter, space::InitialSpace};
 use tokio::sync::oneshot;
 
@@ -171,10 +172,13 @@ impl QuicEndpoint {
         )?;
         let local_cids = ArcLocalCids::new(Role::Client, origin_dcid, initial_scid, router_registry);
         let facts = Arc::new(HandshakeFacts::with_role(Role::Client));
-        let initial_space = Arc::new(InitialSpace::new(initial_scid, ArcKeys::new(Arc::new(initial_keys)), None, facts.clone()));
+        let mpbuf_states = ArcMultiBufMap::new();
+        let initial_space =
+            Arc::new(InitialSpace::new(initial_scid, ArcKeys::new(Arc::new(initial_keys)), None, facts.clone(), mpbuf_states.clone()));
         let paths = Paths::new(
             initial_space.clone(),
             facts,
+            mpbuf_states,
             CidRegistry::new(local_cids, ArcRemoteCids::client(origin_dcid, reliable_frames.clone())),
             reliable_frames,
             client_params.get::<Duration>(ParameterId::MaxIdleTimeout),
@@ -283,10 +287,18 @@ impl ServerRegistry {
                     return;
                 };
                 let facts = Arc::new(HandshakeFacts::with_role(Role::Server));
-                let initial_space = Arc::new(InitialSpace::new(initial_scid, ArcKeys::new(Arc::new(initial_keys)), None, facts.clone()));
+                let mpbuf_states = ArcMultiBufMap::new();
+                let initial_space = Arc::new(InitialSpace::new(
+                    initial_scid,
+                    ArcKeys::new(Arc::new(initial_keys)),
+                    None,
+                    facts.clone(),
+                    mpbuf_states.clone(),
+                ));
                 let paths = Paths::new(
                     initial_space.clone(),
                     facts,
+                    mpbuf_states,
                     CidRegistry::new(local_cids, ArcRemoteCids::server(client_scid, reliable_frames.clone())),
                     reliable_frames,
                     Duration::ZERO,

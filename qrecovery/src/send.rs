@@ -6,5 +6,5 @@ mod writer;
 
 pub use outgoing::Outgoing;
 pub use sender::ArcSender;
-pub use sndbuf::SendBuf;
+pub use sndbuf::{BufMap, SendBuf};
 pub use writer::{CancelStream, Writer};

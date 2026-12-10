@@ -18,6 +18,7 @@ use qbase::{
     util::IndexDeque,
 };
 use qcongestion::Transport;
+use qrecovery::mphs::ArcMultiBufMap;
 
 use super::{Datagram, Path};
 use crate::{
@@ -35,16 +36,17 @@ const FRAME_BUFFER_SIZE: usize = 256;
 /// Manages the path collection and holds shared resources for path sending tasks.
 /// Every path has exactly one sending task.
 pub struct Paths {
-    pub cid_registry: CidRegistry,
-    pub puncher: ArcPuncher,
-    pub spaces: ArcSpaces,
-    pub reliable_frames: ArcReliableFrames,
-    pub(crate) resenders: ArcResend,
-    pub terminator: ArcTerminator,
-    pub progress: ArcProgress,
+    role: Role,
     pub entries: Mutex<BTreeMap<Pathway, Arc<Path>>>,
     pub validations: ArcValidations,
-    role: Role,
+    pub progress: ArcProgress,
+    pub reliable_frames: ArcReliableFrames,
+    pub spaces: ArcSpaces,
+    pub mpbuf_states: ArcMultiBufMap,
+    pub(crate) resenders: ArcResend,
+    pub cid_registry: CidRegistry,
+    pub puncher: ArcPuncher,
+    pub terminator: ArcTerminator,
     idle_timer: ArcIdleTimer,
     max_idle_timeout: Mutex<Duration>,
     defer_idle_timeout: Duration,
@@ -55,6 +57,7 @@ impl Paths {
     pub fn new(
         initial_space: Arc<InitialSpace>,
         facts: Arc<HandshakeFacts>,
+        mpbuf_states: ArcMultiBufMap,
         cid_registry: CidRegistry,
         reliable_frames: ArcReliableFrames,
         max_idle_timeout: Duration,
@@ -70,18 +73,26 @@ impl Paths {
         spaces.add(initial_space);
         let puncher = ArcPuncher::new(reliable_frames.clone(), ProbeEncoder::new(spaces.clone(), cid_registry.remote.apply_dcid()));
         let loss_resender = ArcResend::from(loss_resender);
-        let progress = ArcProgress::new(facts, cid_registry.remote.clone(), spaces.clone(), loss_resender.clone(), terminator.clone());
+        let progress = ArcProgress::new(
+            facts,
+            mpbuf_states.clone(),
+            cid_registry.remote.clone(),
+            spaces.clone(),
+            loss_resender.clone(),
+            terminator.clone(),
+        );
         let paths = Arc::new(Self {
-            cid_registry,
-            puncher,
-            spaces,
-            reliable_frames,
-            resenders: loss_resender,
-            terminator: terminator.clone(),
-            progress,
+            role,
             entries: Mutex::new(BTreeMap::new()),
             validations: ArcValidations::default(),
-            role,
+            progress,
+            reliable_frames,
+            spaces,
+            mpbuf_states,
+            resenders: loss_resender,
+            cid_registry,
+            puncher,
+            terminator: terminator.clone(),
             idle_timer: idle,
             max_idle_timeout: Mutex::new(max_idle_timeout),
             defer_idle_timeout,
@@ -204,6 +215,7 @@ impl Paths {
             self.cid_registry.remote.apply_dcid(),
             pathway,
             facts,
+            self.mpbuf_states.clone(),
             self.spaces.clone(),
             self.resenders.clone(),
             ArcHeartbeat::new(self.defer_idle_timeout, *self.max_idle_timeout.lock().unwrap()),

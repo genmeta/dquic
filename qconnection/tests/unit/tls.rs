@@ -17,7 +17,13 @@ async fn tls_io_exits_naturally_when_the_context_fails() {
     let (paths, closed) = common::paths(qbase::role::Role::Server);
     paths.progress.facts().quit_mp_replaying();
     let spaces = Epoch::EPOCHS.map(|epoch| {
-        Space::new(epoch, Default::default(), ArcKeys::new(std::sync::Arc::new(common::initial_keys(true))), paths.progress.facts())
+        Space::new(
+            epoch,
+            Default::default(),
+            ArcKeys::new(std::sync::Arc::new(common::initial_keys(true))),
+            paths.progress.facts(),
+            paths.mpbuf_states.clone(),
+        )
     });
     for space in &spaces {
         closed.register(std::sync::Arc::new(space.crypto.clone()));
@@ -48,7 +54,13 @@ async fn crypto_output_failure_stops_tls_and_all_input_tasks() {
     let (paths, closed) = common::paths(qbase::role::Role::Client);
     paths.progress.facts().quit_mp_replaying();
     let spaces = Epoch::EPOCHS.map(|epoch| {
-        Space::new(epoch, Default::default(), ArcKeys::new(std::sync::Arc::new(common::initial_keys(false))), paths.progress.facts())
+        Space::new(
+            epoch,
+            Default::default(),
+            ArcKeys::new(std::sync::Arc::new(common::initial_keys(false))),
+            paths.progress.facts(),
+            paths.mpbuf_states.clone(),
+        )
     });
     for space in &spaces {
         closed.register(std::sync::Arc::new(space.crypto.clone()));

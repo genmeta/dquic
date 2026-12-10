@@ -45,7 +45,7 @@ fn test_bufmap_sent() {
 fn test_bufmap_recved_overflow() {
     let mut buf = buffer(200);
     assert!(buf.pick_up(|_| Some(120), usize::MAX).is_ok());
-    buf.on_data_acked(&(110..121));
+    buf.on_data_acked(&(110..121), false);
 }
 
 #[test]
@@ -53,14 +53,14 @@ fn test_bufmap_recved_overflow() {
 fn test_bufmap_recved_over_end() {
     let mut buf = buffer(200);
     assert!(buf.pick_up(|_| Some(200), usize::MAX).is_ok());
-    buf.on_data_acked(&(0..201));
+    buf.on_data_acked(&(0..201), false);
 }
 
 #[test]
 fn test_bufmap_ack_and_lost_all2() {
     let mut buf = buffer(46);
     assert!(buf.pick_up(|_| Some(46), usize::MAX).is_ok());
-    buf.on_data_acked(&(0..2));
+    buf.on_data_acked(&(0..2), false);
     buf.may_loss_data(&(0..46));
     let (range, fresh, _) = buf.pick_up(|_| Some(46), usize::MAX).unwrap();
     assert_eq!(range, 2..46);
@@ -74,8 +74,8 @@ fn resending_flighting_preserves_unsent_and_acked_ranges() {
     assert_eq!(buf.pick_up(|_| Some(10), 30).unwrap().0, 0..10);
     assert_eq!(buf.pick_up(|_| Some(10), 30).unwrap().0, 10..20);
 
-    buf.multipath_handshake();
-    buf.on_data_acked(&(5..15));
+    buf.may_loss_data(&(0..20));
+    buf.on_data_acked(&(5..15), false);
     // Acknowledged bytes stay excluded from explicitly replayed ranges.
     for expected in [0..5, 15..20] {
         let (range, fresh, data) = buf.pick_up(|_| Some(30), 0).unwrap();
@@ -90,8 +90,8 @@ fn resending_flighting_preserves_unsent_and_acked_ranges() {
     assert!(fresh);
     assert_eq!(buf.pick_up(|_| Some(30), 30), Err(Poll::Pending));
 
-    buf.on_data_acked(&(0..30));
-    buf.multipath_handshake();
+    buf.on_data_acked(&(0..30), false);
+    buf.may_loss_data(&(0..30));
     assert_eq!(buf.pick_up(|_| Some(30), 30), Err(Poll::Pending));
     assert!(buf.is_all_rcvd());
 }

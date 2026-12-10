@@ -99,7 +99,13 @@ async fn retiring_initial_reader_leaves_other_tls_input_alive() {
     let [client, server] = pair(false);
     let (paths, closed) = common::paths(qbase::role::Role::Server);
     paths.progress.facts().quit_mp_replaying();
-    let space = Space::new(Epoch::Initial, Default::default(), ArcKeys::new(Arc::new(common::initial_keys(true))), paths.progress.facts());
+    let space = Space::new(
+        Epoch::Initial,
+        Default::default(),
+        ArcKeys::new(Arc::new(common::initial_keys(true))),
+        paths.progress.facts(),
+        paths.mpbuf_states.clone(),
+    );
     let crypto = &space.crypto;
     closed.register(Arc::new(space.crypto.clone()));
     closed.register(Arc::new(server.clone()));
@@ -145,6 +151,7 @@ async fn data_space_delivers_post_handshake_crypto_to_tls() {
             reliable,
             parameters.local::<u64>(qbase::param::ParameterId::AckDelayExponent) as u32,
             paths.progress.facts(),
+            paths.mpbuf_states.clone(),
         );
         closed.register(Arc::new(space.crypto.clone()));
         closed.register(Arc::new(tls.clone()));

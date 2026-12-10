@@ -18,11 +18,12 @@ use qbase::{
     net::waker::UnregisterWaker,
     packet::{DataHeader, OneRttHeader, PacketContent, PacketNumber, assemble::Package},
 };
-use qcongestion::{ArcCC, Transport as _};
+use qcongestion::CongestionController;
 use qevent::quic::recovery::PacketLostTrigger;
 use qrecovery::{
     crypto::CryptoStream,
     journal::{ArcRcvdJournal, ArcSentJournal},
+    mphs::ArcMultiBufMap,
     streams::ArcDataStreams,
 };
 use smallvec::SmallVec;
@@ -48,8 +49,9 @@ impl DataSpace {
         reliable_frames: ArcReliableFrames,
         local_ack_delay_exponent: u32,
         facts: Arc<HandshakeFacts>,
+        mpbuf_states: ArcMultiBufMap,
     ) -> Self {
-        let mut space = Space::new(Epoch::Data, initial_scid, keys, facts);
+        let mut space = Space::new(Epoch::Data, initial_scid, keys, facts, mpbuf_states);
         space.rcvd_journal = space.rcvd_journal.with_ack_delay_exponent(local_ack_delay_exponent);
         Self { space, streams, reliable_frames }
     }
@@ -155,7 +157,7 @@ impl Encapsulate for DataSpace {
     fn poll_dump(
         &self,
         cx: &mut Context<'_>,
-        cc: &ArcCC,
+        cc: &mut CongestionController,
         dcid: ConnectionId,
         datagram: &mut Cursor<&mut [u8]>,
         packet_content: PacketContent,

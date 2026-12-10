@@ -66,7 +66,7 @@ pub async fn client_growing(
     let result = {
         let establish = async {
             let handshake_keys = tls_context.read_keys().await?;
-            let hs_space = Arc::new(HandshakeSpace::new(scid, ArcKeys::from(handshake_keys), progress.facts()));
+            let hs_space = Arc::new(HandshakeSpace::new(scid, ArcKeys::from(handshake_keys), progress.facts(), paths.mpbuf_states.clone()));
             assert!(progress.install_handshake(hs_space.clone()), "first Handshake key installation");
             let server_scid = poll_fn(|cx| hs_dcid.poll_borrow(cx)).await.expect("handshake CID is available");
             hs_dcid.refresh();
@@ -93,6 +93,7 @@ pub async fn client_growing(
                 reliable_frames.clone(),
                 parameters.local::<u64>(ParameterId::AckDelayExponent) as u32,
                 progress.facts(),
+                paths.mpbuf_states.clone(),
             ));
             progress.install_data(data_space.clone());
             let puncher = paths.puncher.clone();

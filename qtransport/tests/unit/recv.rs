@@ -54,6 +54,7 @@ async fn receive_ping(role: Role, epoch: Epoch, corrupt: bool, paths: &Arc<Paths
         Default::default(),
         ArcKeys::new(Arc::new(keys(role == Role::Server))),
         paths.progress.facts(),
+        paths.mpbuf_states.clone(),
     ));
     let keys = keys(role != Role::Server);
     let header = LongHeaderBuilder::with_cid(ConnectionId::from_slice(b"localcid"), ConnectionId::from_slice(b"peercid0"));
@@ -73,7 +74,7 @@ async fn receive_ping(role: Role, epoch: Epoch, corrupt: bool, paths: &Arc<Paths
     receive_bytes(bytes, space, paths, path).await
 }
 
-async fn receive_bytes(bytes: BytesMut, space: Arc<Space<ArcKeys>>, paths: &Arc<Paths>, path: &Arc<Path>) {
+pub(super) async fn receive_bytes(bytes: BytesMut, space: Arc<Space<ArcKeys>>, paths: &Arc<Paths>, path: &Arc<Path>) {
     let credit = bytes.len();
     let Packet::Data(packet) = PacketReader::new(bytes, 8).next().unwrap().unwrap() else {
         panic!()
@@ -158,6 +159,7 @@ async fn initial_and_handshake_close_enter_draining_through_paths_terminator() {
                     Default::default(),
                     ArcKeys::new(Arc::new(keys(role == Role::Server))),
                     paths.progress.facts(),
+                    paths.mpbuf_states.clone(),
                 ));
                 paths.terminator.clone().register(Arc::new(space.crypto.clone()));
                 super::install_handshake(&paths, Arc::new(HandshakeSpace(space.as_ref().clone())));
@@ -203,7 +205,13 @@ async fn closing_receives_crypto_and_ping_and_retransmits_close_until_peer_close
         let space = if epoch == Epoch::Initial {
             crate::common::initial_space(&paths.spaces)
         } else {
-            let space = Arc::new(Space::new(epoch, Default::default(), ArcKeys::new(Arc::new(keys(true))), paths.progress.facts()));
+            let space = Arc::new(Space::new(
+                epoch,
+                Default::default(),
+                ArcKeys::new(Arc::new(keys(true))),
+                paths.progress.facts(),
+                paths.mpbuf_states.clone(),
+            ));
             terminator.register(Arc::new(space.crypto.clone()));
             super::install_handshake(&paths, Arc::new(HandshakeSpace(space.as_ref().clone())));
             space
@@ -457,7 +465,7 @@ async fn server_selects_initial_ack_of_crypto_but_not_ack_of_ping() {
 }
 
 #[tokio::test]
-async fn client_initial_crypto_ack_stops_replay_without_selecting_a_path() {
+async fn client_initial_crypto_ack_keeps_replay_until_path_selection() {
     use tokio::io::AsyncWriteExt;
 
     let (paths, first, second) = paths(Role::Client);
@@ -472,7 +480,7 @@ async fn client_initial_crypto_ack_stops_replay_without_selecting_a_path() {
     let mut ack = AckFrame::new(0u32.into(), 0u32.into(), 0u32.into(), vec![], None);
     let packet = seal(header(), &keys(true).sealing, &ArcSentJournal::default(), [&mut ack]).unwrap();
     receive_bytes(packet, space, &paths, &first).await;
-    assert!(!paths.progress.facts().is_mp_replaying());
+    assert!(paths.progress.facts().is_mp_replaying());
     assert_eq!(super::selection(&paths, &first), u8::MAX);
     assert_eq!(super::selection(&paths, &second), u8::MAX);
     paths.retire_all();
@@ -498,6 +506,7 @@ async fn server_handshake_path_receives_cid_after_initial_crypto_ack() {
                 paths.cid_registry.remote.apply_dcid(),
                 Pathway::new(EndpointAddr::direct(([127, 0, 0, 1], port).into()), "127.0.0.1:34300".parse().unwrap()),
                 paths.progress.facts(),
+                paths.mpbuf_states.clone(),
                 paths.spaces.clone(),
                 paths.resenders.clone(),
                 ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
@@ -586,6 +595,7 @@ async fn handshake_packets_update_shared_idle_and_only_effective_payload_starts_
                     paths.cid_registry.remote.apply_dcid(),
                     link.into(),
                     paths.progress.facts(),
+                    paths.mpbuf_states.clone(),
                     paths.spaces.clone(),
                     paths.resenders.clone(),
                     ArcHeartbeat::new(Duration::from_secs(60), Duration::ZERO),
@@ -594,7 +604,13 @@ async fn handshake_packets_update_shared_idle_and_only_effective_payload_starts_
                 ),
             );
             paths.entries.lock().unwrap().insert(path.pathway, path.clone());
-            let space = Arc::new(Space::new(epoch, Default::default(), ArcKeys::new(Arc::new(keys(true))), paths.progress.facts()));
+            let space = Arc::new(Space::new(
+                epoch,
+                Default::default(),
+                ArcKeys::new(Arc::new(keys(true))),
+                paths.progress.facts(),
+                paths.mpbuf_states.clone(),
+            ));
             let pn = space.next_pn().0;
             let header = LongHeaderBuilder::with_cid(Default::default(), Default::default());
             let packet_type = if epoch == Epoch::Initial {

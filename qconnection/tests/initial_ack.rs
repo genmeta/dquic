@@ -55,14 +55,23 @@ async fn server_sends_initial_ack_before_client_hello_is_complete() {
     let pathway = Pathway::new(EndpointAddr::direct(client_addr), local);
     let remote_cids = qconnection::ArcRemoteCids::client(Default::default(), qconnection::ArcReliableFrames::with_capacity(0));
     let facts = Arc::new(qbase::handshake::HandshakeFacts::with_role(Role::Client));
+    let mpbuf_states = qrecovery::mphs::ArcMultiBufMap::new();
     let spaces = qtransport::space::ArcSpaces::default();
     let resenders = qconnection::ArcResend::default();
     let terminator = qtransport::terminate::ArcTerminator::no_error();
-    let progress = qconnection::ArcProgress::new(facts.clone(), remote_cids.clone(), spaces.clone(), resenders.clone(), terminator.clone());
+    let progress = qconnection::ArcProgress::new(
+        facts.clone(),
+        mpbuf_states.clone(),
+        remote_cids.clone(),
+        spaces.clone(),
+        resenders.clone(),
+        terminator.clone(),
+    );
     let path = Path::new(
         remote_cids.apply_dcid(),
         pathway,
         facts,
+        mpbuf_states,
         spaces,
         resenders,
         ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
