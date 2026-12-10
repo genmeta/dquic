@@ -44,14 +44,16 @@ pub(super) fn sendmsg(socket: &UdpSocket, buffers: &[IoSlice<'_>], line: &Line) 
         let packet_info = PacketInfo::new(src.ip(), socket.ifindex);
         let mut len = 0;
         #[cfg(feature = "udp_offload_opt")]
-        // The aligned, zeroed buffer has space for both GSO and packet info.
-        unsafe {
-            let header = control_ptr.cast::<libc::cmsghdr>();
-            (*header).cmsg_len = libc::CMSG_LEN(size_of::<u16>() as _) as _;
-            (*header).cmsg_level = libc::SOL_UDP;
-            (*header).cmsg_type = libc::UDP_SEGMENT;
-            ptr::copy_nonoverlapping(ptr::from_ref(&line.seg_size).cast::<u8>(), libc::CMSG_DATA(header), size_of::<u16>());
-            len += libc::CMSG_SPACE(size_of::<u16>() as _) as usize;
+        if line.seg_size != 0 && buffers[..batch_size].iter().any(|buffer| buffer.len() > usize::from(line.seg_size)) {
+            // The aligned, zeroed buffer has space for both GSO and packet info.
+            unsafe {
+                let header = control_ptr.cast::<libc::cmsghdr>();
+                (*header).cmsg_len = libc::CMSG_LEN(size_of::<u16>() as _) as _;
+                (*header).cmsg_level = libc::SOL_UDP;
+                (*header).cmsg_type = libc::UDP_SEGMENT;
+                ptr::copy_nonoverlapping(ptr::from_ref(&line.seg_size).cast::<u8>(), libc::CMSG_DATA(header), size_of::<u16>());
+                len += libc::CMSG_SPACE(size_of::<u16>() as _) as usize;
+            }
         }
         if let Some(info) = &packet_info {
             let (level, kind, data, size) = match info {
