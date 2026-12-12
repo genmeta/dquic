@@ -12,6 +12,8 @@ mod authority;
 mod config;
 mod epoch;
 mod error;
+#[cfg(all(target_os = "espidf", feature = "ring", not(feature = "aws-lc-rs")))]
+mod espidf;
 mod handshake;
 pub mod incoming;
 pub mod keys;
@@ -26,6 +28,8 @@ pub use error::{
     CertificateError, CryptoError, ExporterError, HandshakeNotComplete, InvalidLocalAuthority, PeerTlsError, StoreError, TlsAlert,
     TlsConfigError, TlsError, TlsInvariantError,
 };
+#[cfg(all(target_os = "espidf", feature = "ring", not(feature = "aws-lc-rs")))]
+pub use espidf::default_provider;
 pub use handshake::{EstablishedTls, HandshakeSummary, InstalledKeys, TlsEvent, TlsHandshake};
 pub use keys::{BidirectionalKeys, DirectionalKeys, HeaderProtectionKey, OneRttKeyMaterial, PacketKey, PacketKeys, Secrets};
 pub use ocsp::validate_ocsp;
@@ -38,7 +42,7 @@ pub use root::RootCerts;
 #[cfg(feature = "aws-lc-rs")]
 pub use rustls::crypto::aws_lc_rs::default_provider;
 /// Default provider when only the ring backend is enabled.
-#[cfg(all(feature = "ring", not(feature = "aws-lc-rs")))]
+#[cfg(all(not(target_os = "espidf"), feature = "ring", not(feature = "aws-lc-rs")))]
 pub use rustls::crypto::ring::default_provider;
 pub use rustls::{
     Error as RustlsError, SignatureScheme,

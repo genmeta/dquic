@@ -214,6 +214,11 @@ impl TlsServer {
         let verify_client =
             Arc::new(crate::handshake::ClientVerifier::new(self.roots.clone(), self.provider.clone(), peer.clone(), self.limits)?);
         let mut config = builder.with_client_cert_verifier(verify_client).with_cert_resolver(server_cert);
+        // Use the ESP provider's accelerated suite when the peer offers it after AES-256.
+        #[cfg(target_os = "espidf")]
+        {
+            config.ignore_client_order = true;
+        }
         config.alpn_protocols = self.alpn.to_vec();
         if self.keylog {
             config.key_log = Arc::new(rustls::KeyLogFile::new());
