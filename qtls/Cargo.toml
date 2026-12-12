@@ -25,11 +25,12 @@ x509-parser = { workspace = true }
 zeroize = "1.7"
 
 [target.'cfg(target_os = "espidf")'.dependencies]
+esp-idf-sys = { version = "0.38.1", default-features = false, features = ["std"], optional = true }
 ring = { workspace = true, optional = true, features = ["less-safe-getrandom-espidf"] }
 
 [features]
 default = ["ring"]
-ring = ["dep:ring", "rustls/ring"]
+ring = ["dep:ring", "rustls/ring", "dep:esp-idf-sys"]
 aws-lc-rs = ["dep:aws-lc-rs", "rustls/aws_lc_rs"]
 fips = ["aws-lc-rs", "aws-lc-rs/fips", "rustls/fips"]
 ocsp-must-staple = []
