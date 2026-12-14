@@ -10,6 +10,30 @@ use bytes::Bytes;
 use qbase::error::AppError;
 use qtransport::{ArcConnection, Error, Role};
 
+#[tokio::test(start_paused = true)]
+async fn transport_shares_stream_ids_and_termination_with_the_connection() {
+    use qbase::sid::Dir;
+    use qtransport::{StreamId, Transport};
+
+    let data = support::data::data();
+    let paths = support::paths::paths(&data, Role::Client);
+    let connection = ArcConnection::new(Bytes::from_static(b"h3"), data, paths);
+    assert_eq!(connection.role(), Role::Client);
+    let (bi, _halves) = connection.open_bi().await.unwrap().unwrap();
+    let (uni, _writer) = connection.open_uni().await.unwrap().unwrap();
+    assert_eq!(bi, StreamId::new(Role::Client, Dir::Bi, 0));
+    assert_eq!(uni, StreamId::new(Role::Client, Dir::Uni, 0));
+
+    let mut accepting = std::pin::pin!(connection.accept_uni());
+    assert!(futures::poll!(&mut accepting).is_pending());
+    drop(Transport::close(&connection, 42u32.into(), "done"));
+    let expected = Error::App(AppError::new(42u32.into(), "done"));
+    assert_eq!(futures::poll!(&mut accepting).map(Result::err), std::task::Poll::Ready(Some(expected.clone())));
+    assert_eq!(connection.accept_bi().await.err(), Some(expected.clone()));
+    assert_eq!(connection.open_uni_stream().await.err(), Some(expected.clone()));
+    assert_eq!(Transport::close(&connection, 99u32.into(), "later").await, expected);
+}
+
 #[tokio::test]
 async fn explicit_key_updates_share_handshake_and_ack_authorization_with_the_data_space() {
     let data = support::data::data();

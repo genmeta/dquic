@@ -10,4 +10,4 @@ pub use qconnection::{self, *};
 pub use qdns::{self, NameService, SystemDNS};
 pub use qprotocol::{self, ArcAddrBook, Dock, UdpSocket};
 pub use qtls::{self, CertificateDer, CryptoProvider, LocalAuthority, PrivateKeyDer, RemoteAuthority, RootCerts, default_provider};
-pub use qtransport::{self, CancelStream, StopSending, StreamError, StreamId, StreamReader, StreamWriter, VarInt};
+pub use qtransport::{self, CancelStream, StopSending, StreamError, StreamId, StreamReader, StreamWriter, Transport, VarInt};
