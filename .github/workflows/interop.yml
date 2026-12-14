@@ -94,7 +94,7 @@ jobs:
       - name: Check out official Interop Runner
         uses: actions/checkout@v6
         with:
-          repository: quic-interop/quic-interop-runner
+          repository: genmeta/quic-interop-runner
           ref: ee53e50e1ed33b7871bf67bdb0a7de7d173dd8bb
           path: target/interop-runner
       # The Runner's compose file requires interface_name and modern IPv6 support.
