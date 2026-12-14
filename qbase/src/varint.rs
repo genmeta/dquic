@@ -1,4 +1,6 @@
-use std::{cmp::Ordering, convert::TryFrom, fmt};
+use std::{cmp::Ordering, convert::TryFrom, fmt, io};
+
+use tokio::io::{AsyncRead, AsyncReadExt};
 
 /// An integer less than 2^62
 ///
@@ -30,6 +32,26 @@ impl VarInt {
     pub const MAX: Self = Self(VARINT_MAX);
     /// The largest encoded value length
     pub const MAX_SIZE: usize = 8;
+
+    /// Read one QUIC integer, returning `None` on EOF even after a partial encoding.
+    /// I/O errors are preserved. Cancelling the read may consume a prefix.
+    pub async fn read_from<R: AsyncRead + Unpin + ?Sized>(stream: &mut R) -> io::Result<Option<Self>> {
+        let mut encoded = [0; Self::MAX_SIZE];
+        if stream.read(&mut encoded[..1]).await? == 0 {
+            return Ok(None);
+        }
+        let len = 1usize << (encoded[0] >> 6);
+        let mut read = 1;
+        while read < len {
+            let count = stream.read(&mut encoded[read..len]).await?;
+            if count == 0 {
+                return Ok(None);
+            }
+            read += count;
+        }
+        let (_, value) = be_varint(&encoded[..len]).expect("read the full length indicated by the prefix");
+        Ok(Some(value))
+    }
 
     /// Construct a `VarInt` from a [`u32`].
     pub const fn from_u32(x: u32) -> Self {

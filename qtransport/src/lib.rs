@@ -31,9 +31,10 @@ pub mod terminate;
 pub use connection::ArcConnection;
 pub use path::Paths;
 pub use progress::ArcProgress;
-pub use qbase::{error::Error, param::ArcParameters, role::Role, sid::StreamId, varint::VarInt};
+pub use qbase::{error::Error, frame::GuaranteedFrame, param::ArcParameters, role::Role, sid::StreamId, varint::VarInt};
 pub use qrecovery::{recv::StopSending, send::CancelStream, streams::error::StreamError};
 pub use terminate::CloseReason;
+
 pub type ArcReliableFrames = qrecovery::reliable::ArcReliableFrames<qbase::frame::ReliableFrame>;
 pub type DataStreams = qrecovery::streams::ArcDataStreams<ArcReliableFrames>;
 pub type ArcLocalCids = qbase::cid::ArcLocalCids<router::QuicRouterRegistry<ArcReliableFrames>>;
@@ -49,4 +50,28 @@ pub type StreamWriter = qrecovery::send::Writer<qrecovery::streams::Ext<ArcRelia
 pub type Connected = (Option<qtls::LocalAuthority>, qtls::RemoteAuthority, ArcConnection);
 pub type Accepted = (Option<qtls::RemoteAuthority>, qtls::LocalAuthority, ArcConnection);
 
-pub use qbase::frame::GuaranteedFrame;
+/// Stream access on an established QUIC connection.
+///
+/// Cancelling an open or accept must not consume a stream. Opening waits for
+/// credit and returns `None` only when the stream ID space is exhausted.
+/// Connection termination wakes pending operations and preserves the error.
+#[expect(clippy::type_complexity, reason = "Match the stream tuples returned by ArcConnection")]
+pub trait Transport: Send + Sync + 'static {
+    /// FIN reads as EOF. Reset and connection errors are carried in [`StreamError`].
+    type StreamReader: tokio::io::AsyncRead + StopSending + Unpin + Send + 'static;
+    /// Writes drive transmission. Flush waits for acknowledgement of the data,
+    /// and shutdown also waits for acknowledgement of the FIN.
+    type StreamWriter: tokio::io::AsyncWrite + CancelStream + Unpin + Send + 'static;
+
+    /// The local endpoint's role is fixed for the lifetime of the connection.
+    fn role(&self) -> Role;
+
+    fn open_bi(&self) -> impl Future<Output = Result<Option<(StreamId, (Self::StreamReader, Self::StreamWriter))>, Error>> + Send;
+    fn accept_bi(&self) -> impl Future<Output = Result<(StreamId, (Self::StreamReader, Self::StreamWriter)), Error>> + Send;
+    fn open_uni(&self) -> impl Future<Output = Result<Option<(StreamId, Self::StreamWriter)>, Error>> + Send;
+    fn accept_uni(&self) -> impl Future<Output = Result<(StreamId, Self::StreamReader), Error>> + Send;
+
+    /// Initiate application close immediately. Await the returned future for the
+    /// terminal error after draining. Dropping the future does not cancel closing.
+    fn close(&self, code: VarInt, reason: &str) -> impl Future<Output = Error> + Send + 'static;
+}

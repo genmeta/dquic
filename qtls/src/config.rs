@@ -110,12 +110,8 @@ impl TlsClient {
         self.keylog = enabled;
     }
 
-    pub fn initial_keys(
-        &self,
-        quic_version: QuicVersion,
-        destination_connection_id: &[u8],
-    ) -> Result<BidirectionalKeys, crate::CryptoError> {
-        initial_keys(&self.provider, rustls::Side::Client, quic_version, destination_connection_id)
+    pub fn initial_keys(&self, quic_version: QuicVersion, dcid: &[u8]) -> Result<BidirectionalKeys, crate::CryptoError> {
+        initial_keys(&self.provider, rustls::Side::Client, quic_version, dcid)
     }
 
     pub fn max_flight_bytes(&self) -> usize {
@@ -192,12 +188,8 @@ impl TlsServer {
         self.keylog = enabled;
     }
 
-    pub fn initial_keys(
-        &self,
-        quic_version: QuicVersion,
-        destination_connection_id: &[u8],
-    ) -> Result<BidirectionalKeys, crate::CryptoError> {
-        initial_keys(&self.provider, rustls::Side::Server, quic_version, destination_connection_id)
+    pub fn initial_keys(&self, quic_version: QuicVersion, dcid: &[u8]) -> Result<BidirectionalKeys, crate::CryptoError> {
+        initial_keys(&self.provider, rustls::Side::Server, quic_version, dcid)
     }
 
     pub fn max_flight_bytes(&self) -> usize {
@@ -304,10 +296,10 @@ fn initial_keys(
     provider: &rustls::crypto::CryptoProvider,
     side: rustls::Side,
     version: QuicVersion,
-    destination_connection_id: &[u8],
+    dcid: &[u8],
 ) -> Result<BidirectionalKeys, crate::CryptoError> {
     let suite = quic_suite(provider).ok_or(crate::CryptoError::OperationFailed)?;
-    Ok(suite.keys(destination_connection_id, side, version.into()).into())
+    Ok(suite.keys(dcid, side, version.into()).into())
 }
 
 fn quic_suite(provider: &rustls::crypto::CryptoProvider) -> Option<rustls::quic::Suite> {

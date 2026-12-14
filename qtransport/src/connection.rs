@@ -3,7 +3,9 @@ use std::sync::Arc;
 use bytes::Bytes;
 use qbase::{error::AppError, net::route::Pathway};
 
-use crate::{CloseReason, Error, Paths, StreamId, StreamReader, StreamWriter, VarInt, space::DataSpace, terminate::ArcTerminator};
+use crate::{
+    CloseReason, Error, Paths, Role, StreamId, StreamReader, StreamWriter, Transport, VarInt, space::DataSpace, terminate::ArcTerminator,
+};
 
 /// A successfully handshaken QUIC connection. Clones share its Data space, paths and lifetime.
 /// Keep one handle alive while using detached stream readers and writers.
@@ -60,6 +62,35 @@ impl ArcConnection {
     /// Stop all clones and streams immediately. Await the returned handle for Closing/Draining to finish.
     pub fn close(self, code: VarInt, reason: &str) -> ArcTerminator {
         self.0.close(AppError::new(code, reason.to_owned()))
+    }
+}
+
+impl Transport for ArcConnection {
+    type StreamReader = StreamReader;
+    type StreamWriter = StreamWriter;
+
+    fn role(&self) -> Role {
+        self.0.paths.role()
+    }
+
+    async fn open_bi(&self) -> Result<Option<(StreamId, (StreamReader, StreamWriter))>, Error> {
+        self.open_bi_stream().await
+    }
+
+    async fn accept_bi(&self) -> Result<(StreamId, (StreamReader, StreamWriter)), Error> {
+        self.accept_bi_stream().await
+    }
+
+    async fn open_uni(&self) -> Result<Option<(StreamId, StreamWriter)>, Error> {
+        self.open_uni_stream().await
+    }
+
+    async fn accept_uni(&self) -> Result<(StreamId, StreamReader), Error> {
+        self.accept_uni_stream().await
+    }
+
+    fn close(&self, code: VarInt, reason: &str) -> impl Future<Output = Error> + Send + 'static {
+        self.clone().close(code, reason)
     }
 }
 

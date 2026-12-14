@@ -37,6 +37,24 @@ fn test_be_varint() {
     }
 }
 
+#[tokio::test]
+async fn read_varint_consumes_one_encoding_at_a_time() {
+    use tokio::io::AsyncReadExt;
+
+    let mut reader = (&[0x3f, 0x40, 0x01, 0x80, 0x00][..]).chain(&[0x40, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff][..]);
+    for value in [63, 1, 16384, VarInt::MAX.into_u64()] {
+        assert_eq!(VarInt::read_from(&mut reader).await.unwrap().unwrap(), value);
+    }
+    assert_eq!(VarInt::read_from(&mut reader).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn read_varint_returns_none_on_partial_fin() {
+    for len in 1..VarInt::MAX_SIZE {
+        assert_eq!(VarInt::read_from(&mut &[0xff; VarInt::MAX_SIZE][..len]).await.unwrap(), None);
+    }
+}
+
 fn assert_put_varint_eq(val: u64, expected: &[u8]) {
     let val = VarInt::from_u64(val).unwrap();
     let mut buf = vec![];
