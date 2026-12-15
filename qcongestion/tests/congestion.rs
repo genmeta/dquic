@@ -182,6 +182,36 @@ async fn negotiated_ack_delays_separate_local_scheduling_from_peer_pto() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn server_pto_probes_server_hello_and_handshake_together() {
+    let facts = Arc::new(HandshakeFacts::with_role(Role::Server));
+    facts.install_handshake_key();
+    facts.on_handshake_sent();
+    let recovered = Arc::new(Mutex::new(Vec::new()));
+    let cc = controller_with(facts, trackers(Arc::new(RecordingFeedback(recovered.clone()))));
+    cc.on_pkt_sent(Epoch::Initial, 10, true, 140, true, None);
+    cc.on_pkt_sent(Epoch::Handshake, 20, true, 1060, true, None);
+    let pto = cc.get_pto(Epoch::Initial);
+    tokio::time::advance(pto).await;
+    cc.prepare_burst_budget(&mut std::task::Context::from_waker(std::task::Waker::noop())).unwrap();
+
+    assert_eq!(*recovered.lock().unwrap(), [10, 20]);
+    assert_eq!(cc.need_send_ack_eliciting(Epoch::Initial), 1);
+    assert_eq!(cc.need_send_ack_eliciting(Epoch::Handshake), 1);
+    assert_eq!(cc.need_send_ack_eliciting(Epoch::Data), 0);
+    assert_eq!(cc.get_pto(Epoch::Initial), pto * 2, "one backoff for the whole flight");
+
+    cc.on_pkt_sent(Epoch::Initial, 11, true, 140, true, None);
+    cc.on_pkt_sent(Epoch::Handshake, 21, true, 1060, true, None);
+    cc.on_ack_rcvd(Epoch::Initial, &AckFrame::new(11u32.into(), 0u32.into(), 1u32.into(), vec![], None));
+    recovered.lock().unwrap().clear();
+    tokio::time::advance(cc.get_pto(Epoch::Handshake)).await;
+    cc.do_tick().unwrap();
+    assert_eq!(*recovered.lock().unwrap(), [20, 21]);
+    assert_eq!(cc.need_send_ack_eliciting(Epoch::Initial), 0);
+    assert_eq!(cc.need_send_ack_eliciting(Epoch::Handshake), 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn handshake_pto_recovers_unacknowledged_packets_without_releasing_the_window() {
     for epoch in [Epoch::Initial, Epoch::Handshake] {
         let facts = Arc::new(HandshakeFacts::with_role(Role::Client));
@@ -202,6 +232,12 @@ async fn handshake_pto_recovers_unacknowledged_packets_without_releasing_the_win
         tokio::time::advance(cc.get_pto(epoch)).await;
         cc.prepare_burst_budget(&mut std::task::Context::from_waker(std::task::Waker::noop())).unwrap();
         assert_eq!(recovered.lock().unwrap().last(), Some(&1), "a lost retransmission must remain recoverable on the next PTO");
+        assert_eq!(cc.need_send_ack_eliciting(epoch), 2);
+        cc.on_pkt_sent(epoch, 2, true, MSS, true, None);
+        cc.prepare_burst_budget(&mut std::task::Context::from_waker(std::task::Waker::noop())).unwrap();
+        assert_eq!(recovered.lock().unwrap().last(), Some(&2), "the second probe must also carry unacknowledged CRYPTO");
+        cc.on_pkt_sent(epoch, 3, true, MSS, true, None);
+        assert_eq!(cc.need_send_ack_eliciting(epoch), 0);
     }
 }
 
