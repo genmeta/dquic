@@ -327,7 +327,7 @@ impl Default for ClientParameters {
             params.set(id, value).expect("unreachable");
         }
 
-        params.set(ParameterId::MaxIdleTimeout, Duration::from_secs(20)).expect("unreachable");
+        params.set(ParameterId::MaxIdleTimeout, Duration::from_secs(60)).expect("unreachable");
 
         params
     }
@@ -340,7 +340,7 @@ impl Default for ServerParameters {
         for (id, value) in DEFAULT_INITIAL_LIMITS {
             params.set(id, value).expect("unreachable");
         }
-        params.set(ParameterId::MaxIdleTimeout, Duration::from_secs(30)).expect("unreachable");
+        params.set(ParameterId::MaxIdleTimeout, Duration::from_secs(60)).expect("unreachable");
 
         params
     }

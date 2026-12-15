@@ -182,7 +182,9 @@ impl Progress {
         data.keys.allow_update();
         self.retire(Epoch::Handshake);
         self.remote_cids.upgrade();
+        let (max_idle_timeout, defer_idle_timeout) = paths.idle_timer().heartbeat_config();
         for path in entries.values() {
+            path.heartbeat.start(max_idle_timeout, defer_idle_timeout);
             if path.dcid.is_allocated() {
                 let _ = path.validation.grant();
             } else {

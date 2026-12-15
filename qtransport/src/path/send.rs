@@ -174,15 +174,19 @@ impl Path {
                 };
                 for datagram in &mut datagrams[first..first + sent] {
                     let mut packets = [None; 3];
+                    let mut ack_eliciting = false;
                     for meta in datagram.packets.drain(..) {
                         let epoch = meta.epoch();
                         if let Some(space) = self.spaces.get(epoch) {
                             space.on_sent(meta.pn, meta.in_flight, deadlines[epoch].0, deadlines[epoch].1);
                         }
                         sent_handshake |= epoch == Epoch::Handshake;
+                        ack_eliciting |= meta.content.is_ack_eliciting();
                         packets[epoch] = Some(meta);
                     }
-                    let _ = idle_timer.on_sent_at(Instant::now());
+                    if ack_eliciting {
+                        let _ = idle_timer.on_sent_at(Instant::now());
+                    }
                     self.on_sent(&mut cc, packets);
                 }
                 Poll::Ready(Ok(Some(sent)))

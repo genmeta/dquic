@@ -30,7 +30,7 @@ fn path(paths: &Paths, port: u16) -> Arc<Path> {
             paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             paths.resenders.clone(),
-            ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+            ArcHeartbeat::new(),
             paths.terminator.clone(),
             paths.progress.clone(),
         ),

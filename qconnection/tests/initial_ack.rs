@@ -67,17 +67,8 @@ async fn server_sends_initial_ack_before_client_hello_is_complete() {
         resenders.clone(),
         terminator.clone(),
     );
-    let path = Path::new(
-        remote_cids.apply_dcid(),
-        pathway,
-        facts,
-        mpbuf_states,
-        spaces,
-        resenders,
-        ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
-        terminator,
-        progress,
-    );
+    let path =
+        Path::new(remote_cids.apply_dcid(), pathway, facts, mpbuf_states, spaces, resenders, ArcHeartbeat::new(), terminator, progress);
     path.validation.exempt().unwrap();
     // Only the TLS handshake header: SNI and the rest of ClientHello are still missing.
     let data = [hello.slice(..4)];

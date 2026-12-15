@@ -26,7 +26,7 @@ async fn selection_disables_other_paths_and_confirmation_enables_them_for_valida
                     paths.mpbuf_states.clone(),
                     paths.spaces.clone(),
                     paths.resenders.clone(),
-                    qbase::time::heartbeat::ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+                    qbase::time::heartbeat::ArcHeartbeat::new(),
                     paths.terminator.clone(),
                     paths.progress.clone(),
                 ),
@@ -456,7 +456,8 @@ async fn old_validation_and_sending_tasks_cannot_remove_a_replacement_at_the_sam
 #[tokio::test(start_paused = true)]
 async fn disabled_negotiated_timeout_remains_cancellable_after_activity() {
     let paths = paths(Role::Server);
-    paths.update_max_idle_timeout(Duration::MAX);
+    paths.idle_timer().set_peer_timeout(Duration::MAX);
+    assert_eq!(paths.idle_timer().heartbeat_config().0, Duration::ZERO);
     paths.idle_timer().on_rcvd_at(tokio::time::Instant::now()).unwrap().unwrap();
     let waiting = paths.idle_timer().timeout();
     tokio::pin!(waiting);
@@ -477,7 +478,7 @@ fn confirm_validation(paths: &Arc<Paths>) {
             paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             paths.resenders.clone(),
-            qbase::time::heartbeat::ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+            qbase::time::heartbeat::ArcHeartbeat::new(),
             paths.terminator.clone(),
             paths.progress.clone(),
         ),

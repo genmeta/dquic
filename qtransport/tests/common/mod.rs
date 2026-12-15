@@ -203,15 +203,10 @@ pub fn initial_paths_with_timeouts(
         qbase::role::Role::Server => qtransport::ArcRemoteCids::server(odcid, reliable_frames.clone()),
     };
     remote_cids.set_limit(10);
-    qtransport::Paths::new(
-        initial_space,
-        facts,
-        mpbuf_states,
-        qtransport::CidRegistry::new(local_cids, remote_cids),
-        reliable_frames,
-        max_idle_timeout,
-        defer_idle_timeout,
-    )
+    let paths =
+        qtransport::Paths::new(initial_space, facts, mpbuf_states, qtransport::CidRegistry::new(local_cids, remote_cids), reliable_frames);
+    paths.idle_timer().set_local_timeout(max_idle_timeout, defer_idle_timeout);
+    paths
 }
 
 /// Read and return one test batch through its already applied CID handle.

@@ -1,6 +1,6 @@
 mod common;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use qbase::endpoint::{Anonymous, Endpoint};
 use qconnection::{QuicEndpoint, Scopes, ServerRegistry};
@@ -26,12 +26,16 @@ async fn converted_identities_listen_and_anonymous_listen_preserves_the_listener
     let identity = common::identity();
     let endpoints: [QuicEndpoint; 4] =
         [identity.as_ref().clone().into(), Some(identity.as_ref().clone()).into(), identity.clone().into(), Some(identity).into()];
-    for endpoint in endpoints {
+    for mut endpoint in endpoints {
         endpoint.listen(Scopes::ALL, |_| {}).unwrap();
         let registered = ServerRegistry::global().get(Some("localhost")).unwrap();
         let anonymous: QuicEndpoint = Anonymous.into();
         anonymous.listen(UnusedScopes, |_| panic!("cannot accept")).unwrap();
         assert!(Arc::ptr_eq(&registered, &ServerRegistry::global().get(Some("localhost")).unwrap(),));
+        endpoint.keep_alive(Duration::ZERO);
+        assert_eq!(registered.defer_idle_timeout, Duration::from_secs(60));
+        endpoint.listen(Scopes::ALL, |_| {}).unwrap();
+        assert_eq!(ServerRegistry::global().get(Some("localhost")).unwrap().defer_idle_timeout, Duration::ZERO);
         ServerRegistry::global().remove("localhost");
     }
 }

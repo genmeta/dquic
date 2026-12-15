@@ -10,6 +10,29 @@ fn now() -> Instant {
     Instant::now()
 }
 
+fn timer_with_timeout(max_idle_timeout: Duration) -> ArcIdleTimer {
+    let timer = ArcIdleTimer::new();
+    timer.set_local_timeout(max_idle_timeout, Duration::ZERO);
+    timer
+}
+
+#[tokio::test(start_paused = true)]
+async fn configuring_timeouts_preserves_early_activity_and_the_local_keep_alive_window() {
+    let timer = ArcIdleTimer::new();
+    let start = now();
+    timer.on_rcvd_at(start).unwrap().unwrap();
+    tokio::time::advance(Duration::from_secs(2)).await;
+    let keep_alive = Duration::from_secs(17);
+    timer.set_local_timeout(Duration::from_secs(60), keep_alive);
+    assert_eq!(timer.heartbeat_config(), (Duration::from_secs(60), keep_alive));
+
+    tokio::time::advance(Duration::from_secs(1)).await;
+    timer.set_peer_timeout(Duration::from_secs(8));
+    assert_eq!(timer.heartbeat_config(), (Duration::from_secs(8), keep_alive));
+    assert!(matches!(timer.timeout().await, Ok(Timeout)));
+    assert_eq!(now() - start, Duration::from_secs(8));
+}
+
 #[test]
 fn timeout_after_checks_elapsed_time_including_the_deadline() {
     let start = Instant::now();
@@ -42,7 +65,7 @@ fn expires_in_handles_unrepresentable_deadlines() {
 
 #[tokio::test(start_paused = true)]
 async fn no_activity_waits_until_first_activity_starts_the_deadline() {
-    let timer = ArcIdleTimer::new(Duration::from_secs(5));
+    let timer = timer_with_timeout(Duration::from_secs(5));
     let start = now();
     let waiter = timer.clone().timeout();
     tokio::pin!(waiter);
@@ -56,7 +79,7 @@ async fn no_activity_waits_until_first_activity_starts_the_deadline() {
 
 #[tokio::test(start_paused = true)]
 async fn zero_max_idle_timeout_disables_expiry() {
-    let timer = ArcIdleTimer::new(Duration::ZERO);
+    let timer = timer_with_timeout(Duration::ZERO);
     assert!(timer.on_sent_at(now()).unwrap().unwrap());
     let waiter = timer.clone().timeout();
     tokio::pin!(waiter);
@@ -71,7 +94,7 @@ async fn zero_max_idle_timeout_disables_expiry() {
 
 #[tokio::test(start_paused = true)]
 async fn cancellation_is_observed_without_activity() {
-    let timer = ArcIdleTimer::new(Duration::from_secs(5));
+    let timer = timer_with_timeout(Duration::from_secs(5));
     let waiter = timer.clone().timeout();
     tokio::pin!(waiter);
     assert!(futures::poll!(&mut waiter).is_pending());
@@ -83,7 +106,7 @@ async fn cancellation_is_observed_without_activity() {
 
 #[tokio::test(start_paused = true)]
 async fn connection_expires_at_max_idle_timeout_without_an_extra_phase() {
-    let timer = ArcIdleTimer::new(Duration::from_secs(5));
+    let timer = timer_with_timeout(Duration::from_secs(5));
     let start = now();
     assert!(timer.on_rcvd_at(start).unwrap().unwrap());
     assert!(matches!(timer.timeout().await, Ok(Timeout)));
@@ -92,7 +115,7 @@ async fn connection_expires_at_max_idle_timeout_without_an_extra_phase() {
 
 #[tokio::test(start_paused = true)]
 async fn repeated_sends_without_receiving_do_not_extend_timeout() {
-    let timer = ArcIdleTimer::new(Duration::from_secs(5));
+    let timer = timer_with_timeout(Duration::from_secs(5));
     let start = now();
     assert!(timer.on_sent_at(start).unwrap().unwrap());
     for _ in 0..4 {
@@ -106,7 +129,7 @@ async fn repeated_sends_without_receiving_do_not_extend_timeout() {
 
 #[tokio::test(start_paused = true)]
 async fn receive_extends_timeout_and_rearms_only_one_send() {
-    let timer = ArcIdleTimer::new(Duration::from_secs(10));
+    let timer = timer_with_timeout(Duration::from_secs(10));
     let start = now();
     assert!(timer.on_sent_at(start).unwrap().unwrap());
     let (result, ()) = tokio::join!(timer.clone().timeout(), async {
@@ -123,7 +146,7 @@ async fn receive_extends_timeout_and_rearms_only_one_send() {
 
 #[tokio::test(start_paused = true)]
 async fn late_wait_returns_timeout_without_sleeping() {
-    let timer = ArcIdleTimer::new(Duration::from_secs(5));
+    let timer = timer_with_timeout(Duration::from_secs(5));
     assert!(timer.on_sent_at(now()).unwrap().unwrap());
     tokio::time::advance(Duration::from_secs(20)).await;
     let start = now();
@@ -133,7 +156,7 @@ async fn late_wait_returns_timeout_without_sleeping() {
 
 #[tokio::test(start_paused = true)]
 async fn sleep_rechecks_receive_activity() {
-    let timer = ArcIdleTimer::new(Duration::from_secs(5));
+    let timer = timer_with_timeout(Duration::from_secs(5));
     let start = now();
     assert!(timer.on_sent_at(start).unwrap().unwrap());
     let (result, ()) = tokio::join!(timer.clone().timeout(), async {
@@ -146,7 +169,7 @@ async fn sleep_rechecks_receive_activity() {
 
 #[tokio::test]
 async fn shared_activity_distinguishes_updates_expiry_and_cancellation() {
-    let timer = ArcIdleTimer::new(Duration::from_secs(10));
+    let timer = timer_with_timeout(Duration::from_secs(10));
     let start = Instant::now();
     assert!(matches!(timer.on_sent_at(start), Ok(Ok(true))));
     assert!(matches!(timer.on_sent_at(start), Ok(Ok(false))));
@@ -157,7 +180,7 @@ async fn shared_activity_distinguishes_updates_expiry_and_cancellation() {
 
 #[tokio::test]
 async fn cancelling_before_wait_is_permanent() {
-    let timer = ArcIdleTimer::new(Duration::from_secs(10));
+    let timer = timer_with_timeout(Duration::from_secs(10));
     timer.cancel();
     timer.cancel();
     assert!(timer.on_sent_at(Instant::now()).is_err());
@@ -167,7 +190,7 @@ async fn cancelling_before_wait_is_permanent() {
 
 #[tokio::test(start_paused = true)]
 async fn cancellation_is_observed_when_the_current_sleep_finishes() {
-    let timer = ArcIdleTimer::new(Duration::from_secs(10));
+    let timer = timer_with_timeout(Duration::from_secs(10));
     let start = now();
     assert!(timer.on_sent_at(start).unwrap().unwrap());
     let task = tokio::spawn(timer.clone().timeout());
@@ -182,7 +205,7 @@ async fn cancellation_is_observed_when_the_current_sleep_finishes() {
 
 #[tokio::test(start_paused = true)]
 async fn unrepresentable_deadline_does_not_panic() {
-    let timer = ArcIdleTimer::new(Duration::MAX);
+    let timer = timer_with_timeout(Duration::MAX);
     assert!(timer.on_sent_at(now()).unwrap().unwrap());
     let waiter = timer.clone().timeout();
     tokio::pin!(waiter);
@@ -195,7 +218,7 @@ async fn unrepresentable_deadline_does_not_panic() {
 async fn activity_cannot_revive_an_expired_timer_without_waiting() {
     for update in [ArcIdleTimer::on_sent_at, ArcIdleTimer::on_rcvd_at] {
         for elapsed in [5, 6] {
-            let timer = ArcIdleTimer::new(Duration::from_secs(5));
+            let timer = timer_with_timeout(Duration::from_secs(5));
             assert!(timer.on_sent_at(now()).unwrap().unwrap());
             tokio::time::advance(Duration::from_secs(elapsed)).await;
             assert!(matches!(update(&timer, now()), Ok(Err(Timeout))));
@@ -209,7 +232,7 @@ async fn activity_cannot_revive_an_expired_timer_without_waiting() {
 #[tokio::test(start_paused = true)]
 async fn detached_timeout_task_stops_at_expiry_or_cancellation() {
     for cancelled in [false, true] {
-        let timer = ArcIdleTimer::new(Duration::from_secs(10));
+        let timer = timer_with_timeout(Duration::from_secs(10));
         timer.on_sent_at(now()).unwrap().unwrap();
         tokio::spawn(timer.clone().timeout());
         let metrics = tokio::runtime::Handle::current().metrics();

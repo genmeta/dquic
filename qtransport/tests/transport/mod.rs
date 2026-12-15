@@ -225,7 +225,7 @@ fn path(transport: &Arc<Transport>, index: u16) -> Arc<Path> {
 }
 
 fn path_heartbeat() -> ArcHeartbeat {
-    ArcHeartbeat::new(Duration::ZERO, Duration::ZERO)
+    ArcHeartbeat::new()
 }
 fn parse(bytes: &[u8]) -> DataPacket {
     let Packet::Data(packet) = PacketReader::new(BytesMut::from(bytes), 8).next().unwrap().unwrap() else {

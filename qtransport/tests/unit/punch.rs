@@ -109,7 +109,7 @@ async fn receive(phase: &Arc<super::DataFixture>, packets: Vec<BytesMut>, pathwa
         paths.mpbuf_states.clone(),
         paths.spaces.clone(),
         paths.resenders.clone(),
-        ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+        ArcHeartbeat::new(),
         paths.terminator.clone(),
         paths.progress.clone(),
     ));
@@ -203,7 +203,7 @@ async fn closing_data_receiver_processes_peer_close_after_business_frames_and_wa
         paths.mpbuf_states.clone(),
         paths.spaces.clone(),
         paths.resenders.clone(),
-        ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+        ArcHeartbeat::new(),
         paths.terminator.clone(),
         paths.progress.clone(),
     ));
@@ -511,7 +511,7 @@ async fn data_packets_update_shared_idle_and_only_effective_payload_starts_heart
     for kind in 0..3 {
         let [sender, receiver] = pair();
         let paths = empty_paths(&receiver);
-        paths.update_max_idle_timeout(Duration::from_secs(5));
+        paths.idle_timer().set_peer_timeout(Duration::from_secs(5));
         let link = Link::new("127.0.0.1:47001".parse().unwrap(), "127.0.0.1:47002".parse().unwrap());
         let path = Arc::new(Path::new(
             paths.cid_registry.remote.apply_dcid(),
@@ -520,7 +520,7 @@ async fn data_packets_update_shared_idle_and_only_effective_payload_starts_heart
             paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             paths.resenders.clone(),
-            ArcHeartbeat::new(Duration::from_secs(60), Duration::ZERO),
+            ArcHeartbeat::new(),
             paths.terminator.clone(),
             paths.progress.clone(),
         ));
@@ -546,6 +546,7 @@ async fn data_packets_update_shared_idle_and_only_effective_payload_starts_heart
         };
         let start = Instant::now();
         receive_on_paths(&receiver, &paths, vec![bytes], path.pathway, link, Scopes::ALL).await;
+        path.heartbeat.start(Duration::ZERO, Duration::from_secs(60));
         let closing_duration = path.cc.pto_base(Epoch::Data) * 3;
         let reason = paths.terminator.clone().await;
         assert!(matches!(reason, crate::Error::Quic(error) if error.reason() == "connection idle timeout"));

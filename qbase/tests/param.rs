@@ -12,8 +12,8 @@ use qbase::{
 };
 
 #[test]
-fn local_defaults_advertise_usable_flow_control_and_role_timeouts() {
-    fn check<R>(params: &core::Parameters<R>, timeout: u64) {
+fn local_defaults_advertise_usable_flow_control_and_idle_timeout() {
+    fn check<R>(params: &core::Parameters<R>) {
         for (id, expected) in [
             (ParameterId::MaxUdpPayloadSize, 1536),
             (ParameterId::InitialMaxStreamsBidi, 100),
@@ -27,11 +27,11 @@ fn local_defaults_advertise_usable_flow_control_and_role_timeouts() {
             assert!(params.contains(id), "{id:?} must be advertised");
             assert_eq!(params.get::<u64>(id), expected);
         }
-        assert_eq!(params.get::<Duration>(ParameterId::MaxIdleTimeout), Duration::from_secs(timeout));
+        assert_eq!(params.get::<Duration>(ParameterId::MaxIdleTimeout), Duration::from_secs(60));
         assert!(!params.contains(ParameterId::InitialSourceConnectionId));
     }
-    check(&ClientParameters::default(), 20);
-    check(&ServerParameters::default(), 30);
+    check(&ClientParameters::default());
+    check(&ServerParameters::default());
 }
 
 #[test]
