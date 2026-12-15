@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use common::*;
 use qbase::{Epoch, frame::AckFrame};
 use qcongestion::{MSS, Transport};
-use tokio::time::Duration;
+use tokio::time::{Duration, Instant};
 
 mod common;
 
@@ -97,17 +97,17 @@ async fn test_rcvd_records() {
     let cc = controller();
     cc.set_ack_delays(Duration::from_millis(100), Duration::from_millis(25));
     for pn in 0..10 {
-        cc.on_pkt_rcvd(Epoch::Data, pn, true);
+        cc.on_pkt_rcvd_at(Epoch::Data, pn, true, Instant::now());
     }
     tokio::time::advance(Duration::from_millis(100)).await;
     assert_eq!(cc.need_ack(Epoch::Data).unwrap().0, 9);
     cc.on_pkt_sent(Epoch::Data, 9, false, 0, false, Some(9));
     assert_eq!(cc.need_ack(Epoch::Data), None);
-    cc.on_pkt_rcvd(Epoch::Data, 10, true);
+    cc.on_pkt_rcvd_at(Epoch::Data, 10, true, Instant::now());
     assert_eq!(cc.need_ack(Epoch::Data), None);
-    cc.on_pkt_rcvd(Epoch::Data, 15, true);
+    cc.on_pkt_rcvd_at(Epoch::Data, 15, true, Instant::now());
     assert_eq!(cc.need_ack(Epoch::Data).unwrap().0, 15);
-    cc.on_pkt_rcvd(Epoch::Data, 11, true);
+    cc.on_pkt_rcvd_at(Epoch::Data, 11, true, Instant::now());
     assert_eq!(cc.need_ack(Epoch::Data).unwrap().0, 15);
 }
 
@@ -115,8 +115,8 @@ async fn test_rcvd_records() {
 async fn sending_an_older_ack_does_not_clear_a_newer_path_trigger() {
     let cc = controller();
     cc.set_ack_delays(Duration::ZERO, Duration::from_millis(25));
-    cc.on_pkt_rcvd(Epoch::Data, 100, true);
-    cc.on_pkt_rcvd(Epoch::Data, 101, true);
+    cc.on_pkt_rcvd_at(Epoch::Data, 100, true, Instant::now());
+    cc.on_pkt_rcvd_at(Epoch::Data, 101, true, Instant::now());
     cc.on_pkt_sent(Epoch::Data, 10, false, 0, false, Some(100));
     assert_eq!(cc.need_ack(Epoch::Data).unwrap().0, 101);
 }
@@ -124,12 +124,12 @@ async fn sending_an_older_ack_does_not_clear_a_newer_path_trigger() {
 #[tokio::test(start_paused = true)]
 async fn two_ack_eliciting_packets_trigger_ack_without_waiting_for_delay() {
     let cc = controller();
-    cc.on_pkt_rcvd(Epoch::Data, 0, true);
+    cc.on_pkt_rcvd_at(Epoch::Data, 0, true, Instant::now());
     assert!(cc.need_ack(Epoch::Data).is_none());
-    cc.on_pkt_rcvd(Epoch::Data, 1, true);
+    cc.on_pkt_rcvd_at(Epoch::Data, 1, true, Instant::now());
     assert_eq!(cc.need_ack(Epoch::Data).unwrap().0, 1);
     cc.on_pkt_sent(Epoch::Data, 0, false, 0, false, Some(1));
-    cc.on_pkt_rcvd(Epoch::Data, 2, true);
+    cc.on_pkt_rcvd_at(Epoch::Data, 2, true, Instant::now());
     assert!(cc.need_ack(Epoch::Data).is_none());
     tokio::time::advance(Duration::from_millis(26)).await;
     assert_eq!(cc.need_ack(Epoch::Data).unwrap().0, 2);
@@ -139,14 +139,14 @@ async fn two_ack_eliciting_packets_trigger_ack_without_waiting_for_delay() {
 async fn gaps_and_reordering_trigger_ack_after_the_previous_ack_was_sent() {
     for pn in [15, 9] {
         let cc = controller();
-        cc.on_pkt_rcvd(Epoch::Data, 10, true);
+        cc.on_pkt_rcvd_at(Epoch::Data, 10, true, Instant::now());
         tokio::time::advance(Duration::from_millis(26)).await;
         let previous = cc.need_ack(Epoch::Data).unwrap();
         assert_eq!(previous.0, 10);
         cc.on_pkt_sent(Epoch::Data, 0, false, 0, false, Some(10));
         assert!(cc.need_ack(Epoch::Data).is_none());
 
-        cc.on_pkt_rcvd(Epoch::Data, pn, true);
+        cc.on_pkt_rcvd_at(Epoch::Data, pn, true, Instant::now());
 
         let next = cc.need_ack(Epoch::Data).expect("gaps and reordering must trigger an immediate ACK");
         assert_eq!(next.0, 10.max(pn));

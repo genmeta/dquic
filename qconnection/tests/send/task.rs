@@ -119,7 +119,7 @@ async fn submitting_an_ack_only_packet_starts_the_connection_idle_timer() {
     paths.progress.on_initial_received(crate::common::cid_value(&paths.cid_registry.remote.apply_dcid()));
     paths.progress.on_path_selected(&paths, &path);
     space.rcvd_journal.on_rcvd_pn(0, true, Duration::from_secs(1));
-    path.cc.on_pkt_rcvd(Epoch::Initial, 0, true);
+    path.cc.on_pkt_rcvd_at(Epoch::Initial, 0, true, Instant::now());
     let start = Instant::now();
     let mut buffers = [BytesMut::zeroed(1500)];
     let mut lines = [Line::new(Link::new(local.addr(), peer.address()), 64, None, 1500)];
@@ -134,7 +134,9 @@ async fn submitting_an_ack_only_packet_starts_the_connection_idle_timer() {
     };
     let opened = CipherPacket::new(header, packet.bytes, packet.offset, 0).open_long(&keys(false).opening, |_| Ok(0)).unwrap().unwrap();
     use qbase::packet::GetType;
-    assert!(FrameReader::new(opened.body(), opened.get_type()).all(|frame| matches!(frame.unwrap().0, Frame::Ack(_) | Frame::Padding(_))));
+    assert!(
+        FrameReader::new(opened.body(), opened.get_type(), 3).all(|frame| matches!(frame.unwrap().0, Frame::Ack(_) | Frame::Padding(_)))
+    );
     let reason = paths.terminator.clone().await;
     assert!(matches!(reason, qconnection::Error::Quic(error) if error.reason() == "connection idle timeout"));
     assert!(Instant::now() >= start + Duration::from_secs(5));
@@ -223,7 +225,7 @@ async fn closed_source_does_not_stop_sending_close_responses_before_termination(
             .open_long(&keys(true).opening, |pn| Ok(pn.decode(0)))
             .unwrap()
             .unwrap();
-        let decoded = FrameReader::new(opened.body(), opened.get_type()).collect::<Result<Vec<_>, _>>().unwrap();
+        let decoded = FrameReader::new(opened.body(), opened.get_type(), 3).collect::<Result<Vec<_>, _>>().unwrap();
         assert!(decoded.iter().any(|(frame, _)| matches!(frame, Frame::Close(_))));
         assert!(decoded.iter().all(|(frame, _)| matches!(frame, Frame::Close(_) | Frame::Padding(_))));
         assert!(paths.entries.lock().unwrap().contains_key(&path.pathway));
@@ -279,7 +281,7 @@ async fn sending_runs_again_when_woken_and_exits_on_path_failure() {
             .unwrap()
             .unwrap();
         assert!(
-            FrameReader::new(opened.body(), opened.get_type())
+            FrameReader::new(opened.body(), opened.get_type(), 3)
                 .any(|frame| matches!(frame.unwrap().0, Frame::Crypto(_, bytes) if bytes.as_ref() == message))
         );
     }

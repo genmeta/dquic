@@ -28,7 +28,7 @@ fn take_validation_frames(path: &qtransport::path::Path) -> Vec<qbase::frame::Fr
         .validation
         .clone()
         .poll_dump(&mut Context::from_waker(Waker::noop()), &mut PacketBuffer::new(&mut writer_0, limits_quota, &mut frames, ty, 0, 0));
-    FrameReader::new(bytes.freeze(), ty).map(|frame| frame.unwrap().0).collect()
+    FrameReader::new(bytes.freeze(), ty, 3).map(|frame| frame.unwrap().0).collect()
 }
 
 impl Paths {

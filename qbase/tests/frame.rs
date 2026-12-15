@@ -110,7 +110,7 @@ fn test_frame_reader() {
     buf.put_u8(0x01); // PING
 
     let packet_type = Type::Long(V1(Ver1::INITIAL));
-    let mut reader = FrameReader::new(buf.freeze(), packet_type);
+    let mut reader = FrameReader::new(buf.freeze(), packet_type, 3);
 
     // Read PADDING frame
     let (frame, frame_type) = reader.next().unwrap().unwrap();
@@ -140,7 +140,7 @@ fn test_frame_reader_parses_add_address_frame() {
     let mut buf = bytes::BytesMut::new();
     buf.put_frame(&ReliableFrame::AddAddress(add_address));
 
-    let mut reader = FrameReader::new(buf.freeze(), Type::Short(OneRtt(0.into())));
+    let mut reader = FrameReader::new(buf.freeze(), Type::Short(OneRtt(0.into())), 3);
     let (frame, frame_type) = reader.next().unwrap().unwrap();
 
     assert_eq!(frame_type, FrameType::AddAddress(Family::V4));
@@ -161,7 +161,7 @@ fn test_frame_reader_rejects_add_address_frame_in_non_data_packets() {
     )));
 
     for packet_type in [Type::Long(V1(Ver1::INITIAL)), Type::Long(V1(Ver1::HANDSHAKE))] {
-        let mut reader = FrameReader::new(buf.clone().freeze(), packet_type);
+        let mut reader = FrameReader::new(buf.clone().freeze(), packet_type, 3);
         assert_eq!(reader.next().unwrap().unwrap_err(), Error::WrongType(FrameType::AddAddress(Family::V4), packet_type));
     }
 }
@@ -211,7 +211,7 @@ fn test_manual_unknown_custom_frame_fallback() {
     buf.put_varint(&0xfe_u32.into());
     let mut padding_count = 0;
     let mut unknown_custom_count = 0;
-    let mut reader = FrameReader::new(buf.freeze(), Type::Short(OneRtt(0.into())));
+    let mut reader = FrameReader::new(buf.freeze(), Type::Short(OneRtt(0.into())), 3);
     loop {
         match reader.next() {
             Some(Ok((frame, typ))) => {
@@ -246,7 +246,8 @@ fn test_frame_reader_stops_at_unknown_custom_frame() {
     buf.put_frame(&PaddingFrame);
 
     let mut padding_count = 0;
-    let _ = FrameReader::new(buf.freeze(), Type::Short(OneRtt(0.into()))).try_fold(PacketContent::default(), |packet_contains, frame| {
+    let mut reader = FrameReader::new(buf.freeze(), Type::Short(OneRtt(0.into())), 3);
+    let _ = reader.try_fold(PacketContent::default(), |packet_contains, frame| {
         let (frame, frame_type) = frame?;
 
         assert!(matches!(frame, Frame::Padding(_)));

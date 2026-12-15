@@ -1,5 +1,8 @@
-//! Space nodes capture their pipes once; parameter completion only adds the Data node.
-use std::sync::Arc;
+//! Initial and Handshake receivers share the peer's ACK delay exponent as it becomes available.
+use std::sync::{
+    Arc,
+    atomic::{AtomicU8, Ordering},
+};
 
 use qbase::{
     Epoch,
@@ -36,7 +39,7 @@ fn key_error(error: PacketError) -> crate::Error {
 }
 
 pub async fn recv_ih_pkt_and_deliver_frames<H>(
-    (mut packets, scopes): (PacketReceiver<H>, Option<Scopes>),
+    (mut packets, ack_delay_exp, scopes): (PacketReceiver<H>, Arc<AtomicU8>, Option<Scopes>),
     space: Arc<impl AsRef<Space<ArcKeys>> + Send + Sync>,
     paths: Arc<Paths>,
 ) where
@@ -70,6 +73,7 @@ pub async fn recv_ih_pkt_and_deliver_frames<H>(
         };
         let result = (|| -> Result<(), crate::Error> {
             let scid = (epoch == Epoch::Initial).then(|| *packet.scid());
+            let pkt_rcvd_at = packet.rcvd_at();
             let (header, mut buffer, pn_offset) = packet.split();
             let encoded = match open::header(&keys.opening.header, &mut buffer, pn_offset) {
                 Ok(pn) => pn,
@@ -113,7 +117,8 @@ pub async fn recv_ih_pkt_and_deliver_frames<H>(
             }
             let pn = packet.pn();
             let mut content = PacketContent::default();
-            for frame in FrameReader::new(packet.body(), packet.get_type()) {
+            let exponent = ack_delay_exp.load(Ordering::Relaxed) as u32;
+            for frame in FrameReader::new(packet.body(), packet.get_type(), exponent) {
                 let (frame, fty) = frame?;
                 content += PacketContent::from(fty);
                 if !matches!(frame, Frame::Padding(_)) {
@@ -180,7 +185,7 @@ pub async fn recv_ih_pkt_and_deliver_frames<H>(
             }
             let pto = path.cc.get_pto(epoch);
             space.rcvd_journal.on_rcvd_pn(pn, content.is_ack_eliciting(), pto);
-            path.cc.on_pkt_rcvd(epoch, pn, content.is_ack_eliciting());
+            path.cc.on_pkt_rcvd_at(epoch, pn, content.is_ack_eliciting(), pkt_rcvd_at);
             path.wake_sender();
             Ok(())
         })();
@@ -218,6 +223,7 @@ pub async fn receive_1rtt_pkt_and_deliver_frames(
             path.validation.on_received(std::mem::take(&mut credit));
         }
         let result = (|| -> Result<(), crate::Error> {
+            let pkt_rcvd_at = packet.rcvd_at();
             let (header, mut buffer, pn_offset) = packet.split();
             let encoded = match open::header(keys.opening_header(), &mut buffer, pn_offset) {
                 Ok(pn) => pn,
@@ -261,7 +267,7 @@ pub async fn receive_1rtt_pkt_and_deliver_frames(
             let packet = PlainPacket::new(header, pn, encoded, buffer.freeze(), pn_offset, plain_len);
             let pn = packet.pn();
             let mut content = PacketContent::default();
-            for frame in FrameReader::new(packet.body(), packet.get_type()).with_ack_delay_exponent(ack_delay_exp) {
+            for frame in FrameReader::new(packet.body(), packet.get_type(), ack_delay_exp) {
                 let (frame, fty) = frame?;
                 content += PacketContent::from(fty);
                 if !matches!(frame, Frame::Padding(_)) {
@@ -330,7 +336,7 @@ pub async fn receive_1rtt_pkt_and_deliver_frames(
             }
             let pto = path.cc.get_pto(Epoch::Data);
             data.rcvd_journal.on_rcvd_pn(pn, content.is_ack_eliciting(), pto);
-            path.cc.on_pkt_rcvd(Epoch::Data, pn, content.is_ack_eliciting());
+            path.cc.on_pkt_rcvd_at(Epoch::Data, pn, content.is_ack_eliciting(), pkt_rcvd_at);
             Ok(())
         })();
         if let Err(error) = result {

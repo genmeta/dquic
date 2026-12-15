@@ -47,7 +47,7 @@ async fn receive_coalesced_initials(corrupt_packets: usize, known_path: bool, co
         router.receive(datagram.clone(), pathway, Link::new(local, remote), 8);
     }
     drop(router);
-    recv_ih_pkt_and_deliver_frames((received.initial, None), common::initial_space(&paths.spaces), paths.clone()).await;
+    recv_ih_pkt_and_deliver_frames((received.initial, Arc::new(3.into()), None), common::initial_space(&paths.spaces), paths.clone()).await;
 
     let path = paths.entries.lock().unwrap().get(&pathway).cloned();
     let credit = path.and_then(|path| common::path_credit(&path));

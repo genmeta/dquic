@@ -54,7 +54,7 @@ fn ack_package_at(records: &ArcRcvdJournal, pn: u64, received: Instant) -> AckFr
             .poll_dump(&mut Context::from_waker(Waker::noop()), &mut PacketBuffer::new(&mut writer_0, limits_quota, &mut frames, ty, 0, 0)),
         Poll::Ready(1)
     ));
-    let mut frames = FrameReader::new(bytes.freeze(), ty);
+    let mut frames = FrameReader::new(bytes.freeze(), ty, 0);
     let Frame::Ack(ack) = frames.next().unwrap().unwrap().0 else {
         panic!("expected ACK")
     };

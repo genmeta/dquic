@@ -5,6 +5,7 @@ use qevent::quic::{
     PacketHeader, PacketHeaderBuilder, QuicFrame,
     transport::{PacketDropped, PacketDroppedTrigger, PacketReceived},
 };
+use tokio::time::Instant;
 
 pub trait LogPacketHeader {
     fn qlog_header(&self) -> PacketHeader;
@@ -32,6 +33,8 @@ pub struct CipherPacket<H> {
     offset: usize,
     // The first packet carries the UDP payload length, later packets carry zero.
     credit: usize,
+    // ACK Delay includes time queued while waiting for decryption keys.
+    rcvd_at: Instant,
 }
 
 impl<H> CipherPacket<H> {
@@ -41,6 +44,10 @@ impl<H> CipherPacket<H> {
 
     pub(crate) fn credit(&self) -> usize {
         self.credit
+    }
+
+    pub(crate) fn rcvd_at(&self) -> Instant {
+        self.rcvd_at
     }
 
     /// Transfer the header and packet bytes to the receiving pipeline.
@@ -54,7 +61,7 @@ where
     H: LogPacketHeader,
 {
     pub fn new(header: H, payload: BytesMut, offset: usize, credit: usize) -> Self {
-        Self { header, payload, offset, credit }
+        Self { header, payload, offset, credit, rcvd_at: Instant::now() }
     }
 
     pub fn header(&self) -> &H {

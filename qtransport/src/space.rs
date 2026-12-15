@@ -11,7 +11,10 @@ use std::{
 use qbase::{
     Epoch,
     cid::ConnectionId,
-    frame::{AckFrame, PingFrame, io::ReceiveFrame},
+    frame::{
+        AckFrame, PingFrame,
+        io::{DEFAULT_ACK_DELAY_EXPONENT, ReceiveFrame},
+    },
     handshake::HandshakeFacts,
     net::waker::UnregisterWaker,
     packet::{
@@ -68,7 +71,7 @@ impl<K> Space<K> {
             keys,
             crypto: CryptoStream::new(epoch, facts, mpbuf_states),
             sent_journal: ArcSentJournal::default(),
-            rcvd_journal: ArcRcvdJournal::with_capacity(0, None),
+            rcvd_journal: ArcRcvdJournal::with_capacity(0, None).with_ack_delay_exponent(DEFAULT_ACK_DELAY_EXPONENT),
         }
     }
 

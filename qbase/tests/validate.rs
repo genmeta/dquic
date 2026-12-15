@@ -207,7 +207,7 @@ fn dump(
         assert_eq!(n, written);
     }
     assert!(frames.is_empty());
-    let decoded = FrameReader::new(bytes.freeze(), ty).map(|frame| frame.unwrap().0).collect::<Vec<_>>();
+    let decoded = FrameReader::new(bytes.freeze(), ty, 3).map(|frame| frame.unwrap().0).collect::<Vec<_>>();
     assert_eq!(decoded.len(), written);
     (result, decoded)
 }

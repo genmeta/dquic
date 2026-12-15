@@ -67,7 +67,7 @@ async fn congestion_notifications_consume_the_waiter_until_registered_again() {
 async fn delayed_acks_rearm_the_sender_even_when_send_quota_is_available() {
     let cc = controller();
     for pn in 0..4 {
-        cc.on_pkt_rcvd(Epoch::Data, pn, true);
+        cc.on_pkt_rcvd_at(Epoch::Data, pn, true, Instant::now());
         let largest = tokio::time::timeout(
             Duration::from_millis(100),
             std::future::poll_fn(|cx| {
@@ -175,7 +175,7 @@ async fn negotiated_ack_delays_separate_local_scheduling_from_peer_pto() {
     cc.set_ack_delays(Duration::from_millis(3), Duration::from_millis(55));
     assert_eq!(cc.pto_base(Epoch::Initial), initial_pto);
     assert_eq!(cc.pto_base(Epoch::Data), data_pto + Duration::from_millis(30));
-    cc.on_pkt_rcvd(Epoch::Data, 0, true);
+    cc.on_pkt_rcvd_at(Epoch::Data, 0, true, Instant::now());
     assert!(cc.need_ack(Epoch::Data).is_none());
     tokio::time::advance(Duration::from_millis(4)).await;
     assert!(cc.need_ack(Epoch::Data).is_some());
@@ -274,7 +274,7 @@ async fn discarded_epochs_ignore_late_sends_and_do_not_reset_data_pto_twice() {
     let quota = cc.send_quota();
     for epoch in [Epoch::Initial, Epoch::Handshake] {
         cc.on_pkt_sent(epoch, 0, true, MSS, true, None);
-        cc.on_pkt_rcvd(epoch, 1, true);
+        cc.on_pkt_rcvd_at(epoch, 1, true, Instant::now());
         assert_eq!(cc.send_quota(), quota);
         assert!(cc.need_ack(epoch).is_none());
         assert_eq!(cc.need_send_ack_eliciting(epoch), 0);
@@ -296,7 +296,7 @@ async fn discarded_handshake_spaces_do_not_leak_probes_or_recovery() {
     let handshake = Arc::new(HandshakeFacts::with_role(Role::Client));
     let cc = controller_with(handshake.clone(), trackers(Arc::new(RecordingFeedback(recovered.clone()))));
     cc.on_pkt_sent(Epoch::Initial, 0, true, MSS, true, None);
-    cc.on_pkt_rcvd(Epoch::Initial, 7, true);
+    cc.on_pkt_rcvd_at(Epoch::Initial, 7, true, Instant::now());
     assert_eq!(cc.need_ack(Epoch::Initial).unwrap().0, 7);
     tokio::time::advance(cc.get_pto(Epoch::Initial)).await;
     cc.do_tick().unwrap();
@@ -477,14 +477,14 @@ async fn one_way_receive_traffic_cannot_starve_pto() {
     let sent_at = Instant::now();
     cc.on_pkt_sent(Epoch::Data, 0, true, MSS, true, None);
     for pn in 1..=7 {
-        cc.on_pkt_rcvd(Epoch::Data, pn, true);
+        cc.on_pkt_rcvd_at(Epoch::Data, pn, true, Instant::now());
         let deadline = sent_at + cc.get_pto(Epoch::Data);
         tokio::time::advance(deadline.saturating_duration_since(Instant::now())).await;
         cc.do_tick().unwrap();
         assert_eq!(cc.need_send_ack_eliciting(Epoch::Data), pn as usize);
     }
     tokio::time::advance(sent_at + Duration::from_secs(16) - Instant::now()).await;
-    cc.on_pkt_rcvd(Epoch::Data, 8, true);
+    cc.on_pkt_rcvd_at(Epoch::Data, 8, true, Instant::now());
     assert_eq!(cc.do_tick().unwrap_err().kind(), std::io::ErrorKind::TimedOut);
 }
 

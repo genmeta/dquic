@@ -19,7 +19,7 @@ async fn shared_progress_retires_each_paths_spaces_once() {
         let sent_at = Instant::now();
         for cc in &controllers {
             cc.on_pkt_sent(Epoch::Initial, 0, true, MSS, true, None);
-            cc.on_pkt_rcvd(Epoch::Initial, 1, true);
+            cc.on_pkt_rcvd_at(Epoch::Initial, 1, true, Instant::now());
             assert_eq!(cc.need_ack(Epoch::Initial).unwrap().0, 1);
         }
         // Establish real PTO backoff before retiring the shared Initial space.
@@ -48,7 +48,7 @@ async fn shared_progress_retires_each_paths_spaces_once() {
             cc.do_tick().unwrap();
             assert_eq!(cc.get_pto(Epoch::Initial), cc.pto_base(Epoch::Initial));
             cc.on_pkt_sent(Epoch::Initial, 2, true, MSS, true, Some(1));
-            cc.on_pkt_rcvd(Epoch::Initial, 3, true);
+            cc.on_pkt_rcvd_at(Epoch::Initial, 3, true, Instant::now());
             assert!(cc.need_ack(Epoch::Initial).is_none());
             assert_eq!(cc.need_send_ack_eliciting(Epoch::Initial), 0);
         }
@@ -61,7 +61,7 @@ async fn shared_progress_retires_each_paths_spaces_once() {
             let quota = cc.send_quota();
             cc.on_pkt_sent(Epoch::Handshake, 0, true, MSS, true, None);
             assert_eq!(cc.send_quota(), quota);
-            cc.on_pkt_rcvd(Epoch::Handshake, 1, true);
+            cc.on_pkt_rcvd_at(Epoch::Handshake, 1, true, Instant::now());
             assert!(cc.need_ack(Epoch::Handshake).is_none());
             assert_eq!(cc.need_send_ack_eliciting(Epoch::Handshake), 0);
             cc.on_pkt_sent(Epoch::Data, 0, true, MSS, true, None);
