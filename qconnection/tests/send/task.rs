@@ -95,7 +95,7 @@ async fn closing_a_credit_blocked_path_stops_its_detached_sender_before_terminat
 }
 
 #[tokio::test(start_paused = true)]
-async fn submitting_an_ack_only_packet_starts_the_connection_idle_timer() {
+async fn only_an_ack_eliciting_send_starts_the_connection_idle_timer() {
     use qbase::net::route::{Line, Link};
     use qprotocol::{QuicProtocol, UdpSocket};
     use tokio::time::Instant;
@@ -120,11 +120,9 @@ async fn submitting_an_ack_only_packet_starts_the_connection_idle_timer() {
     paths.progress.on_path_selected(&paths, &path);
     space.rcvd_journal.on_rcvd_pn(0, true, Duration::from_secs(1));
     path.cc.on_pkt_rcvd_at(Epoch::Initial, 0, true, Instant::now());
-    let start = Instant::now();
     let mut buffers = [BytesMut::zeroed(1500)];
     let mut lines = [Line::new(Link::new(local.addr(), peer.address()), 64, None, 1500)];
     tokio::time::timeout(Duration::from_secs(1), peer.receive(&mut buffers, &mut lines)).await.unwrap().unwrap();
-    let received = Instant::now();
     buffers[0].truncate(lines[0].seg_size as usize);
     let ParsedPacket::Data(packet) = PacketReader::new(buffers[0].clone(), 8).next().unwrap().unwrap() else {
         panic!()
@@ -137,10 +135,13 @@ async fn submitting_an_ack_only_packet_starts_the_connection_idle_timer() {
     assert!(
         FrameReader::new(opened.body(), opened.get_type(), 3).all(|frame| matches!(frame.unwrap().0, Frame::Ack(_) | Frame::Padding(_)))
     );
-    let reason = paths.terminator.clone().await;
+    assert!(tokio::time::timeout(Duration::from_secs(6), paths.idle_timer().timeout()).await.is_err());
+
+    let start = Instant::now();
+    space.crypto.writer().write_all(b"hello").await.unwrap();
+    let reason = tokio::time::timeout(Duration::from_secs(9), paths.terminator.clone()).await.unwrap();
     assert!(matches!(reason, qconnection::Error::Quic(error) if error.reason() == "connection idle timeout"));
     assert!(Instant::now() >= start + Duration::from_secs(5));
-    assert!(Instant::now() <= received + Duration::from_secs(8));
     assert!(!common::take_heartbeat(&path));
     path.close();
     common::wait_for_sender_exit(&path).await;

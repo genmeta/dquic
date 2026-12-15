@@ -121,8 +121,6 @@ async fn connect(server_socket: &Socket) -> (Peer, Peer) {
             mpbuf_states,
             qconnection::CidRegistry::new(local_cids, qconnection::ArcRemoteCids::server(*packet.scid(), reliable.clone())),
             reliable,
-            Duration::ZERO,
-            Duration::ZERO,
         );
 
         assert!(inbox.try_send_initial(packet, pathway, link));
@@ -157,8 +155,6 @@ async fn connect(server_socket: &Socket) -> (Peer, Peer) {
         mpbuf_states,
         qconnection::CidRegistry::new(local_cids, qconnection::ArcRemoteCids::client(odcid, reliable.clone())),
         reliable,
-        Duration::ZERO,
-        Duration::ZERO,
     );
 
     let (deliver, connected) = oneshot::channel();

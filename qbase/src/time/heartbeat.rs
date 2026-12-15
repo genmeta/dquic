@@ -18,7 +18,7 @@ pub const DEFAULT_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(20);
 
 /// Sends periodic PINGs within the deferral window following effective activity.
 /// Only the first effective send after initialization or an effective receive
-/// restarts the schedule. Zero durations disable heartbeats.
+/// restarts the schedule. Heartbeats stay disabled until timeouts are set.
 #[derive(Debug)]
 pub struct Heartbeat {
     metric: IdleSince,
@@ -29,24 +29,23 @@ pub struct Heartbeat {
 }
 
 impl Heartbeat {
-    pub fn new(defer_idle_timeout: Duration, max_idle_timeout: Duration) -> Self {
-        let heartbeat_interval = if max_idle_timeout == Duration::ZERO {
-            DEFAULT_HEARTBEAT_INTERVAL
-        } else {
-            max_idle_timeout.div_f32(3.0).min(Duration::from_secs(1)).max(DEFAULT_HEARTBEAT_INTERVAL)
-        };
-        Self { metric: IdleSince::new(), counter: 0, defer_idle_timeout, heartbeat_interval, waker: None }
+    pub fn new() -> Self {
+        Self { metric: IdleSince::new(), counter: 0, defer_idle_timeout: Duration::ZERO, heartbeat_interval: Duration::ZERO, waker: None }
     }
 
-    pub fn revise_max_idle_timeout(&mut self, max_idle_timeout: Duration) {
-        let interval = max_idle_timeout.div_f32(3.0).max(Duration::from_secs(1));
-        if max_idle_timeout != Duration::ZERO && interval < self.heartbeat_interval {
-            self.heartbeat_interval = interval;
-
-            if let Some(waker) = self.waker.take() {
-                waker.wake();
-            }
-        }
+    /// Apply the negotiated timeout and local keep-alive window without losing path activity.
+    pub fn set_timeout(&mut self, max_idle_timeout: Duration, defer_idle_timeout: Duration) {
+        self.defer_idle_timeout = defer_idle_timeout;
+        self.heartbeat_interval = if defer_idle_timeout.is_zero() {
+            Duration::ZERO
+        } else if max_idle_timeout.is_zero() {
+            DEFAULT_HEARTBEAT_INTERVAL
+        } else if max_idle_timeout <= Duration::from_secs(1) {
+            // The minimum PING interval must be shorter than the idle timeout.
+            Duration::ZERO
+        } else {
+            max_idle_timeout.div_f32(3.0).clamp(Duration::from_secs(1), DEFAULT_HEARTBEAT_INTERVAL)
+        };
     }
 
     pub fn on_sent_at(&mut self, content: PacketContent, now: Instant) {
@@ -63,8 +62,7 @@ impl Heartbeat {
 
     pub fn time_to_heartbeat(&self) -> Duration {
         let now = Instant::now();
-        if self.defer_idle_timeout.is_zero() || self.heartbeat_interval.is_zero() || self.metric.timeout_after(now, self.defer_idle_timeout)
-        {
+        if self.heartbeat_interval.is_zero() || self.metric.timeout_after(now, self.defer_idle_timeout) {
             return Duration::from_millis(100);
         }
         let next = u32::try_from(self.counter.saturating_add(1)).unwrap_or(u32::MAX);
@@ -99,11 +97,20 @@ impl<B: BufMut + ?Sized> Package<B> for Heartbeat {
 }
 
 impl ArcHeartbeat {
-    /// Starts a detached heartbeat task. Requires a Tokio runtime with time enabled.
-    pub fn new(defer_idle_timeout: Duration, max_idle_timeout: Duration) -> Self {
-        let heartbeat = Self(Arc::new(Mutex::new(Ok(Heartbeat::new(defer_idle_timeout, max_idle_timeout)))));
-        tokio::spawn(heartbeat.clone().run());
-        heartbeat
+    pub fn new() -> Self {
+        Self(Arc::new(Mutex::new(Ok(Heartbeat::new()))))
+    }
+
+    /// Called once per path after handshake confirmation, when the listener is known.
+    pub fn start(&self, max_idle_timeout: Duration, defer_idle_timeout: Duration) {
+        if let Ok(heartbeat) = self.0.lock().unwrap().as_mut()
+            && heartbeat.heartbeat_interval.is_zero()
+        {
+            heartbeat.set_timeout(max_idle_timeout, defer_idle_timeout);
+            if !heartbeat.heartbeat_interval.is_zero() {
+                tokio::spawn(self.clone().run());
+            }
+        }
     }
 
     pub fn stop(&self) {
@@ -111,16 +118,6 @@ impl ArcHeartbeat {
         if let Ok(heartbeat) = guard.as_mut() {
             heartbeat.stop();
             *guard = Err(Cancelled);
-        }
-    }
-
-    pub fn revise_max_idle_timeout(&self, max_idle_timeout: Duration) {
-        let mut guard = self.0.lock().unwrap();
-        match guard.as_mut() {
-            Ok(heartbeat) => {
-                heartbeat.revise_max_idle_timeout(max_idle_timeout);
-            }
-            Err(_) => (),
         }
     }
 
@@ -209,12 +206,12 @@ mod tests {
         result
     }
 
-    // The public constructor and adaptation clamp the interval above zero.
     #[tokio::test(start_paused = true)]
     async fn zero_interval_disables_heartbeats() {
-        let mut heartbeat = Heartbeat { heartbeat_interval: Duration::ZERO, ..Heartbeat::new(Duration::from_secs(30), Duration::ZERO) };
+        let mut heartbeat = Heartbeat::new();
+        heartbeat.set_timeout(Duration::from_secs(1), Duration::from_secs(30));
         heartbeat.on_sent_at(PacketContent::EffectivePayload, Instant::now());
-        tokio::time::advance(Duration::from_secs(100)).await;
+        tokio::time::advance(Duration::from_secs(20)).await;
         assert!(poll(&mut heartbeat, 1, Waker::noop()).is_pending());
     }
 }

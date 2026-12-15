@@ -592,7 +592,7 @@ async fn server_handshake_path_receives_cid_after_initial_crypto_ack() {
                 paths.mpbuf_states.clone(),
                 paths.spaces.clone(),
                 paths.resenders.clone(),
-                ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+                ArcHeartbeat::new(),
                 paths.terminator.clone(),
                 paths.progress.clone(),
             ),
@@ -681,7 +681,7 @@ async fn handshake_packets_update_shared_idle_and_only_effective_payload_starts_
                     paths.mpbuf_states.clone(),
                     paths.spaces.clone(),
                     paths.resenders.clone(),
-                    ArcHeartbeat::new(Duration::from_secs(60), Duration::ZERO),
+                    ArcHeartbeat::new(),
                     paths.terminator.clone(),
                     paths.progress.clone(),
                 ),
@@ -722,6 +722,7 @@ async fn handshake_packets_update_shared_idle_and_only_effective_payload_starts_
             .unwrap();
             let start = Instant::now();
             receive_bytes(bytes, space, &paths, &path).await;
+            path.heartbeat.start(Duration::ZERO, Duration::from_secs(60));
             let closing_duration = path.cc.pto_base(Epoch::Data) * 3;
             let reason = paths.terminator.clone().await;
             assert!(matches!(reason, crate::Error::Quic(error) if error.reason() == "connection idle timeout"));

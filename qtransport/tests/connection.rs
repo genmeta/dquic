@@ -66,7 +66,7 @@ async fn owned_paths_track_validation_and_close_with_the_largest_pto() {
             Arc::new(HandshakeFacts::with_role(Role::Client)),
             paths.spaces.clone(),
             Default::default(),
-            ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+            ArcHeartbeat::new(),
             paths.terminator.clone(),
         ))
     });

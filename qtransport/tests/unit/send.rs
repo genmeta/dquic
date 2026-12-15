@@ -48,12 +48,13 @@ async fn inactive_paths_keep_acks_and_heartbeats_without_consuming_payload() {
                 paths.mpbuf_states.clone(),
                 paths.spaces.clone(),
                 paths.resenders.clone(),
-                ArcHeartbeat::new(Duration::from_secs(60), Duration::ZERO),
+                ArcHeartbeat::new(),
                 paths.terminator.clone(),
                 paths.progress.clone(),
             ),
         );
         path.validation.grant().unwrap();
+        path.heartbeat.start(Duration::ZERO, Duration::from_secs(60));
         path.disable();
         let space = paths.spaces.get(epoch).unwrap();
         for crypto in [&data.spaces.initial.crypto, &data.spaces.handshake.crypto, &data.spaces.data.crypto] {
@@ -128,7 +129,7 @@ async fn deactivation_cancels_unsubmitted_payload_and_keeps_it_for_reactivation(
             paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             paths.resenders.clone(),
-            ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+            ArcHeartbeat::new(),
             paths.terminator.clone(),
             paths.progress.clone(),
         ),
@@ -183,7 +184,7 @@ async fn retired_initial_is_discarded_before_polling_an_expired_pto() {
             paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             trackers.clone(),
-            ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+            ArcHeartbeat::new(),
             paths.terminator.clone(),
             paths.progress.clone(),
         ),
@@ -243,7 +244,7 @@ async fn collector_mixes_spaces_and_selected_crypto_advances() {
             paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             trackers.clone(),
-            ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+            ArcHeartbeat::new(),
             paths.terminator.clone(),
             paths.progress.clone(),
         ),
@@ -325,7 +326,7 @@ async fn crypto_is_not_rearmed_by_collection_or_selection() {
                         paths.mpbuf_states.clone(),
                         paths.spaces.clone(),
                         paths.resenders.clone(),
-                        ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+                        ArcHeartbeat::new(),
                         paths.terminator.clone(),
                         paths.progress.clone(),
                     ),
@@ -343,7 +344,7 @@ async fn crypto_is_not_rearmed_by_collection_or_selection() {
                         paths.mpbuf_states.clone(),
                         paths.spaces.clone(),
                         paths.resenders.clone(),
-                        ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+                        ArcHeartbeat::new(),
                         paths.terminator.clone(),
                         paths.progress.clone(),
                     ),
@@ -437,13 +438,14 @@ async fn closing_is_collected_before_failed_crypto_and_termination_leaves_no_dat
                 paths.mpbuf_states.clone(),
                 paths.spaces.clone(),
                 trackers.clone(),
-                ArcHeartbeat::new(Duration::from_secs(60), Duration::ZERO),
+                ArcHeartbeat::new(),
                 paths.terminator.clone(),
                 paths.progress.clone(),
             ),
         );
         path.validation.grant().unwrap();
         paths.progress.on_path_selected(&paths, &path);
+        path.heartbeat.start(Duration::ZERO, Duration::from_secs(60));
         path.heartbeat.on_rcvd_at(qbase::packet::PacketContent::EffectivePayload, tokio::time::Instant::now()).unwrap();
         tokio::time::advance(Duration::from_secs(20)).await;
         let error = QuicError::with_default_fty(ErrorKind::Internal, "TLS failed");
@@ -638,7 +640,7 @@ async fn publishing_prequeued_spaces_does_not_wake_paths_and_activation_resumes_
                 paths.mpbuf_states.clone(),
                 paths.spaces.clone(),
                 paths.resenders.clone(),
-                ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+                ArcHeartbeat::new(),
                 paths.terminator.clone(),
                 paths.progress.clone(),
             ),
@@ -652,7 +654,7 @@ async fn publishing_prequeued_spaces_does_not_wake_paths_and_activation_resumes_
                 paths.mpbuf_states.clone(),
                 paths.spaces.clone(),
                 paths.resenders.clone(),
-                ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+                ArcHeartbeat::new(),
                 paths.terminator.clone(),
                 paths.progress.clone(),
             ),
@@ -709,7 +711,7 @@ async fn existing_path_recovers_newly_installed_spaces() {
             paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             paths.resenders.clone(),
-            ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+            ArcHeartbeat::new(),
             paths.terminator.clone(),
             paths.progress.clone(),
         ),
@@ -775,7 +777,7 @@ async fn growing_assigns_the_selected_cid_before_releasing_or_creating_other_pat
                 paths.mpbuf_states.clone(),
                 paths.spaces.clone(),
                 paths.resenders.clone(),
-                ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+                ArcHeartbeat::new(),
                 paths.terminator.clone(),
                 paths.progress.clone(),
             ),
@@ -828,7 +830,7 @@ async fn mature_packets_wait_for_and_share_the_path_cid() {
             paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             paths.resenders.clone(),
-            ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+            ArcHeartbeat::new(),
             paths.terminator.clone(),
             paths.progress.clone(),
         ),
@@ -903,7 +905,7 @@ async fn mature_server_collects_its_three_spaces_and_one_rtt_close() {
             paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             paths.resenders.clone(),
-            ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+            ArcHeartbeat::new(),
             paths.terminator.clone(),
             paths.progress.clone(),
         ),
@@ -946,7 +948,7 @@ async fn mature_server_collects_its_three_spaces_and_one_rtt_close() {
             paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             paths.resenders.clone(),
-            ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+            ArcHeartbeat::new(),
             paths.terminator.clone(),
             paths.progress.clone(),
         ),
@@ -986,7 +988,7 @@ async fn mature_server_collects_its_three_spaces_and_one_rtt_close() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn heartbeat_wakes_the_collector_and_supplies_ping_in_each_space() {
+async fn heartbeat_wakes_the_collector_and_supplies_ping_only_after_confirmation() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use qbase::packet::PacketContent;
@@ -1014,7 +1016,7 @@ async fn heartbeat_wakes_the_collector_and_supplies_ping_in_each_space() {
                 paths.mpbuf_states.clone(),
                 paths.spaces.clone(),
                 paths.resenders.clone(),
-                ArcHeartbeat::new(Duration::from_secs(60), Duration::ZERO),
+                ArcHeartbeat::new(),
                 paths.terminator.clone(),
                 paths.progress.clone(),
             ),
@@ -1048,6 +1050,12 @@ async fn heartbeat_wakes_the_collector_and_supplies_ping_in_each_space() {
         let before = counter.0.load(Ordering::Relaxed);
         tokio::time::advance(Duration::from_secs(20)).await;
         tokio::task::yield_now().await;
+        if epoch != Epoch::Data {
+            assert_eq!(counter.0.load(Ordering::Relaxed), before);
+            assert!(poll_collect(&path, &mut datagrams, &mut frames, &mut cx).is_pending());
+            path.close();
+            continue;
+        }
         assert!(counter.0.load(Ordering::Relaxed) > before);
         let result = poll_collect(&path, &mut datagrams, &mut frames, &mut cx);
         assert!(matches!(result, Poll::Ready(Ok(1))), "{epoch:?}: {result:?}");
@@ -1075,7 +1083,7 @@ async fn trackers_follow_space_creation_and_retirement_in_epoch_order() {
                     paths.mpbuf_states.clone(),
                     paths.spaces.clone(),
                     paths.resenders.clone(),
-                    ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+                    ArcHeartbeat::new(),
                     paths.terminator.clone(),
                     paths.progress.clone(),
                 ),
@@ -1172,7 +1180,7 @@ async fn amplification_rearms_pto_when_credit_returns() {
                 paths.mpbuf_states.clone(),
                 paths.spaces.clone(),
                 paths.resenders.clone(),
-                ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+                ArcHeartbeat::new(),
                 paths.terminator.clone(),
                 paths.progress.clone(),
             ),
@@ -1262,7 +1270,7 @@ async fn ack_only_submission_leaves_credit_below_threshold_and_blocks_pto_withou
             paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             paths.resenders.clone(),
-            ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+            ArcHeartbeat::new(),
             paths.terminator.clone(),
             paths.progress.clone(),
         ),
@@ -1318,7 +1326,7 @@ async fn path_validation_respects_small_amplification_credit() {
                     paths.mpbuf_states.clone(),
                     paths.spaces.clone(),
                     paths.resenders.clone(),
-                    ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+                    ArcHeartbeat::new(),
                     paths.terminator.clone(),
                     paths.progress.clone(),
                 ),
@@ -1383,7 +1391,7 @@ async fn idle_and_amplification_blocked_collectors_wait_without_periodic_wakes()
                 paths.mpbuf_states.clone(),
                 paths.spaces.clone(),
                 paths.resenders.clone(),
-                ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+                ArcHeartbeat::new(),
                 paths.terminator.clone(),
                 paths.progress.clone(),
             ),
@@ -1439,7 +1447,7 @@ async fn sending_uses_its_budget_across_multiple_collections() {
             paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             paths.resenders.clone(),
-            ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+            ArcHeartbeat::new(),
             paths.terminator.clone(),
             paths.progress.clone(),
         ),
@@ -1494,7 +1502,7 @@ async fn termination_discards_collected_packets_after_space_retirement() {
             paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             paths.resenders.clone(),
-            ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+            ArcHeartbeat::new(),
             paths.terminator.clone(),
             paths.progress.clone(),
         ),
@@ -1549,7 +1557,7 @@ async fn collection_bounds_each_datagram_and_charges_envelopes_once() {
                     paths.mpbuf_states.clone(),
                     paths.spaces.clone(),
                     paths.resenders.clone(),
-                    ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+                    ArcHeartbeat::new(),
                     paths.terminator.clone(),
                     paths.progress.clone(),
                 ),
@@ -1604,7 +1612,7 @@ async fn deleting_a_path_recovers_its_unacknowledged_data_for_another_path() {
                 paths.mpbuf_states.clone(),
                 paths.spaces.clone(),
                 paths.resenders.clone(),
-                ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+                ArcHeartbeat::new(),
                 paths.terminator.clone(),
                 paths.progress.clone(),
             ),
@@ -1671,7 +1679,7 @@ async fn collection_reports_unanswered_probes_as_an_io_timeout() {
             paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             paths.resenders.clone(),
-            ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+            ArcHeartbeat::new(),
             paths.terminator.clone(),
             paths.progress.clone(),
         ),
@@ -1720,7 +1728,7 @@ async fn sending_commits_the_udp_prefix_and_recovers_only_the_failed_suffix() {
             paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             paths.resenders.clone(),
-            ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+            ArcHeartbeat::new(),
             paths.terminator.clone(),
             paths.progress.clone(),
         ),
@@ -1806,7 +1814,7 @@ async fn retired_path_rejects_collected_datagrams_before_udp_submission() {
             paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             paths.resenders.clone(),
-            ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+            ArcHeartbeat::new(),
             paths.terminator.clone(),
             paths.progress.clone(),
         ),
@@ -1863,7 +1871,7 @@ async fn submission_skips_retired_initial_and_accounts_live_handshake_and_path()
             paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             paths.resenders.clone(),
-            ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+            ArcHeartbeat::new(),
             paths.terminator.clone(),
             paths.progress.clone(),
         ),
@@ -1935,7 +1943,7 @@ async fn sender_transmits_with_the_old_cid_until_its_replacement_arrives() {
                 paths.mpbuf_states.clone(),
                 paths.spaces.clone(),
                 paths.resenders.clone(),
-                ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+                ArcHeartbeat::new(),
                 paths.terminator.clone(),
                 paths.progress.clone(),
             ),
@@ -2041,7 +2049,7 @@ async fn deleting_a_removed_path_unregisters_its_late_waiters_and_preserves_its_
                 paths.mpbuf_states.clone(),
                 paths.spaces.clone(),
                 paths.resenders.clone(),
-                ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+                ArcHeartbeat::new(),
                 paths.terminator.clone(),
                 paths.progress.clone(),
             ),
@@ -2281,7 +2289,7 @@ async fn handshake_paths_send_once_and_share_acknowledgements() {
                 paths.mpbuf_states.clone(),
                 paths.spaces.clone(),
                 paths.resenders.clone(),
-                ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+                ArcHeartbeat::new(),
                 paths.terminator.clone(),
                 paths.progress.clone(),
             ),
@@ -2352,7 +2360,7 @@ async fn handshake_bursts_continue_offsets_without_repeating_the_prefix() {
                 paths.mpbuf_states.clone(),
                 paths.spaces.clone(),
                 paths.resenders.clone(),
-                ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+                ArcHeartbeat::new(),
                 paths.terminator.clone(),
                 paths.progress.clone(),
             ),
@@ -2412,7 +2420,7 @@ async fn handshake_loss_requeues_only_the_reporting_path() {
                     paths.mpbuf_states.clone(),
                     paths.spaces.clone(),
                     paths.resenders.clone(),
-                    ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+                    ArcHeartbeat::new(),
                     paths.terminator.clone(),
                     paths.progress.clone(),
                 ),
@@ -2524,7 +2532,7 @@ async fn handshake_pto_retransmits_only_its_paths_crypto_before_and_after_select
                     paths.mpbuf_states.clone(),
                     paths.spaces.clone(),
                     paths.resenders.clone(),
-                    ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+                    ArcHeartbeat::new(),
                     paths.terminator.clone(),
                     paths.progress.clone(),
                 ),
@@ -2603,7 +2611,7 @@ async fn failed_burst_preparation_preserves_the_selected_paths_send_state() {
             paths.mpbuf_states.clone(),
             paths.spaces.clone(),
             paths.resenders.clone(),
-            ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+            ArcHeartbeat::new(),
             paths.terminator.clone(),
             paths.progress.clone(),
         ),
@@ -2653,7 +2661,7 @@ async fn refresh_waiting_for_upgrade_does_not_requeue_the_losing_path() {
                 paths.mpbuf_states.clone(),
                 paths.spaces.clone(),
                 paths.resenders.clone(),
-                ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+                ArcHeartbeat::new(),
                 paths.terminator.clone(),
                 paths.progress.clone(),
             ),

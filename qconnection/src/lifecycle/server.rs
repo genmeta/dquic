@@ -60,7 +60,7 @@ pub async fn server_growing(initial_space: Arc<InitialSpace>, rcvd_pkt: RcvdPack
             )
             .await;
     };
-    paths.update_max_idle_timeout(server.server_parameters.get::<std::time::Duration>(ParameterId::MaxIdleTimeout));
+    paths.idle_timer().set_local_timeout(server.server_parameters.get(ParameterId::MaxIdleTimeout), server.defer_idle_timeout);
     let (tls_ctx, client_parameters, server_parameters) =
         match server.spawn_connection_with(qtls::QuicVersion::V1, hello, scid, origin_dcid) {
             Ok(ready) => ready,
@@ -77,6 +77,7 @@ pub async fn server_growing(initial_space: Arc<InitialSpace>, rcvd_pkt: RcvdPack
             let client_scid = poll_fn(|cx| hs_dcid.poll_borrow(cx)).await.expect("handshake CID is available");
             hs_dcid.refresh();
             parameters.authenticate_cids(Requirements::require_client(client_scid))?;
+            paths.idle_timer().set_peer_timeout(parameters.negotiated_max_idle_timeout());
             let peer_ack_delay_exp = parameters.remote::<u64>(ParameterId::AckDelayExponent) as u32;
             hs_ack_delay_exp.store(peer_ack_delay_exp as u8, Ordering::Relaxed);
             cid_registry.local.set_limit(parameters.remote::<u64>(ParameterId::ActiveConnectionIdLimit))?;
@@ -110,7 +111,6 @@ pub async fn server_growing(initial_space: Arc<InitialSpace>, rcvd_pkt: RcvdPack
                 paths.mpbuf_states.clone(),
             ));
             let puncher = paths.puncher.clone();
-            paths.update_max_idle_timeout(parameters.negotiated_max_idle_timeout());
 
             for space in [&initial_space.space, &hs_space.0] {
                 let flight = tls_ctx.read_msg_at(space.epoch).await?;

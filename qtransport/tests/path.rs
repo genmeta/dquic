@@ -37,7 +37,7 @@ async fn activation_changes_wake_the_sender_without_retiring_the_path() {
         Arc::new(HandshakeFacts::with_role(Role::Client)),
         Default::default(),
         ArcIndexDeque::default(),
-        ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+        ArcHeartbeat::new(),
         Default::default(),
     );
     let counter = Arc::new(Counter(AtomicUsize::new(0)));
@@ -71,7 +71,7 @@ async fn handshake_events_stop_early_epoch_pto() {
         handshake.clone(),
         Default::default(),
         ArcIndexDeque::from(IndexDeque::with_capacity(3)),
-        ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+        ArcHeartbeat::new(),
         Default::default(),
     );
     path.validation.exempt().unwrap();
@@ -99,7 +99,7 @@ async fn repeatedly_polling_unlimited_credit_does_not_postpone_handshake_pto() {
         Arc::new(HandshakeFacts::with_role(Role::Client)),
         Default::default(),
         ArcIndexDeque::default(),
-        ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+        ArcHeartbeat::new(),
         Default::default(),
     );
     path.validation.exempt().unwrap();
@@ -120,7 +120,7 @@ async fn cancelling_shared_validation_retires_the_path() {
         Arc::new(HandshakeFacts::with_role(Role::Server)),
         Default::default(),
         ArcIndexDeque::default(),
-        ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+        ArcHeartbeat::new(),
         Default::default(),
     );
     assert!(path.validation.credit().is_ok());
@@ -145,7 +145,7 @@ async fn validation_registers_only_when_both_sources_are_empty() {
                 Arc::new(HandshakeFacts::with_role(Role::Server)),
                 Default::default(),
                 ArcIndexDeque::default(),
-                ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+                ArcHeartbeat::new(),
                 Default::default(),
             );
             if queued {
@@ -182,7 +182,7 @@ async fn every_duplicate_challenge_is_packaged_as_a_response() {
         Arc::new(HandshakeFacts::with_role(Role::Server)),
         Default::default(),
         ArcIndexDeque::default(),
-        ArcHeartbeat::new(Duration::ZERO, Duration::ZERO),
+        ArcHeartbeat::new(),
         Default::default(),
     );
     for _ in 0..10 {

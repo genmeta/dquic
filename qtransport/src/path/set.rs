@@ -48,8 +48,6 @@ pub struct Paths {
     pub puncher: ArcPuncher,
     pub terminator: ArcTerminator,
     idle_timer: ArcIdleTimer,
-    max_idle_timeout: Mutex<Duration>,
-    defer_idle_timeout: Duration,
     failed_opened: AtomicU64,
 }
 
@@ -60,11 +58,8 @@ impl Paths {
         mpbuf_states: ArcMultiBufMap,
         cid_registry: CidRegistry,
         reliable_frames: ArcReliableFrames,
-        max_idle_timeout: Duration,
-        defer_idle_timeout: Duration,
     ) -> Arc<Self> {
         let role = facts.role();
-        let idle = ArcIdleTimer::new(max_idle_timeout);
         let mut loss_resender = IndexDeque::<Arc<dyn qcongestion::Resend>, 2>::with_capacity(3);
         loss_resender.push_back(initial_space.clone()).expect("Initial epoch");
         let terminator = ArcTerminator::no_error();
@@ -93,9 +88,7 @@ impl Paths {
             cid_registry,
             puncher,
             terminator: terminator.clone(),
-            idle_timer: idle,
-            max_idle_timeout: Mutex::new(max_idle_timeout),
-            defer_idle_timeout,
+            idle_timer: ArcIdleTimer::new(),
             failed_opened: AtomicU64::new(0),
         });
         tokio::spawn({
@@ -218,7 +211,7 @@ impl Paths {
             self.mpbuf_states.clone(),
             self.spaces.clone(),
             self.resenders.clone(),
-            ArcHeartbeat::new(self.defer_idle_timeout, *self.max_idle_timeout.lock().unwrap()),
+            ArcHeartbeat::new(),
             self.terminator.clone(),
             self.progress.clone(),
         ));
@@ -227,6 +220,8 @@ impl Paths {
         }
         self.validations.insert(pathway, path.validation.clone());
         if confirmed {
+            let (max_idle_timeout, defer_idle_timeout) = self.idle_timer.heartbeat_config();
+            path.heartbeat.start(max_idle_timeout, defer_idle_timeout);
             self.spawn_validation(&path);
         }
 
@@ -254,21 +249,6 @@ impl Paths {
 
     pub fn idle_timer(&self) -> ArcIdleTimer {
         self.idle_timer.clone()
-    }
-
-    pub fn update_max_idle_timeout(&self, timeout: Duration) {
-        // Parameters use MAX for disabled expiry; IdleTimer uses ZERO.
-        let timeout = if timeout == Duration::MAX {
-            Duration::ZERO
-        } else {
-            timeout
-        };
-        let entries = self.entries.lock().unwrap();
-        *self.max_idle_timeout.lock().unwrap() = timeout;
-        self.idle_timer.update_max_idle_timeout(timeout);
-        for path in entries.values() {
-            path.heartbeat.revise_max_idle_timeout(timeout);
-        }
     }
 
     pub fn closing_pto(&self) -> Duration {

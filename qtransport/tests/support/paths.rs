@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use qbase::{cid::ConnectionId, handshake::HandshakeFacts};
 use qtransport::{
@@ -41,7 +41,7 @@ pub(crate) fn paths(data_space: &Arc<DataSpace>, role: Role) -> Arc<Paths> {
         Role::Client => ArcRemoteCids::client(odcid, reliable.clone()),
         Role::Server => ArcRemoteCids::server(odcid, reliable.clone()),
     };
-    let paths = Paths::new(initial, facts, mpbuf_states, CidRegistry::new(local, remote), reliable, Duration::ZERO, Duration::ZERO);
+    let paths = Paths::new(initial, facts, mpbuf_states, CidRegistry::new(local, remote), reliable);
     paths.progress.install_data(data_space.clone());
     paths.terminator.register(Arc::new(data_space.streams.clone()));
     paths

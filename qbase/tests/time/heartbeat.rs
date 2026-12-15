@@ -43,8 +43,40 @@ fn poll(heartbeat: &mut impl for<'b> Package<bytes::buf::Limit<&'b mut BytesMut>
 }
 
 #[tokio::test(start_paused = true)]
+async fn interval_is_one_third_of_timeout_clamped_to_one_to_twenty_seconds() {
+    for (timeout, interval) in [(0, 20), (2, 1), (12, 4), (120, 20)] {
+        let mut heartbeat = Heartbeat::new();
+        heartbeat.set_timeout(Duration::from_secs(timeout), Duration::from_secs(60));
+        heartbeat.on_rcvd_at(PacketContent::EffectivePayload, Instant::now());
+        assert_eq!(heartbeat.time_to_heartbeat(), Duration::from_secs(interval));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_starting_a_live_heartbeat_with_a_nonzero_window_spawns_a_task() {
+    let metrics = tokio::runtime::Handle::current().metrics();
+    let before = metrics.num_alive_tasks();
+    let mut heartbeat = ArcHeartbeat::new();
+    assert_eq!(metrics.num_alive_tasks(), before);
+    heartbeat.start(Duration::from_secs(12), Duration::ZERO);
+    heartbeat.start(Duration::from_secs(1), Duration::from_secs(60));
+    assert_eq!(metrics.num_alive_tasks(), before);
+    heartbeat.on_rcvd_at(PacketContent::EffectivePayload, Instant::now()).unwrap();
+    tokio::time::advance(Duration::from_secs(4)).await;
+    assert!(poll(&mut heartbeat, 1, Waker::noop()).is_pending());
+    heartbeat.start(Duration::from_secs(12), Duration::from_secs(60));
+    heartbeat.start(Duration::from_secs(12), Duration::from_secs(60));
+    assert_eq!(metrics.num_alive_tasks(), before + 1);
+    assert_eq!(poll(&mut heartbeat, 1, Waker::noop()), Poll::Ready(1));
+    heartbeat.stop();
+    tokio::task::yield_now().await;
+    heartbeat.start(Duration::from_secs(12), Duration::from_secs(60));
+    assert_eq!(metrics.num_alive_tasks(), before);
+}
+
+#[tokio::test(start_paused = true)]
 async fn background_rechecks_activity_and_wakes_only_the_current_sender() {
-    let mut heartbeat = ArcHeartbeat::new(Duration::from_secs(60), Duration::from_secs(10));
+    let mut heartbeat = ArcHeartbeat::new();
     heartbeat.on_sent_at(PacketContent::EffectivePayload, Instant::now()).unwrap();
     let old = Arc::new(WakeCount::default());
     let current = Arc::new(WakeCount::default());
@@ -52,6 +84,7 @@ async fn background_rechecks_activity_and_wakes_only_the_current_sender() {
     let current_waker = Waker::from(current.clone());
     assert!(poll(&mut heartbeat, 1, &old_waker).is_pending());
     assert!(poll(&mut heartbeat, 1, &current_waker).is_pending());
+    heartbeat.start(Duration::from_secs(60), Duration::from_secs(60));
     tokio::task::yield_now().await;
     tokio::time::advance(DEFAULT_HEARTBEAT_INTERVAL / 2).await;
     heartbeat.on_rcvd_at(PacketContent::EffectivePayload, Instant::now()).unwrap();
@@ -75,8 +108,8 @@ async fn background_rechecks_activity_and_wakes_only_the_current_sender() {
 }
 
 fn heartbeat(defer: u64, interval: u64) -> Heartbeat {
-    let mut heartbeat = Heartbeat::new(Duration::from_secs(defer), Duration::ZERO);
-    heartbeat.revise_max_idle_timeout(Duration::from_secs(interval * 3));
+    let mut heartbeat = Heartbeat::new();
+    heartbeat.set_timeout(Duration::from_secs(interval * 3), Duration::from_secs(defer));
     heartbeat
 }
 
@@ -91,31 +124,18 @@ async fn path_validation_starts_and_extends_heartbeat() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn revising_idle_timeout_only_wakes_when_the_interval_shortens() {
-    let mut heartbeat = heartbeat(60, 10);
+async fn setting_timeouts_preserves_activity_recorded_during_the_handshake() {
+    let mut heartbeat = Heartbeat::new();
     heartbeat.on_sent_at(PacketContent::EffectivePayload, Instant::now());
-    let wakes = Arc::new(WakeCount::default());
-    let waker = Waker::from(wakes.clone());
-    assert!(poll(&mut heartbeat, 1, &waker).is_pending());
+    tokio::time::advance(Duration::from_secs(3)).await;
+    assert!(poll(&mut heartbeat, 1, Waker::noop()).is_pending());
 
-    for timeout in [Duration::ZERO, Duration::from_secs(30), Duration::from_secs(60)] {
-        heartbeat.revise_max_idle_timeout(timeout);
-        assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
-        assert_eq!(heartbeat.time_to_heartbeat(), Duration::from_secs(10));
-    }
-    heartbeat.revise_max_idle_timeout(Duration::from_secs(15));
-    assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
-    assert_eq!(heartbeat.time_to_heartbeat(), Duration::from_secs(5));
-
-    assert!(poll(&mut heartbeat, 1, &waker).is_pending());
-    heartbeat.revise_max_idle_timeout(Duration::from_secs(2));
-    assert_eq!(wakes.0.load(Ordering::Relaxed), 2);
+    heartbeat.set_timeout(Duration::from_secs(12), Duration::from_secs(7));
     assert_eq!(heartbeat.time_to_heartbeat(), Duration::from_secs(1));
-    assert!(poll(&mut heartbeat, 1, &waker).is_pending());
-    heartbeat.revise_max_idle_timeout(Duration::from_secs(1));
-    assert_eq!(wakes.0.load(Ordering::Relaxed), 2);
     tokio::time::advance(Duration::from_secs(1)).await;
-    assert_eq!(poll(&mut heartbeat, 1, &waker), Poll::Ready(1));
+    assert_eq!(poll(&mut heartbeat, 1, Waker::noop()), Poll::Ready(1));
+    tokio::time::advance(Duration::from_secs(4)).await;
+    assert!(poll(&mut heartbeat, 1, Waker::noop()).is_pending());
 }
 
 #[tokio::test(start_paused = true)]
@@ -185,7 +205,8 @@ async fn zero_durations_disable_heartbeats() {
 
 #[tokio::test(start_paused = true)]
 async fn cancellation_is_permanent_and_the_task_stops_after_its_sleep() {
-    let mut heartbeat = ArcHeartbeat::new(Duration::from_secs(30), Duration::from_secs(10));
+    let mut heartbeat = ArcHeartbeat::new();
+    heartbeat.start(Duration::from_secs(60), Duration::from_secs(30));
     heartbeat.on_sent_at(PacketContent::EffectivePayload, Instant::now()).unwrap();
     let metrics = tokio::runtime::Handle::current().metrics();
     tokio::task::yield_now().await;

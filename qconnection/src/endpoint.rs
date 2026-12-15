@@ -30,6 +30,7 @@ pub struct QuicEndpoint {
     alpn: Vec<Vec<u8>>,
     client_parameters: ClientParameters,
     server_parameters: ServerParameters,
+    defer_idle_timeout: Duration,
     keylog: bool,
 }
 
@@ -70,6 +71,7 @@ impl QuicEndpoint {
             alpn: vec![b"h3".to_vec()],
             client_parameters: ClientParameters::default(),
             server_parameters: ServerParameters::default(),
+            defer_idle_timeout: Duration::from_secs(60),
             keylog: false,
         }
     }
@@ -81,6 +83,13 @@ impl QuicEndpoint {
     /// Sets ALPN protocols in preference order for subsequent connect and listen calls.
     pub fn set_alpn(&mut self, alpn: Vec<Vec<u8>>) {
         self.alpn = alpn;
+    }
+
+    /// Sets how long each path sends keep-alive PINGs after payload activity.
+    /// Applies to subsequent connect and listen calls. Defaults to 60 seconds.
+    /// Use `Duration::ZERO` to disable keep-alive without changing the idle timeout.
+    pub fn keep_alive(&mut self, duration: Duration) {
+        self.defer_idle_timeout = duration;
     }
 
     /// Enable NSS key logging to SSLKEYLOGFILE for subsequent connect and listen calls.
@@ -113,7 +122,13 @@ impl QuicEndpoint {
         let tls_server = self.tls_server(identity)?;
         ServerRegistry::global().insert(
             identity.name().to_owned(),
-            Server { tls_server, server_parameters: self.server_parameters.clone(), scopes: scopes.into(), accept_cb: Arc::new(accept_cb) },
+            Server {
+                tls_server,
+                server_parameters: self.server_parameters.clone(),
+                defer_idle_timeout: self.defer_idle_timeout,
+                scopes: scopes.into(),
+                accept_cb: Arc::new(accept_cb),
+            },
         );
         Ok(())
     }
@@ -181,9 +196,8 @@ impl QuicEndpoint {
             mpbuf_states,
             CidRegistry::new(local_cids, ArcRemoteCids::client(origin_dcid, reliable_frames.clone())),
             reliable_frames,
-            client_params.get::<Duration>(ParameterId::MaxIdleTimeout),
-            Duration::ZERO,
         );
+        paths.idle_timer().set_local_timeout(client_params.get(ParameterId::MaxIdleTimeout), self.defer_idle_timeout);
         let token = ArcTokenRegistry::with_sink(tls_name, Arc::new(NoopTokenRegistry));
         let (deliver, connected) = oneshot::channel();
         let (claim, claimed) = oneshot::channel::<()>();
@@ -238,6 +252,7 @@ pub type AcceptCallback = dyn Fn(Accepted) + Send + Sync;
 pub struct Server {
     pub tls_server: qtls::TlsServer,
     pub server_parameters: ServerParameters,
+    pub defer_idle_timeout: Duration,
     pub scopes: Scopes,
     pub accept_cb: Arc<AcceptCallback>,
 }
@@ -301,8 +316,6 @@ impl ServerRegistry {
                     mpbuf_states,
                     CidRegistry::new(local_cids, ArcRemoteCids::server(client_scid, reliable_frames.clone())),
                     reliable_frames,
-                    Duration::ZERO,
-                    Duration::ZERO,
                 );
                 // Other receivers may already have filled the published inbox.
                 // Drive the connection even if this particular Initial is dropped.

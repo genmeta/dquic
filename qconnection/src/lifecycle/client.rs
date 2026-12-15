@@ -87,6 +87,7 @@ pub async fn client_growing(
             let parameters =
                 ArcParameters::new(Role::Client, Arc::new(client_params), Arc::new(tls_context.read_server_parameters().await?));
             parameters.authenticate_cids(Requirements::require_server(server_scid, odcid))?;
+            paths.idle_timer().set_peer_timeout(parameters.negotiated_max_idle_timeout());
             let peer_ack_delay_exp = parameters.remote::<u64>(ParameterId::AckDelayExponent) as u32;
             hs_ack_delay_exp.store(peer_ack_delay_exp as u8, Ordering::Relaxed);
             cid_registry.local.set_limit(parameters.remote::<u64>(ParameterId::ActiveConnectionIdLimit))?;
@@ -108,7 +109,6 @@ pub async fn client_growing(
             ));
             progress.install_data(data_space.clone());
             let puncher = paths.puncher.clone();
-            paths.update_max_idle_timeout(parameters.negotiated_max_idle_timeout());
 
             let hs_done = ArcHandshakeDone::new_client();
             tokio::spawn(receive_1rtt_pkt_and_deliver_frames(

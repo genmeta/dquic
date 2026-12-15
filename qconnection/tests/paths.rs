@@ -58,6 +58,7 @@ async fn paths_have_independent_heartbeats_and_retirement_cancels_only_one() {
     use tokio::time::Instant;
 
     let paths = paths_with_timeouts(Role::Server, Duration::from_secs(60), Duration::from_secs(60));
+    paths.progress.facts().on_handshake_done();
     let first = paths.add_path(pathway(30002));
     let second = paths.add_path(pathway(30003));
     first.heartbeat.on_rcvd_at(PacketContent::EffectivePayload, Instant::now()).unwrap();
@@ -68,6 +69,47 @@ async fn paths_have_independent_heartbeats_and_retirement_cancels_only_one() {
     assert!(first.heartbeat.on_rcvd_at(PacketContent::EffectivePayload, Instant::now()).is_err());
     assert!(second.heartbeat.on_rcvd_at(PacketContent::EffectivePayload, Instant::now()).is_ok());
     common::retire_all(&paths);
+}
+
+#[tokio::test(start_paused = true)]
+async fn heartbeats_wait_for_confirmation_and_use_the_negotiated_timeout_on_all_paths() {
+    use qbase::packet::PacketContent;
+    use tokio::time::Instant;
+
+    let [_, server] = common::spaces::pair();
+    let paths = &server.paths;
+    let first = paths.add_path(pathway(30002));
+    paths.idle_timer().set_local_timeout(Duration::from_secs(60), Duration::from_secs(60));
+    paths.idle_timer().set_peer_timeout(Duration::from_secs(12));
+    first.heartbeat.on_rcvd_at(PacketContent::EffectivePayload, Instant::now()).unwrap();
+    tokio::time::advance(Duration::from_secs(4)).await;
+    assert!(!common::take_heartbeat(&first));
+
+    paths.progress.install_handshake(server.spaces.handshake.clone());
+    paths.progress.install_data(server.spaces.data.clone());
+    first.heartbeat.on_rcvd_at(PacketContent::EffectivePayload, Instant::now()).unwrap();
+    paths.progress.on_handshake_done(paths);
+    let second = paths.add_path(pathway(30003));
+    second.heartbeat.on_rcvd_at(PacketContent::EffectivePayload, Instant::now()).unwrap();
+    assert!(!common::take_heartbeat(&first));
+    assert!(!common::take_heartbeat(&second));
+    tokio::time::advance(Duration::from_secs(4)).await;
+    assert!(common::take_heartbeat(&first));
+    assert!(common::take_heartbeat(&second));
+    common::retire_all(paths);
+}
+
+#[tokio::test(start_paused = true)]
+async fn disabled_keep_alive_or_a_one_second_timeout_suppresses_pings() {
+    for (max, defer) in [(60, 0), (1, 60)] {
+        let paths = paths_with_timeouts(Role::Server, Duration::from_secs(max), Duration::from_secs(defer));
+        paths.progress.facts().on_handshake_done();
+        let path = paths.add_path(pathway(30002));
+        path.heartbeat.on_rcvd_at(qbase::packet::PacketContent::EffectivePayload, tokio::time::Instant::now()).unwrap();
+        tokio::time::advance(Duration::from_secs(20)).await;
+        assert!(!common::take_heartbeat(&path));
+        common::retire_all(&paths);
+    }
 }
 
 #[tokio::test(start_paused = true)]

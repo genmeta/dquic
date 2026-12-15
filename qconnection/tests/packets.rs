@@ -104,9 +104,8 @@ async fn client_waits_for_keys_before_creating_handshake_space() {
             qconnection::ArcRemoteCids::client(ConnectionId::from_slice(b"original"), reliable_frames.clone()),
         ),
         reliable_frames,
-        Duration::from_secs(5),
-        Duration::ZERO,
     );
+    paths.idle_timer().set_local_timeout(Duration::from_secs(5), Duration::ZERO);
     let (endpoint, _) = common::endpoints(false);
     let tls = TlsContext::client(&endpoint, "localhost".try_into().unwrap(), &parameters).unwrap();
 
@@ -186,9 +185,8 @@ async fn close_at_client_stage(wait: ClientWait) {
             qconnection::ArcRemoteCids::client(ConnectionId::from_slice(b"original"), reliable_frames.clone()),
         ),
         reliable_frames,
-        Duration::from_secs(5),
-        Duration::ZERO,
     );
+    paths.idle_timer().set_local_timeout(Duration::from_secs(5), Duration::ZERO);
 
     let socket = Arc::new(qprotocol::UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap());
     let local = EndpointAddr::direct(socket.address());

@@ -43,6 +43,8 @@
 会请求连接关闭；客户端生命周期停止解析并按现有 Closing/Draining 流程清理路径和 CID。连接交付后
 由连接句柄管理生命周期，包括匿名连接。
 
+`QuicEndpoint::keep_alive(duration)` 设置每条路径在有效活动后发送保活 PING 的时长，默认 60 秒。设置 `Duration::ZERO` 可关闭主动保活。配置对后续的 `connect` 和 `listen` 生效。客户端和服务端默认都宣告 60 秒的 `max_idle_timeout`。
+
 ### 本地多流文件传输测试
 
 在 IPv4 loopback 上建立一条 QUIC 连接，同时打开 1024 条双向流，每条流从客户端
@@ -87,7 +89,11 @@ Endpoint 列表与 NAT 分类独立，outer 就绪即可用于普通通信。握
 
 客户端调用者准备 TLS context、本地参数、Initial keys 和 `Paths`，向 Router 注册 SCID，并通过 `Paths::add_path` 添加可用路径。`client_growing` 接收同一份 `Paths`。服务端收到第一条 Initial 后创建 `Paths` 并添加来源路径；原始 DCID 仍由 listener 通过同一 Router 注册，listener 保留其 entry 至成长协程退出。
 
-`Paths::new(initial_space, facts, mpbuf_states, cid_registry, reliable_frames, max_idle_timeout, defer_idle_timeout)` 创建连接共享的 `ArcIdleTimer`，并启动等待 `timeout().await` 的任务；超时通过 `close_reason` 进入已有关闭流程。各空间成功收发的所有包都通知该计时器，包括 ACK-only 和 PING。每条路径单独持有 `ArcHeartbeat`，接收真实的 `PacketContent`，并作为 `Package` 参与 Initial、Handshake 和 Data 组包；只有有效载荷更新其活动计时。参数协商后更新连接超时和已有路径的心跳间隔，新路径使用更新后的配置。关闭连接时取消空闲计时和心跳，路径退休时取消该路径的心跳。
+`Paths::new` 创建连接共享的 `ArcIdleTimer`。客户端在首次发包前、服务端在根据 SNI 选定端点后，调用 `set_local_timeout` 设置本端空闲超时和保活时长。双方校验对端的连接 ID 后，调用 `set_peer_timeout` 应用协商后的空闲超时，保留本端保活时长和已有活动记录。
+
+任一路径成功接收并处理包都会重置连接空闲计时，包括 ACK-only 和 PING。本端首次发送 ack-eliciting 包以及每次收包后首次发送 ack-eliciting 包也会重置计时。发送纯 ACK 不影响计时。
+
+每条路径的 `ArcHeartbeat` 独立记录有效活动，ACK-only 和 PING 不会延长保活窗口。握手确认时，已有路径调用 `ArcHeartbeat::start`，使用本端配置的保活时长。服务端此时已根据 SNI 选定监听端点。之后新增的路径在创建时启动心跳。心跳间隔默认 20 秒，按协商超时的三分之一缩短，最短 1 秒。非零超时不超过 1 秒时不启动心跳。路径退休时停止自己的心跳，连接关闭时取消空闲计时和全部心跳。
 
 客户端和服务端都在创建连接任务时，将成长协程与 `recv::tick(paths.clone())` 放进同一个 `tokio::join!`。直接使用底层成长协程的调用者也需要这样接线；取消连接任务会同时取消 tick。
 
@@ -106,8 +112,8 @@ let initial_space = Arc::new(InitialSpace::new(
 ));
 let paths = qconnection::Paths::new(
     initial_space.clone(), facts, mpbuf_states, cid_registry, reliable_frames,
-    max_idle_timeout, defer_idle_timeout,
 );
+paths.idle_timer().set_local_timeout(max_idle_timeout, defer_idle_timeout);
 
 paths.add_path(pathway);
 let tick = qconnection::recv::tick(paths.clone());
