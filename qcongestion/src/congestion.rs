@@ -336,23 +336,20 @@ impl CongestionController {
             } else {
                 self.send_ack_eliciting_packet(Epoch::Initial, 1);
             }
-        } else {
-            // PTO. Send new data if available, else retransmit old data.
-            // If neither is available, send a single PING frame.
-            if let Some((_, epoch)) = self.get_pto_time_and_epoch() {
-                if epoch != Epoch::Data {
-                    let tracker = self.resenders.read_guard().get(epoch as u64).cloned();
-                    if let Some(tracker) = tracker {
-                        // Probe this path's handshake flight without declaring it lost in CC.
-                        let mut pns = self.packet_spaces[epoch]
-                            .sent_packets
-                            .iter()
-                            .filter(|packet| packet.state == State::Inflight && packet.ack_eliciting)
-                            .map(|packet| packet.packet_number);
-                        tracker.resend(PacketLostTrigger::PtoExpired, &mut pns);
-                    }
-                }
+        } else if let Some((_, epoch)) = self.get_pto_time_and_epoch() {
+            if epoch == Epoch::Data {
                 self.send_ack_eliciting_packet(epoch, 1);
+            } else if !self.packet_spaces[Epoch::Initial].no_ack_eliciting_in_flight()
+                && !self.packet_spaces[Epoch::Handshake].no_ack_eliciting_in_flight()
+            {
+                // RFC 9002 §6.2.4: coalesce both spaces. The client may still need
+                // ServerHello in Initial to decrypt the Handshake packet.
+                self.send_ack_eliciting_packet(Epoch::Initial, 1);
+                self.send_ack_eliciting_packet(Epoch::Handshake, 1);
+            } else {
+                // After a lost probe, use both datagrams for the remaining space.
+                let repeat = self.pto_count > 0 && self.need_send_ack_eliciting(epoch) == 0;
+                self.send_ack_eliciting_packet(epoch, if repeat { 2 } else { 1 });
             }
         }
 
@@ -568,6 +565,22 @@ impl CongestionController {
         }
         if self.loss_detection_timer.is_some_and(|t| t <= Instant::now()) {
             self.on_loss_detection_timeout(peer_validated);
+        }
+        // Requeue CRYPTO for each probe datagram, including the copy just sent
+        // by the first probe. The original packets stay in flight in CC.
+        for epoch in [Epoch::Initial, Epoch::Handshake] {
+            if self.need_send_ack_eliciting(epoch) == 0 {
+                continue;
+            }
+            let tracker = self.resenders.read_guard().get(epoch as u64).cloned();
+            if let Some(tracker) = tracker {
+                let mut pns = self.packet_spaces[epoch]
+                    .sent_packets
+                    .iter()
+                    .filter(|packet| packet.state == State::Inflight && packet.ack_eliciting)
+                    .map(|packet| packet.packet_number);
+                tracker.resend(PacketLostTrigger::PtoExpired, &mut pns);
+            }
         }
         if self.pto_count > MAX_PTO_COUNT && self.pto_since.is_some_and(|since| since.elapsed() >= MIN_PTO_TIMEOUT) {
             return Err(io::Error::new(io::ErrorKind::TimedOut, format!("loss recovery timed out after {} PTOs", self.pto_count)));
