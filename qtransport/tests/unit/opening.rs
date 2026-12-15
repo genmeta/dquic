@@ -136,13 +136,13 @@ async fn authentication_budget_spans_levels_paths_and_generations_and_stops_queu
                 let (tx, rx) = tokio::sync::mpsc::channel(1);
                 tx.try_send((CipherPacket::new(header, packet.bytes, packet.offset, credit), link.into(), link)).unwrap();
                 drop(tx);
-                crate::receiving::recv_ih_pkt_and_deliver_frames((rx, None), space, paths.clone()).await;
+                crate::receiving::recv_ih_pkt_and_deliver_frames((rx, Arc::new(3.into()), None), space, paths.clone()).await;
             }
             DataHeader::Long(qbase::packet::long::DataHeader::Handshake(header)) => {
                 let (tx, rx) = tokio::sync::mpsc::channel(1);
                 tx.try_send((CipherPacket::new(header, packet.bytes, packet.offset, credit), link.into(), link)).unwrap();
                 drop(tx);
-                crate::receiving::recv_ih_pkt_and_deliver_frames((rx, None), space, paths.clone()).await;
+                crate::receiving::recv_ih_pkt_and_deliver_frames((rx, Arc::new(3.into()), None), space, paths.clone()).await;
             }
             _ => panic!(),
         }

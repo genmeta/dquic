@@ -39,7 +39,7 @@ impl Encoder {
 
 pub(super) fn decode(mut bytes: BytesMut) -> Vec<Frame<bytes::Bytes>> {
     assert!(bytes.starts_with(PROBE));
-    FrameReader::new(bytes.split_off(PROBE.len()).freeze(), Type::Short(0.into())).map(|frame| frame.unwrap().0).collect()
+    FrameReader::new(bytes.split_off(PROBE.len()).freeze(), Type::Short(0.into()), 3).map(|frame| frame.unwrap().0).collect()
 }
 
 impl PunchPacketEncoder for Encoder {

@@ -85,13 +85,13 @@ pub(super) async fn receive_bytes(bytes: BytesMut, space: Arc<Space<ArcKeys>>, p
             let (tx, rx) = tokio::sync::mpsc::channel(1);
             tx.try_send((CipherPacket::new(header, packet.bytes, packet.offset, credit), path.pathway, link)).unwrap();
             drop(tx);
-            recv_ih_pkt_and_deliver_frames((rx, None), space, paths.clone()).await;
+            recv_ih_pkt_and_deliver_frames((rx, Arc::new(3.into()), None), space, paths.clone()).await;
         }
         DataHeader::Long(long::DataHeader::Handshake(header)) => {
             let (tx, rx) = tokio::sync::mpsc::channel(1);
             tx.try_send((CipherPacket::new(header, packet.bytes, packet.offset, credit), path.pathway, link)).unwrap();
             drop(tx);
-            recv_ih_pkt_and_deliver_frames((rx, None), space, paths.clone()).await;
+            recv_ih_pkt_and_deliver_frames((rx, Arc::new(3.into()), None), space, paths.clone()).await;
         }
         _ => panic!(),
     }
@@ -108,6 +108,89 @@ fn paths(role: Role) -> (Arc<Paths>, Arc<Path>, Arc<Path>) {
     let first = paths.add_path(Pathway::new(local, EndpointAddr::direct("127.0.0.1:30002".parse().unwrap())));
     let second = paths.add_path(Pathway::new(local, EndpointAddr::direct("127.0.0.1:30003".parse().unwrap())));
     (paths, first, second)
+}
+
+#[tokio::test(start_paused = true)]
+async fn initial_receiver_picks_up_peer_ack_delay_exponent_between_packets() {
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    use qbase::packet::{GetType, assemble::Metadata};
+    use qcongestion::Transport as _;
+
+    let (paths, path, reference) = paths(Role::Client);
+    let space = crate::common::initial_space(&paths.spaces);
+    let (inbox, packets) = qtransport::packet::channel::new();
+    let exponent = Arc::new(AtomicU8::new(3));
+    let mut recv = std::pin::pin!(recv_ih_pkt_and_deliver_frames((packets.initial, exponent.clone(), None), space.clone(), paths.clone()));
+    let link = Link::new("127.0.0.1:30001".parse().unwrap(), "127.0.0.1:30002".parse().unwrap());
+    let header =
+        || LongHeaderBuilder::with_cid(ConnectionId::from_slice(b"localcid"), ConnectionId::from_slice(b"peercid0")).initial(vec![]);
+    let journal = ArcSentJournal::default();
+
+    // Establish min_rtt, then compare the same wire delay before and after the peer advertises 0.
+    for (exp, elapsed_ms, encoded, micros) in [(3, 10, 0, 0), (3, 20, 1000, 8000), (0, 20, 1000, 1000)] {
+        exponent.store(exp, Ordering::Relaxed);
+        let pn = space.next_pn().0;
+        space.sent_journal.on_sealed(pn, None, 1200, Metadata::new(header().get_type()), []);
+        space.on_sent(pn, true, Duration::from_secs(1), Duration::from_secs(3));
+        for p in [&path, &reference] {
+            p.cc.on_pkt_sent(Epoch::Initial, pn, true, 1200, true, None);
+        }
+        tokio::time::advance(Duration::from_millis(elapsed_ms)).await;
+        let ack = |delay: u32| AckFrame::new(pn.try_into().unwrap(), delay.into(), 0u32.into(), vec![], None);
+        let bytes = seal(header(), &keys(true).sealing, &journal, [&mut ack(encoded)]).unwrap();
+        let packet = PacketReader::new(bytes, 8).next().unwrap().unwrap();
+        assert!(inbox.try_send(packet, path.pathway, link, 1200));
+        assert!(futures::poll!(&mut recv).is_pending());
+        reference.cc.on_ack_rcvd(Epoch::Initial, &ack(micros));
+        assert_eq!(path.cc.pto_base(Epoch::Initial), reference.cc.pto_base(Epoch::Initial));
+    }
+    paths.retire_all();
+}
+
+#[tokio::test(start_paused = true)]
+async fn handshake_ack_delay_includes_time_waiting_for_keys() {
+    use std::task::{Context, Waker};
+
+    use qbase::{
+        frame::{Frame, FrameReader},
+        packet::{GetType, Package, PacketBuffer},
+    };
+    use qcongestion::Transport as _;
+
+    let (inbox, packets) = qtransport::packet::channel::new();
+    let link = Link::new("127.0.0.1:30001".parse().unwrap(), "127.0.0.1:30002".parse().unwrap());
+    let header = LongHeaderBuilder::with_cid(ConnectionId::from_slice(b"localcid"), ConnectionId::from_slice(b"peercid0")).handshake();
+    let ty = header.get_type();
+    let bytes = seal(header, &keys(true).sealing, &ArcSentJournal::default(), [&mut PingFrame]).unwrap();
+    let packet = PacketReader::new(bytes, 8).next().unwrap().unwrap();
+    assert!(inbox.try_send(packet, link.into(), link, 1200));
+    drop(inbox);
+
+    tokio::time::advance(Duration::from_millis(2200)).await;
+    let (paths, path, _) = paths(Role::Client);
+    let space = Arc::new(HandshakeSpace::new(
+        Default::default(),
+        ArcKeys::new(Arc::new(keys(false))),
+        paths.progress.facts(),
+        paths.mpbuf_states.clone(),
+    ));
+    super::install_handshake(&paths, space.clone());
+    recv_ih_pkt_and_deliver_frames((packets.handshake, Arc::new(3.into()), None), space.clone(), paths.clone()).await;
+
+    let trigger = path.cc.need_ack(Epoch::Handshake).unwrap();
+    assert_eq!(trigger.1.elapsed(), Duration::from_millis(2200));
+    let mut ack = space.rcvd_journal.ack_package(Some(trigger));
+    let mut bytes = BytesMut::new();
+    let mut frames = Vec::new();
+    let mut buffer = bytes::BufMut::limit(&mut bytes, 64);
+    let mut packet = PacketBuffer::new(&mut buffer, 64, &mut frames, ty, 0, 0);
+    assert_eq!(ack.poll_dump(&mut Context::from_waker(Waker::noop()), &mut packet), Poll::Ready(1));
+    let Frame::Ack(ack) = FrameReader::new(bytes.freeze(), ty, 3).next().unwrap().unwrap().0 else {
+        panic!("expected ACK")
+    };
+    assert_eq!(ack.delay(), 2_200_000);
+    paths.retire_all();
 }
 
 #[tokio::test(start_paused = true)]
@@ -662,10 +745,17 @@ async fn blocked_receivers_and_tick_wait_until_termination() {
     let terminator = paths.terminator.clone();
     let (_initial_tx, initial_rx) = tokio::sync::mpsc::channel(1);
     let (_handshake_tx, handshake_rx) = tokio::sync::mpsc::channel(1);
-    let first =
-        tokio::spawn(recv_ih_pkt_and_deliver_frames::<qbase::packet::InitialHeader>((initial_rx, None), space.clone(), paths.clone()));
-    let second =
-        tokio::spawn(recv_ih_pkt_and_deliver_frames::<qbase::packet::HandshakeHeader>((handshake_rx, None), space.clone(), paths.clone()));
+    let exponent = Arc::new(std::sync::atomic::AtomicU8::new(3));
+    let first = tokio::spawn(recv_ih_pkt_and_deliver_frames::<qbase::packet::InitialHeader>(
+        (initial_rx, exponent.clone(), None),
+        space.clone(),
+        paths.clone(),
+    ));
+    let second = tokio::spawn(recv_ih_pkt_and_deliver_frames::<qbase::packet::HandshakeHeader>(
+        (handshake_rx, exponent, None),
+        space.clone(),
+        paths.clone(),
+    ));
     let tick = tokio::spawn(crate::receiving::tick(paths));
     terminator.close(crate::CloseReason::Internal(QuicError::with_default_fty(ErrorKind::Internal, "closed")), Duration::from_secs(1));
     tokio::task::yield_now().await;

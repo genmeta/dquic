@@ -89,7 +89,7 @@ mod tests {
 
         let mut packet = TestPacket(bytes::BytesMut::with_capacity(64));
         packet.load(&mut stream.outgoing()).unwrap();
-        let ranges = FrameReader::new(packet.0.freeze(), Type::Long(Long::V1(Ver1::INITIAL)))
+        let ranges = FrameReader::new(packet.0.freeze(), Type::Long(Long::V1(Ver1::INITIAL)), 3)
             .map(|frame| {
                 let Frame::Crypto(frame, bytes) = frame.unwrap().0 else {
                     panic!("expected CRYPTO")
@@ -201,7 +201,7 @@ mod tests {
         };
 
         let crypto_frame = |packet: &TestPacket| {
-            let mut frames = FrameReader::new(packet.0.clone().freeze(), Type::Long(Long::V1(Ver1::INITIAL)));
+            let mut frames = FrameReader::new(packet.0.clone().freeze(), Type::Long(Long::V1(Ver1::INITIAL)), 3);
             let Frame::Crypto(frame, _) = frames.next().unwrap().unwrap().0 else {
                 panic!("expected CRYPTO")
             };

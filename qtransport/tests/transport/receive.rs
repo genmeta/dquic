@@ -34,6 +34,7 @@ pub(super) async fn receive_packets<H, M>(
 {
     let mut parsed_frames = Vec::with_capacity(8);
     while let Some((packet, pathway, link)) = packets.recv().await {
+        let rcvd_at = tokio::time::Instant::now();
         parsed_frames.clear();
         let received_bytes = packet.payload_len();
         let Some(keys) = keys() else {
@@ -42,7 +43,7 @@ pub(super) async fn receive_packets<H, M>(
         let result = open(&keys, packet, pathway).and_then(|opened| {
             if let Some(packet) = opened {
                 let pn = packet.pn();
-                let frames = FrameReader::new(packet.body(), packet.get_type()).with_ack_delay_exponent(ack_delay_exponent);
+                let frames = FrameReader::new(packet.body(), packet.get_type(), ack_delay_exponent);
                 let mut content = PacketContent::default();
                 for frame in frames {
                     let (frame, fty) = frame?;
@@ -68,7 +69,7 @@ pub(super) async fn receive_packets<H, M>(
                 }
                 let pto = path.cc.get_pto(epoch);
                 journal.on_rcvd_pn(pn, content.is_ack_eliciting(), pto);
-                path.cc.on_pkt_rcvd(epoch, pn, content.is_ack_eliciting());
+                path.cc.on_pkt_rcvd_at(epoch, pn, content.is_ack_eliciting(), rcvd_at);
                 path.wake_sender();
             }
             Ok(())

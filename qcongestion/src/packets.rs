@@ -73,7 +73,7 @@ impl RcvdRecords {
         Self { epoch, ack_immedietly: false, ack_eliciting_since_ack: 0, latest_rcvd_time: None, largest_rcvd_packet: None, max_ack_delay }
     }
 
-    pub(crate) fn on_pkt_rcvd(&mut self, pn: u64) {
+    pub(crate) fn on_pkt_rcvd_at(&mut self, pn: u64, rcvd_at: Instant) {
         self.ack_eliciting_since_ack = self.ack_eliciting_since_ack.saturating_add(1);
         self.ack_immedietly |= self.ack_eliciting_since_ack >= 2;
         // An endpoint MUST acknowledge all ack-eliciting Initial and Handshake packets immediately
@@ -85,19 +85,12 @@ impl RcvdRecords {
         // 1. When the received packet has a packet number less than another ack-eliciting packet that has been received
         // 2. when the packet has a packet number larger than the highest-numbered ack-eliciting packet that has been
         // received and there are missing packets between that packet and this packet.
-        let now = Instant::now();
-        if self.latest_rcvd_time.is_none() {
-            self.latest_rcvd_time = Some(now);
-        }
+        self.latest_rcvd_time.get_or_insert(rcvd_at);
         self.ack_immedietly |= self.largest_rcvd_packet.is_some_and(|(largest_pn, _)| pn < largest_pn || pn > largest_pn.saturating_add(1));
 
-        self.largest_rcvd_packet = self.largest_rcvd_packet.map_or(Some((pn, now)), |(largest_pn, time)| {
-            if pn > largest_pn {
-                Some((pn, now))
-            } else {
-                Some((largest_pn, time))
-            }
-        });
+        if self.largest_rcvd_packet.is_none_or(|(largest, _)| pn > largest) {
+            self.largest_rcvd_packet = Some((pn, rcvd_at));
+        }
     }
 
     /// Checks whether an ACK frame needs to be sent.

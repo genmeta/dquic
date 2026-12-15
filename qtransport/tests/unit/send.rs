@@ -67,7 +67,7 @@ async fn inactive_paths_keep_acks_and_heartbeats_without_consuming_payload() {
         path.validation.challenge(PathChallengeFrame::from_slice(&[7; 8])).unwrap();
         for pn in [41, 42] {
             space.rcvd_journal().on_rcvd_pn(pn, true, Duration::from_secs(1));
-            path.cc.on_pkt_rcvd(epoch, pn, true);
+            path.cc.on_pkt_rcvd_at(epoch, pn, true, tokio::time::Instant::now());
         }
         let mut datagrams = [Datagram::default()];
         let mut frames = Vec::new();
@@ -251,8 +251,8 @@ async fn collector_mixes_spaces_and_selected_crypto_advances() {
     path.validation.exempt().unwrap();
     paths.progress.on_path_selected(&paths, &path);
 
-    path.cc.on_pkt_rcvd(Epoch::Initial, 3, true);
-    path.cc.on_pkt_rcvd(Epoch::Handshake, 7, true);
+    path.cc.on_pkt_rcvd_at(Epoch::Initial, 3, true, tokio::time::Instant::now());
+    path.cc.on_pkt_rcvd_at(Epoch::Handshake, 7, true, tokio::time::Instant::now());
     let mut datagrams = std::array::from_fn::<_, 8, _>(|_| Datagram::default());
     let mut frames = Vec::new();
     let (count, _) = path.collect(&mut datagrams, &mut frames).now_or_never().unwrap().unwrap();
@@ -279,6 +279,7 @@ async fn collector_mixes_spaces_and_selected_crypto_advances() {
         for frame in FrameReader::new(
             packet.body(),
             qbase::packet::GetType::get_type(&LongHeaderBuilder::with_cid(Default::default(), Default::default()).initial(vec![])),
+            3,
         ) {
             if let Frame::Crypto(frame, bytes) = frame.unwrap().0 {
                 assert_eq!(frame.offset(), recovered.len() as u64);
@@ -473,7 +474,7 @@ async fn closing_is_collected_before_failed_crypto_and_termination_leaves_no_dat
                 .body(),
             _ => panic!(),
         };
-        let decoded = FrameReader::new(body, ty).collect::<Result<Vec<_>, _>>().unwrap();
+        let decoded = FrameReader::new(body, ty, 3).collect::<Result<Vec<_>, _>>().unwrap();
         assert!(decoded.iter().any(|(frame, _)| matches!(frame, Frame::Close(_))));
         assert!(decoded.iter().all(|(frame, _)| matches!(frame, Frame::Close(_) | Frame::Padding(_))));
         for slots in &mut datagrams {
@@ -1270,7 +1271,7 @@ async fn ack_only_submission_leaves_credit_below_threshold_and_blocks_pto_withou
     path.validation.on_received(43);
     path.cc.on_pkt_sent(Epoch::Handshake, 0, true, 1200, true, None);
     mature.spaces.handshake.rcvd_journal.on_rcvd_pn(42, true, path.cc.pto_base(Epoch::Handshake));
-    path.cc.on_pkt_rcvd(Epoch::Handshake, 42, true);
+    path.cc.on_pkt_rcvd_at(Epoch::Handshake, 42, true, tokio::time::Instant::now());
     let base = path.cc.get_pto(Epoch::Handshake);
     let mut datagrams = [Datagram::default()];
     let mut frames = Vec::new();
@@ -1994,7 +1995,7 @@ async fn blocked_ack_does_not_wake_itself_and_cancelled_collect_keeps_subscripti
         EndpointAddr::direct("127.0.0.1:31001".parse().unwrap()),
         EndpointAddr::direct("127.0.0.1:31002".parse().unwrap()),
     ));
-    path.cc.on_pkt_rcvd(Epoch::Initial, 0, true);
+    path.cc.on_pkt_rcvd_at(Epoch::Initial, 0, true, tokio::time::Instant::now());
     let initial = common::initial_space(&paths.spaces);
     initial.rcvd_journal.on_rcvd_pn(0, true, Duration::from_secs(1));
     let mut datagrams = [Datagram::default()];

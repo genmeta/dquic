@@ -81,7 +81,7 @@ fn dump_close(terminator: &ArcTerminator, packet_type: Type) -> ConnectionCloseF
     let mut writer_1 = bytes::BufMut::limit(&mut bytes, limits_length);
     let mut buffer = PacketBuffer::new(&mut writer_1, limits_quota, &mut frames, packet_type, 0, 0);
     assert_eq!((&*terminator).poll_dump(&mut Context::from_waker(Waker::noop()), &mut buffer), Poll::Ready(1));
-    let decoded = FrameReader::new(bytes.freeze(), packet_type).collect::<Result<Vec<_>, _>>().unwrap();
+    let decoded = FrameReader::new(bytes.freeze(), packet_type, 3).collect::<Result<Vec<_>, _>>().unwrap();
     let [(Frame::Close(frame), _)] = decoded.as_slice() else {
         panic!("expected one CONNECTION_CLOSE frame, got {decoded:?}");
     };
@@ -180,6 +180,7 @@ async fn draining_writes_one_close_and_never_schedules_another() {
                 let decoded = qbase::frame::FrameReader::new(
                     bytes.clone().freeze(),
                     OneRttHeader::new(Default::default(), Default::default()).get_type(),
+                    3,
                 )
                 .collect::<Result<Vec<_>, _>>()
                 .unwrap();

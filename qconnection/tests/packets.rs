@@ -285,7 +285,7 @@ async fn close_at_client_stage(wait: ClientWait) {
                 &mut std::task::Context::from_waker(std::task::Waker::noop()),
                 &mut PacketBuffer::new(&mut writer_0, limits_quota, &mut frames, ty, 0, 0),
             );
-            let issued = FrameReader::new(bytes.freeze(), ty)
+            let issued = FrameReader::new(bytes.freeze(), ty, 3)
                 .filter_map(|frame| match frame.unwrap().0 {
                     Frame::NewConnectionId(frame) => Some(frame.sequence()),
                     _ => None,

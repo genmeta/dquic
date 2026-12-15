@@ -12,6 +12,9 @@ use super::{
 };
 use crate::{ArcReceiving, util::Buffer};
 
+/// ACK delay exponent used until the peer advertises a value.
+pub const DEFAULT_ACK_DELAY_EXPONENT: u32 = 3;
+
 /// Return a parser for a complete frame from the raw bytes with the given type,
 /// [nom](https://docs.rs/nom/latest/nom/) parser style.
 ///
@@ -86,7 +89,6 @@ fn complete_frame(frame_type: FrameType, raw: Bytes, ack_delay_exponent: u32) ->
 }
 
 /// Parse a frame type from the raw bytes, [nom](https://docs.rs/nom/latest/nom/) parser style.
-/// Data ACK delays use the peer's negotiated exponent (0..=20); other levels do not apply it.
 pub fn be_frame(raw: &Bytes, packet_type: Type, ack_delay_exponent: u32) -> Result<(usize, Frame<Bytes>, FrameType), Error> {
     let input = raw.as_ref();
     let (remain, frame_type) = be_frame_type(input)?;
@@ -94,11 +96,6 @@ pub fn be_frame(raw: &Bytes, packet_type: Type, ack_delay_exponent: u32) -> Resu
         return Err(Error::WrongType(frame_type, packet_type));
     }
 
-    let ack_delay_exponent = if matches!(packet_type, Type::Short(_)) {
-        ack_delay_exponent
-    } else {
-        0
-    };
     let (remain, frame) = complete_frame(frame_type, raw.clone(), ack_delay_exponent)(remain).map_err(|e| match e {
         ne @ nom::Err::Incomplete(_) => nom::Err::Error(Error::IncompleteFrame(frame_type, ne.to_string())),
         nom::Err::Error(ne) => {

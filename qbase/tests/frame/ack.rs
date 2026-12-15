@@ -107,7 +107,7 @@ fn frame_reader_decodes_ack_delay_and_preserves_ranges_and_ecn() {
             let mut bytes = bytes::BytesMut::new();
             bytes.put_frame(&AckFrame::new(3u32.into(), encoded.try_into().unwrap(), 0u32.into(), ranges.clone(), ecn));
             bytes.put_frame(&PingFrame);
-            let mut reader = FrameReader::new(bytes.freeze(), Type::Short(OneRtt(0.into()))).with_ack_delay_exponent(exponent);
+            let mut reader = FrameReader::new(bytes.freeze(), Type::Short(OneRtt(0.into())), exponent);
             assert_eq!(
                 reader.next().unwrap().unwrap(),
                 (
@@ -122,7 +122,7 @@ fn frame_reader_decodes_ack_delay_and_preserves_ranges_and_ecn() {
 }
 
 #[test]
-fn frame_reader_does_not_apply_peer_ack_delay_exponent_to_handshake_spaces() {
+fn frame_reader_uses_peer_ack_delay_exponent_for_handshake_spaces() {
     use qbase::packet::r#type::{
         Type,
         long::{Type::V1, Ver1},
@@ -132,8 +132,13 @@ fn frame_reader_does_not_apply_peer_ack_delay_exponent_to_handshake_spaces() {
     let mut bytes = bytes::BytesMut::new();
     bytes.put_frame(&ack);
     for packet_type in [Type::Long(V1(Ver1::INITIAL)), Type::Long(V1(Ver1::HANDSHAKE))] {
-        let mut reader = FrameReader::new(bytes.clone().freeze(), packet_type).with_ack_delay_exponent(20);
-        assert_eq!(reader.next().unwrap().unwrap().0, Frame::Ack(ack.clone()));
-        assert!(reader.next().is_none());
+        for (exponent, delay) in [(3, 56), (0, 7), (20, 7 << 20)] {
+            let mut reader = FrameReader::new(bytes.clone().freeze(), packet_type, exponent);
+            let Frame::Ack(decoded) = reader.next().unwrap().unwrap().0 else {
+                panic!("expected ACK frame")
+            };
+            assert_eq!(decoded.delay(), delay);
+            assert!(reader.next().is_none());
+        }
     }
 }

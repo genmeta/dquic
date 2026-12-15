@@ -128,7 +128,7 @@ impl DataOpen for ArcOneRttKeys {
             return Err(QuicError::with_default_fty(ErrorKind::ProtocolViolation, "empty packet payload").into());
         }
         let kind = packet.get_type();
-        Ok(Some((pn, FrameReader::new(packet.bytes.freeze().slice(body_offset..body_offset + len), kind))))
+        Ok(Some((pn, FrameReader::new(packet.bytes.freeze().slice(body_offset..body_offset + len), kind, 3))))
     }
 }
 
@@ -157,6 +157,6 @@ impl DataOpen for qtls::DirectionalKeys {
             return Err(QuicError::with_default_fty(ErrorKind::ProtocolViolation, "empty packet payload").into());
         }
         let kind = packet.get_type();
-        Ok(Some((pn, FrameReader::new(packet.bytes.freeze().slice(body_offset..body_offset + len), kind))))
+        Ok(Some((pn, FrameReader::new(packet.bytes.freeze().slice(body_offset..body_offset + len), kind, 3))))
     }
 }

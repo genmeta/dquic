@@ -765,15 +765,14 @@ impl super::Transport for ArcCC {
         guard.on_ack_rcvd(epoch, ack_frame, now);
     }
 
-    fn on_pkt_rcvd(&self, epoch: Epoch, pn: u64, is_ack_eliciting: bool) {
+    fn on_pkt_rcvd_at(&self, epoch: Epoch, pn: u64, is_ack_eliciting: bool, rcvd_at: Instant) {
         if !is_ack_eliciting {
             return;
         }
-        let mut guard = self.0.lock().unwrap();
-        if guard.discarded_epochs[epoch] {
-            return;
+        let mut guard = self.lock();
+        if !guard.discarded_epochs[epoch] {
+            guard.packet_spaces[epoch].rcvd_packets.on_pkt_rcvd_at(pn, rcvd_at);
         }
-        guard.packet_spaces[epoch].rcvd_packets.on_pkt_rcvd(pn);
     }
 
     fn get_pto(&self, epoch: Epoch) -> Duration {

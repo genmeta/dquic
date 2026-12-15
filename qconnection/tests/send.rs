@@ -135,7 +135,7 @@ async fn mixed_packets_record_each_space() {
         } else {
             LongHeaderBuilder::with_cid(Default::default(), Default::default()).handshake().get_type()
         };
-        assert_eq!(FrameReader::new(opened, ty).any(|frame| matches!(frame.unwrap().0, Frame::Padding(_))), index == 1);
+        assert_eq!(FrameReader::new(opened, ty, 3).any(|frame| matches!(frame.unwrap().0, Frame::Padding(_))), index == 1);
     }
     assert!(frames.is_empty());
 }
@@ -199,7 +199,7 @@ fn vec_sealing_and_io_slice_encoding_preserve_the_encoded_pn() {
         .open_long(&common::initial_keys(true).opening, |_| Ok(7))
         .unwrap()
         .unwrap();
-    assert!(FrameReader::new(opened.body(), ty).any(|frame| matches!(frame.unwrap().0, Frame::Ping(_))));
+    assert!(FrameReader::new(opened.body(), ty, 3).any(|frame| matches!(frame.unwrap().0, Frame::Ping(_))));
 
     let mut storage = [0; 1200];
     let mut io = IoSliceMut::new(&mut storage);
@@ -305,14 +305,14 @@ async fn recursive_packing_pads_the_last_packet_and_decrypts_each_space() {
                         .open_long(&keys(true).opening, |_| Ok(packet_metadata(&pns, Epoch::Initial).unwrap().pn))
                         .unwrap()
                         .unwrap();
-                    (Epoch::Initial, FrameReader::new(opened.body(), opened.get_type()).collect::<Result<Vec<_>, _>>().unwrap())
+                    (Epoch::Initial, FrameReader::new(opened.body(), opened.get_type(), 3).collect::<Result<Vec<_>, _>>().unwrap())
                 }
                 DataHeader::Long(long::DataHeader::Handshake(header)) => {
                     let opened = CipherPacket::new(header, packet.bytes, packet.offset, 0)
                         .open_long(&keys(true).opening, |_| Ok(packet_metadata(&pns, Epoch::Handshake).unwrap().pn))
                         .unwrap()
                         .unwrap();
-                    (Epoch::Handshake, FrameReader::new(opened.body(), opened.get_type()).collect::<Result<Vec<_>, _>>().unwrap())
+                    (Epoch::Handshake, FrameReader::new(opened.body(), opened.get_type(), 3).collect::<Result<Vec<_>, _>>().unwrap())
                 }
                 DataHeader::Short(header) => {
                     let opened = receiver
@@ -326,7 +326,7 @@ async fn recursive_packing_pads_the_last_packet_and_decrypts_each_space() {
                         )
                         .unwrap()
                         .unwrap();
-                    (Epoch::Data, FrameReader::new(opened.body(), opened.get_type()).collect::<Result<Vec<_>, _>>().unwrap())
+                    (Epoch::Data, FrameReader::new(opened.body(), opened.get_type(), 3).collect::<Result<Vec<_>, _>>().unwrap())
                 }
                 _ => panic!(),
             };
@@ -439,7 +439,7 @@ fn recursive_packing_retains_initial_token_and_skips_closed_sources() {
             .open_long(&keys(true).opening, |_| Ok(packet_metadata(&pns, Epoch::Initial).unwrap().pn))
             .unwrap()
             .unwrap();
-        assert!(FrameReader::new(opened.body(), opened.get_type()).any(|f| matches!(f.unwrap().0, Frame::Ping(_))));
+        assert!(FrameReader::new(opened.body(), opened.get_type(), 3).any(|f| matches!(f.unwrap().0, Frame::Ping(_))));
     }
     let closed = qrecovery::crypto::CryptoStream::new(qbase::Epoch::Initial, facts, Default::default());
     closed.sender.retire();

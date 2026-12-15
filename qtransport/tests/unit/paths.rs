@@ -66,8 +66,8 @@ async fn existing_and_new_paths_observe_shared_handshake_progress_on_tick() {
 
     let paths = paths(Role::Client);
     let first = paths.add_path(pathway(30002));
-    first.cc.on_pkt_rcvd(Epoch::Initial, 0, true);
-    first.cc.on_pkt_rcvd(Epoch::Handshake, 0, true);
+    first.cc.on_pkt_rcvd_at(Epoch::Initial, 0, true, tokio::time::Instant::now());
+    first.cc.on_pkt_rcvd_at(Epoch::Handshake, 0, true, tokio::time::Instant::now());
     assert!(first.cc.need_ack(Epoch::Initial).is_some());
     assert!(first.cc.need_ack(Epoch::Handshake).is_some());
 
@@ -77,8 +77,8 @@ async fn existing_and_new_paths_observe_shared_handshake_progress_on_tick() {
     assert!(first.cc.need_ack(Epoch::Handshake).is_some());
     let second = paths.add_path(pathway(30003));
     second.cc.do_tick().unwrap();
-    second.cc.on_pkt_rcvd(Epoch::Initial, 0, true);
-    second.cc.on_pkt_rcvd(Epoch::Handshake, 0, true);
+    second.cc.on_pkt_rcvd_at(Epoch::Initial, 0, true, tokio::time::Instant::now());
+    second.cc.on_pkt_rcvd_at(Epoch::Handshake, 0, true, tokio::time::Instant::now());
     assert!(second.cc.need_ack(Epoch::Initial).is_none());
     assert!(second.cc.need_ack(Epoch::Handshake).is_some());
 
@@ -91,7 +91,7 @@ async fn existing_and_new_paths_observe_shared_handshake_progress_on_tick() {
     let third = paths.add_path(pathway(30004));
     third.cc.do_tick().unwrap();
     for epoch in [Epoch::Initial, Epoch::Handshake] {
-        third.cc.on_pkt_rcvd(epoch, 0, true);
+        third.cc.on_pkt_rcvd_at(epoch, 0, true, tokio::time::Instant::now());
         assert!(third.cc.need_ack(epoch).is_none());
     }
     paths.retire_all();

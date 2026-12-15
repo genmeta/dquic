@@ -496,7 +496,7 @@ async fn hello_replies_on_received_link_using_connection_keys_and_packet_numbers
     assert_eq!(opened.pn(), prior + 1);
     use qbase::packet::GetType;
     assert!(
-        FrameReader::new(opened.body(), opened.get_type())
+        FrameReader::new(opened.body(), opened.get_type(), 3)
             .any(|frame| matches!(frame.unwrap().0, Frame::PunchDone(done) if done == PunchDoneFrame::respond_to(&hello)))
     );
     // Let the finite direct-confirmation task finish before releasing its socket.

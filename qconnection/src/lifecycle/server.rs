@@ -1,8 +1,12 @@
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU8, Ordering},
+};
 
 use futures::future::poll_fn;
 use qbase::{
     error::{ErrorKind, QuicError},
+    frame::io::DEFAULT_ACK_DELAY_EXPONENT,
     handshake::ArcHandshakeDone,
     param::{ParameterId, Requirements},
     role::Role,
@@ -35,7 +39,8 @@ pub async fn server_growing(initial_space: Arc<InitialSpace>, rcvd_pkt: RcvdPack
     let origin_dcid = cid_registry.local.origin_dcid();
     let hs_dcid = cid_registry.remote.apply_dcid();
 
-    tokio::spawn(recv_ih_pkt_and_deliver_frames((rcvd_pkt.initial, None), initial_space.clone(), paths.clone()));
+    let hs_ack_delay_exp = Arc::new(AtomicU8::new(DEFAULT_ACK_DELAY_EXPONENT as u8));
+    tokio::spawn(recv_ih_pkt_and_deliver_frames((rcvd_pkt.initial, hs_ack_delay_exp.clone(), None), initial_space.clone(), paths.clone()));
 
     let interceptor = Interceptor::new();
     tokio::spawn(read_crypto_stream_to_interceptor(interceptor.clone(), initial_space.crypto.clone(), paths.clone()));
@@ -72,6 +77,8 @@ pub async fn server_growing(initial_space: Arc<InitialSpace>, rcvd_pkt: RcvdPack
             let client_scid = poll_fn(|cx| hs_dcid.poll_borrow(cx)).await.expect("handshake CID is available");
             hs_dcid.refresh();
             parameters.authenticate_cids(Requirements::require_client(client_scid))?;
+            let peer_ack_delay_exp = parameters.remote::<u64>(ParameterId::AckDelayExponent) as u32;
+            hs_ack_delay_exp.store(peer_ack_delay_exp as u8, Ordering::Relaxed);
             cid_registry.local.set_limit(parameters.remote::<u64>(ParameterId::ActiveConnectionIdLimit))?;
             cid_registry.remote.set_limit(parameters.local(ParameterId::ActiveConnectionIdLimit));
 
@@ -80,7 +87,11 @@ pub async fn server_growing(initial_space: Arc<InitialSpace>, rcvd_pkt: RcvdPack
             let _ = progress.install_handshake(hs_space.clone());
 
             tokio::spawn(read_space_to_tls(tls_ctx.clone(), hs_space.as_ref(), paths.clone()));
-            tokio::spawn(recv_ih_pkt_and_deliver_frames((rcvd_pkt.handshake, Some(scopes)), hs_space.clone(), paths.clone()));
+            tokio::spawn(recv_ih_pkt_and_deliver_frames(
+                (rcvd_pkt.handshake, hs_ack_delay_exp, Some(scopes)),
+                hs_space.clone(),
+                paths.clone(),
+            ));
 
             let keys = ArcOneRttKeys::from(tls_ctx.read_keys().await?);
             let concurrency = Box::new(ConsistentConcurrency::new(
@@ -130,7 +141,6 @@ pub async fn server_growing(initial_space: Arc<InitialSpace>, rcvd_pkt: RcvdPack
             progress.on_tls_finished();
             progress.install_data(data_space.clone());
             let hs_done = ArcHandshakeDone::new_server(reliable_frames.clone());
-            let peer_ack_delay_exp = parameters.remote::<u64>(ParameterId::AckDelayExponent) as u32;
             tokio::spawn(read_space_to_tls(tls_ctx.clone(), data_space.as_ref(), paths.clone()));
             tokio::spawn(receive_1rtt_pkt_and_deliver_frames(
                 (rcvd_pkt.one_rtt, peer_ack_delay_exp, Some(scopes)),

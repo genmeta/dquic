@@ -673,15 +673,9 @@ pub struct FrameReader {
 }
 
 impl FrameReader {
-    /// Creates a [`FrameReader`] for a packet of type `packet_type`
-    pub fn new(payload: Bytes, packet_type: Type) -> Self {
-        Self { payload, packet_type, ack_delay_exponent: 0 }
-    }
-
-    /// Decode Data ACK delays with the peer's negotiated exponent (0..=20).
-    pub fn with_ack_delay_exponent(mut self, exponent: u32) -> Self {
-        self.ack_delay_exponent = exponent;
-        self
+    /// Decode a packet using the peer's ACK delay exponent (0..=20).
+    pub fn new(payload: Bytes, packet_type: Type, ack_delay_exponent: u32) -> Self {
+        Self { payload, packet_type, ack_delay_exponent }
     }
 }
 

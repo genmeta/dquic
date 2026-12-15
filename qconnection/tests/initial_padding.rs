@@ -82,7 +82,7 @@ async fn server_sends_server_hello_when_initial_padding_is_outside_the_packet() 
                     .open_long(&keys.opening, |pn| Ok(pn.decode(0)))
                     .unwrap()
                     .unwrap();
-                for frame in FrameReader::new(opened.body(), opened.get_type()) {
+                for frame in FrameReader::new(opened.body(), opened.get_type(), 3) {
                     if let Frame::Crypto(frame, bytes) = frame.unwrap().0 {
                         assert_eq!(frame.offset(), 0);
                         assert_eq!(bytes[0], 2, "first TLS message must be ServerHello");

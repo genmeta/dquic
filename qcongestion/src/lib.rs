@@ -50,11 +50,8 @@ pub trait Transport {
     /// Discard the assembly budget after submission or cancellation.
     fn refresh_budget(&self);
 
-    /// Records the receipt of a packet, which may influence future packet transmissions.
-    /// # Parameters
-    /// - `pn`: The packet number of the received packet.
-    /// - `is_ack_elicition`: A boolean indicating whether the received packet is ack-eliciting.
-    fn on_pkt_rcvd(&self, space: Epoch, pn: u64, is_ack_elicition: bool);
+    /// Schedule an ACK using the packet's arrival time, even if decryption was delayed.
+    fn on_pkt_rcvd_at(&self, epoch: Epoch, pn: u64, is_ack_eliciting: bool, rcvd_at: Instant);
 
     /// Checks if an AckFrame should be sent in the next packet for the given epoch.
     /// # Returns
