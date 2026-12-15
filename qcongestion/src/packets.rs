@@ -80,13 +80,10 @@ impl RcvdRecords {
         if self.epoch == Epoch::Initial || self.epoch == Epoch::Handshake {
             self.ack_immedietly = true;
         }
-        // See [Section 13.2.1](https://www.rfc-editor.org/rfc/rfc9000.html#name-sending-ack-frames)
-        // An endpoint SHOULD generate and send an ACK frame without delay when it receives an ack-eliciting packet either:
-        // 1. When the received packet has a packet number less than another ack-eliciting packet that has been received
-        // 2. when the packet has a packet number larger than the highest-numbered ack-eliciting packet that has been
-        // received and there are missing packets between that packet and this packet.
         self.latest_rcvd_time.get_or_insert(rcvd_at);
-        self.ack_immedietly |= self.largest_rcvd_packet.is_some_and(|(largest_pn, _)| pn < largest_pn || pn > largest_pn.saturating_add(1));
+        // ACK reordering immediately (RFC 9000 §13.2.1). Forward gaps on this path
+        // can be due to other paths, ACK-only packets, or skipped packet numbers.
+        self.ack_immedietly |= self.largest_rcvd_packet.is_some_and(|(largest_pn, _)| pn < largest_pn);
 
         if self.largest_rcvd_packet.is_none_or(|(largest, _)| pn > largest) {
             self.largest_rcvd_packet = Some((pn, rcvd_at));
