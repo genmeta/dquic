@@ -2,7 +2,67 @@
 
 ## [Unreleased]
 
-## [0.9.2] - Unreleased
+## [0.10.0] - Unreleased
+
+### Added
+
+- Use the new `dquic::Transport` trait to open and accept streams, inspect the
+  local role and close a connection. `ArcConnection` implements the trait.
+- Read a QUIC variable-length integer from an async reader with
+  `VarInt::read_from`. EOF returns `None`, including after a partial encoding.
+- On ESP-IDF, the default ring provider prefers P-256 key exchange and
+  AES-128-GCM packet protection through ESP-IDF. Applications that depend on
+  `esp-idf-sys` directly should use the 0.39 series.
+
+### Changed
+
+- Clients and servers now advertise a 60-second idle timeout by default,
+  up from 20 and 30 seconds respectively. After handshake confirmation, each
+  path can send keep-alive PINGs for 60 seconds after payload activity.
+  Call `endpoint.keep_alive(Duration::ZERO)` before `connect` or `listen` to
+  disable keep-alive PINGs without changing the negotiated idle timeout.
+- Track Initial and Handshake CRYPTO sends and losses separately on each
+  racing path. An acknowledgement on any path confirms the bytes on all paths.
+
+### Fixed
+
+- Retransmit outstanding Initial and Handshake data together when the server's
+  probe timeout expires, with one backoff for the whole flight.
+- Decode handshake ACK delays with the peer's exponent, using 3 until the
+  peer advertises a value. Schedule ACKs from packet arrival time so delayed
+  decryption does not postpone them.
+- Sending an ACK-only packet no longer resets the connection idle timer.
+- Include the standalone `qudp` fixes for socket control messages on musl and
+  for unsegmented UDP sends on interfaces with TX checksum offload disabled.
+
+### Migration
+
+- Update direct dependencies on the crates below together so types such as
+  `StreamId` and `EndpointAddr` come from the same version of `qbase`.
+- Pass the ACK delay exponent to `FrameReader::new(payload, packet_type, exponent)`.
+  Implementations of `qcongestion::Transport` must replace
+  `on_pkt_rcvd` with `on_pkt_rcvd_at` and supply the packet arrival time.
+- When assembling a connection manually, share one `ArcMultiBufMap` across
+  `InitialSpace`, `HandshakeSpace` and `Paths`. Configure the idle timer with
+  `set_local_timeout` and `set_peer_timeout` after construction.
+
+### Crates
+
+- `qtls` v0.3.0
+- `qbase` v0.9.0
+- `qdatagram` v0.9.0
+- `qevent` v0.9.0
+- `qdns` v0.10.0
+- `qudp` v0.10.0
+- `qprotocol` v0.9.0
+- `qcongestion` v0.9.0
+- `qrecovery` v0.9.0
+- `qtraversal` v0.10.0
+- `qtransport` v0.4.0
+- `qconnection` v0.12.0
+- `dquic` v0.10.0
+
+## [0.9.2] - 2026-12-09
 
 ### Fixed
 
