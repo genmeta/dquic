@@ -18,10 +18,10 @@ pub const MSS: usize = 1200;
 /// The [`Transport`] trait defines the interface for congestion control algorithms.
 pub trait Transport {
     /// Refresh recovery timers after amplification credit is exhausted.
-    fn on_blocked(&self);
+    fn on_credit_blocked(&self);
 
     /// Refresh recovery timers and wake the sender after amplification credit returns.
-    fn on_charged(&self);
+    fn on_credit_charged(&self);
 
     /// Performs a periodic tick to drive the congestion control algorithm.
     /// Returns [`io::ErrorKind::TimedOut`] when unanswered PTOs exceed the path limit.

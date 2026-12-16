@@ -17,6 +17,8 @@
     </linearGradient>
   </defs>
 
+  <rect width="100%" height="100%" fill="#fff"/>
+
   <g transform="translate(6)">
     <path fill="url(#dark)" d="M3.27 33.371A22.75 22.75 0 0 1 21.75 1.362L21.75 11.958A12.25 12.25 0 0 0 12.447 28.072Z"/>
     <path fill="url(#cyan)" d="M26.25 1.362A22.75 22.75 0 0 1 44.73 33.371L35.553 28.072A12.25 12.25 0 0 0 26.25 11.958Z"/>

@@ -354,12 +354,12 @@ pub fn revalidate(path: &Arc<qtransport::path::Path>) {
         .revalidate(
             move || {
                 if let Some(path) = blocked.upgrade() {
-                    path.cc.on_blocked();
+                    path.cc.on_credit_blocked();
                 }
             },
             move || {
                 if let Some(path) = charged.upgrade() {
-                    path.cc.on_charged();
+                    path.cc.on_credit_charged();
                 }
             },
         )

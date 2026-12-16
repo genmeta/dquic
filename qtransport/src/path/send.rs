@@ -94,7 +94,7 @@ impl Path {
                     *credit -= size + overhead;
                 }
                 count += 1;
-                if cc.send_quota() == 0 {
+                if cc.send_quota() == 0 && !cc.has_probe_quota() {
                     break;
                 }
             }

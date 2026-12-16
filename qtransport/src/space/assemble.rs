@@ -17,7 +17,7 @@ use qbase::{
     },
     util::IndexDeque,
 };
-use qcongestion::CongestionController;
+use qcongestion::{CongestionController, MSS};
 use smallvec::SmallVec;
 use tokio::time::Instant;
 
@@ -87,11 +87,13 @@ impl ArcSpaces {
     ) -> (usize, SmallVec<[Metadata; 1]>) {
         let spaces = self.0.read().unwrap();
         let quota = cc.send_quota();
-        let length = bytes.len().min(if quota == 0 {
-            usize::MAX
+        // A sub-MTU remainder must not truncate a probe deferred from an earlier datagram.
+        let length = if quota == 0 || (quota < MSS && cc.has_probe_quota()) {
+            bytes.len()
         } else {
-            quota.saturating_sub(overhead)
-        });
+            // Only an Initial probe can exceed ordinary credit to fit its required padding.
+            bytes.len().min(quota.saturating_sub(overhead).max(cc.probe_quota(Epoch::Initial)))
+        };
         let mut datagram = Cursor::new(&mut bytes[..length]);
         let result = spaces.poll_dump_at(cx, cc, dcid, Epoch::Initial, &mut datagram, packet_content, None, frames, sources);
         let in_flight: usize = result.1.iter().filter(|meta| meta.in_flight).map(|meta| meta.pktlen).sum();
@@ -150,6 +152,9 @@ impl Spaces {
                             datagram.set_position((offset + pktlen) as u64);
                         }
                         let generation = packet.seal(&mut datagram.get_mut()[offset..offset + pktlen]);
+                        if packet.meta.content.is_ack_eliciting() {
+                            cc.on_probe_sealed(epoch);
+                        }
                         space.on_sealed(packet.pn.0, generation, pktlen, packet.meta, &mut frames.drain(start..));
                         packets.insert(0, packet.meta);
                         (pktlen + n, packets)
