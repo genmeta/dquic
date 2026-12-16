@@ -123,8 +123,8 @@ impl QuicProtocol {
             EndpointAddr::Mediate { agent, .. } => agent,
         };
         let link = Link::new(socket.address(), destination);
-        let segment_size = packets.iter().map(|packet| packet.len()).max().unwrap();
-        let result = socket.poll_send(cx, packets, &line(link, segment_size));
+        let line = Line::new(link, Line::DEFAULT_TTL, None, 0);
+        let result = socket.poll_send(cx, packets, &line);
         if let Poll::Ready(Err(error)) = &result
             && qudp::is_fetal(error)
         {
@@ -150,8 +150,4 @@ impl QuicProtocol {
         handler(datagram, pathway, link);
         true
     }
-}
-
-fn line(link: Link, segment_size: usize) -> Line {
-    Line::new(link, Line::DEFAULT_TTL, None, segment_size.min(u16::MAX as usize) as u16)
 }

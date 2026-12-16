@@ -28,11 +28,14 @@ async fn bind_sends_on_the_selected_interface_and_drop_unregisters() {
             assert_eq!(raw.ifindex(), ifindex);
             let peer = tokio::net::UdpSocket::bind(bind).await.unwrap();
             let link = Link::new(bound, peer.local_addr().unwrap());
-            assert_eq!(socket.send(&[IoSlice::new(b"probe")], link).await.unwrap(), 1);
-            let mut bytes = [0; 16];
-            let (size, source) = timeout(Duration::from_secs(1), peer.recv_from(&mut bytes)).await.unwrap().unwrap();
-            assert_eq!(&bytes[..size], b"probe");
-            assert_eq!(source, bound);
+            let packets = [IoSlice::new(b"probe"), IoSlice::new(b"longer probe")];
+            assert_eq!(socket.send(&packets, link).await.unwrap(), 2);
+            for packet in packets {
+                let mut bytes = [0; 16];
+                let (size, source) = timeout(Duration::from_secs(1), peer.recv_from(&mut bytes)).await.unwrap().unwrap();
+                assert_eq!(&bytes[..size], &*packet);
+                assert_eq!(source, bound);
+            }
 
             drop(socket);
             assert!(Arc::ptr_eq(&dock.find_socket(bound).unwrap(), &raw));
