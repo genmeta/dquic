@@ -95,7 +95,7 @@ async fn repeated_pending_polls_keep_one_source_identity_and_path_removal_unregi
     assert!(paths.del_path(&path));
     let before = count.0.load(Ordering::Relaxed);
     common::initial_space(&paths.spaces).crypto.writer().write_all(b"unregistered").await.unwrap();
-    path.cc.on_charged();
+    path.cc.on_credit_charged();
     path.wake_sender();
     assert_eq!(count.0.load(Ordering::Relaxed), before);
     assert_eq!(Arc::strong_count(&path.send_waker), 1);
@@ -111,7 +111,7 @@ async fn data_budget_and_external_notifications_consume_one_pending_registration
     let mut frames = Vec::new();
     assert!(std::pin::pin!(path.collect(&mut datagrams, &mut frames)).poll(&mut Context::from_waker(&waker)).is_pending());
     common::initial_space(&paths.spaces).crypto.writer().write_all(b"ready").await.unwrap();
-    path.cc.on_charged();
+    path.cc.on_credit_charged();
     path.wake_sender();
     assert_eq!(count.0.load(Ordering::Relaxed), 1);
     assert!(matches!(
@@ -160,7 +160,7 @@ async fn collect_waiter_is_consumed_rearmed_and_absent_on_ready() {
     common::initial_space(&paths.spaces).crypto.writer().write_all(b"ready").await.unwrap();
     assert!(matches!(std::pin::pin!(path.collect(&mut datagrams, &mut frames)).poll(&mut cx), Poll::Ready(Ok((1, _)))));
     let before = count.0.load(Ordering::Relaxed);
-    path.cc.on_charged();
+    path.cc.on_credit_charged();
     path.wake_sender();
     assert_eq!(count.0.load(Ordering::Relaxed), before);
     path.refresh(&mut datagrams, &mut frames);
@@ -234,7 +234,7 @@ async fn socket_wait_is_interrupted_by_disable_or_close_after_collect_waiter_is_
             // The current-thread runtime has not yet polled the new socket's readiness.
             assert!(send.as_mut().poll(&mut cx).is_pending());
             common::initial_space(&paths.spaces).crypto.writer().write_all(b"queued during UDP wait").await.unwrap();
-            path.cc.on_charged();
+            path.cc.on_credit_charged();
             path.wake_sender();
             assert_eq!(count.0.load(Ordering::Relaxed), 0);
             if close {

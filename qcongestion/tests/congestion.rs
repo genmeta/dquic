@@ -47,19 +47,19 @@ async fn congestion_notifications_consume_the_waiter_until_registered_again() {
     let counter = Arc::new(Counter(AtomicUsize::new(0)));
     let waker = Waker::from(counter.clone());
     cc.prepare_burst_budget(&mut Context::from_waker(&waker)).unwrap();
-    cc.on_charged();
-    cc.on_charged();
+    cc.on_credit_charged();
+    cc.on_credit_charged();
     assert_eq!(counter.0.load(Ordering::Relaxed), 1);
     cc.prepare_burst_budget(&mut Context::from_waker(&waker)).unwrap();
-    cc.on_charged();
+    cc.on_credit_charged();
     assert_eq!(counter.0.load(Ordering::Relaxed), 2);
     cc.prepare_burst_budget(&mut Context::from_waker(&waker)).unwrap();
     cc.cancel();
     cc.cancel();
-    cc.on_charged();
+    cc.on_credit_charged();
     assert_eq!(counter.0.load(Ordering::Relaxed), 2);
     cc.prepare_burst_budget(&mut Context::from_waker(&waker)).unwrap();
-    cc.on_charged();
+    cc.on_credit_charged();
     assert_eq!(counter.0.load(Ordering::Relaxed), 3);
 }
 
@@ -251,8 +251,10 @@ async fn handshake_ack_completes_peer_address_validation_before_handshake_done()
     tokio::time::advance(cc.get_pto(Epoch::Handshake)).await;
     cc.do_tick().unwrap();
     assert_eq!(cc.lock().need_send_ack_eliciting(Epoch::Handshake), 1);
+    let quota = cc.send_quota();
+    assert!(quota >= MSS);
     cc.prepare_burst_budget(&mut std::task::Context::from_waker(std::task::Waker::noop())).unwrap();
-    assert_eq!(cc.send_quota(), 0, "PTO uses the space's probe allowance for one datagram");
+    assert_eq!(cc.send_quota(), quota, "PTO preserves ordinary credit");
     assert!(cc.get_pto(Epoch::Handshake) > cc.pto_base(Epoch::Handshake));
     cc.on_pkt_sent(Epoch::Handshake, 1, true, MSS, true, None);
     cc.on_ack_rcvd(Epoch::Handshake, &AckFrame::new(1u32.into(), 0u32.into(), 1u32.into(), vec![], None));

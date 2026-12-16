@@ -172,8 +172,9 @@ impl Encapsulate for DataSpace {
         };
         let start = frames.len();
         let offset = datagram.position() as usize;
-        let mut probe = (cc.need_send_ack_eliciting(self.epoch()) > 0).then_some(PingFrame);
-        let quota = cc.send_quota().max(if probe.is_some() { 1200 } else { 0 });
+        let probe_quota = cc.probe_quota(self.epoch());
+        let mut probe = (probe_quota > 0).then_some(PingFrame);
+        let quota = cc.send_quota().max(probe_quota);
         let mut crypto = self.crypto().outgoing();
         let mut reliable = self.reliable_frames.clone();
         let mut streams = self.streams.clone();

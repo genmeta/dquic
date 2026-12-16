@@ -26,6 +26,11 @@ const MAX_PTO_COUNT: u32 = 6;
 const MIN_PTO_TIMEOUT: Duration = Duration::from_secs(16);
 const TICK_INTERVAL: Duration = Duration::from_millis(10);
 
+struct BurstBudget {
+    quota: usize,
+    probes: [bool; Epoch::count()],
+}
+
 /// Imple RFC 9002 Appendix A. Loss Recovery
 /// See [Appendix A](https://datatracker.ietf.org/doc/html/rfc9002#name-loss-recovery-pseudocode)
 pub struct CongestionController {
@@ -42,9 +47,9 @@ pub struct CongestionController {
     discarded_epochs: [bool; Epoch::count()],
     // pacer is used to control the burst rate
     pacer: pacing::Pacer,
-    // The waker to notify when the controller is ready to send.
+    // Waiting for at least one MTU of ordinary credit.
     pending_burst: bool,
-    burst_budget: Option<usize>,
+    burst_budget: Option<BurstBudget>,
     // Shared connection spaces, indexed by epoch even after early spaces retire.
     resenders: ArcIndexDeque<Arc<dyn Resend>, 2>,
     need_send_ack_eliciting_packets: [usize; Epoch::count()],
@@ -470,35 +475,54 @@ impl CongestionController {
         Epoch::iter().any(|&epoch| self.packet_spaces[epoch].rcvd_packets.need_ack().is_some())
     }
 
-    #[inline]
     fn available_quota(&mut self) -> usize {
         let now = Instant::now();
         let pacing_quota =
             self.pacer.schedule(self.rtt.smoothed_rtt(), self.algorithm.congestion_window(), self.mtu(), now, self.algorithm.pacing_rate());
         // Pacing tokens do not permit sending past the outstanding-byte limit.
         let window = self.algorithm.congestion_window().saturating_sub(self.algorithm.bytes_in_flight());
-        pacing_quota.min(window)
+        let quota = pacing_quota.min(window);
+        self.pending_burst = quota < self.mtu();
+        if self.pending_burst { 0 } else { quota }
     }
 
-    /// Return the prepared assembly budget, or compute live credit outside assembly.
+    /// Ordinary burst credit from the congestion window and pacer.
     pub fn send_quota(&mut self) -> usize {
-        if let Some(budget) = self.burst_budget {
-            return budget;
+        match &self.burst_budget {
+            Some(budget) => budget.quota,
+            None => self.available_quota(),
         }
-        let send_quota = self.available_quota();
-        self.pending_burst = send_quota < self.mtu();
-        if self.pending_burst { 0 } else { send_quota }
     }
 
-    /// Return this epoch's outstanding probe allowance under the current guard.
+    /// Each space can assemble one outstanding probe per burst.
+    pub fn probe_quota(&self, epoch: Epoch) -> usize {
+        match &self.burst_budget {
+            Some(budget) if budget.probes[epoch] => self.mtu(),
+            _ => 0,
+        }
+    }
+
+    /// A probe can still be assembled when ordinary credit runs out.
+    pub fn has_probe_quota(&self) -> bool {
+        self.burst_budget.as_ref().is_some_and(|budget| budget.probes.contains(&true))
+    }
+
+    /// Only submission decrements the outstanding count, so cancellation can retry.
+    pub fn on_probe_sealed(&mut self, epoch: Epoch) {
+        if let Some(budget) = &mut self.burst_budget {
+            budget.probes[epoch] = false;
+        }
+    }
+
+    /// Number of ack-eliciting probes still owed in this space.
     pub fn need_send_ack_eliciting(&self, epoch: Epoch) -> usize {
         self.need_send_ack_eliciting_packets[epoch]
     }
 
-    /// Charge sealed bytes to the prepared budget without charging submitted bytes.
+    /// Charge in-flight bytes to this burst before submission.
     pub fn on_pkt_sealed(&mut self, sent_bytes: usize) {
-        if let Some(budget) = self.burst_budget.as_mut() {
-            *budget = budget.saturating_sub(sent_bytes);
+        if let Some(budget) = &mut self.burst_budget {
+            budget.quota = budget.quota.saturating_sub(sent_bytes);
         }
     }
 
@@ -507,11 +531,8 @@ impl CongestionController {
         // Tick runs inside the sender's poll; it must not notify a previous registration.
         self.tx_waker = None;
         self.tick()?;
-        let quota = self.available_quota();
-        // PTO uses each space's probe allowance for one datagram.
-        let probe = self.need_send_ack_eliciting_packets.iter().any(|&need| need > 0);
-        self.pending_burst = quota < self.mtu() || probe;
-        self.burst_budget = Some(if self.pending_burst { 0 } else { quota });
+        let probes = self.need_send_ack_eliciting_packets.map(|count| count > 0);
+        self.burst_budget = Some(BurstBudget { quota: self.available_quota(), probes });
         // ACK/recovery timers also need this waiter when quota is already available.
         // The path cancels it if the complete collect poll returns Ready.
         self.tx_waker = Some(cx.waker().clone());
@@ -534,6 +555,7 @@ impl CongestionController {
         }
         _ = self.packet_spaces[epoch].discard(&mut self.algorithm);
         self.need_send_ack_eliciting_packets[epoch] = 0;
+        self.on_probe_sealed(epoch);
         self.loss_detection_timer = None;
         self.pto_count = 0;
         self.pto_since = None;
@@ -644,12 +666,12 @@ impl ArcCC {
         let charged = blocked.clone();
         validation.on_blocked(move || {
             if let Some(cc) = blocked.upgrade() {
-                ArcCC(cc).on_blocked();
+                ArcCC(cc).on_credit_blocked();
             }
         });
         validation.on_charged(move || {
             if let Some(cc) = charged.upgrade() {
-                ArcCC(cc).on_charged();
+                ArcCC(cc).on_credit_charged();
             }
         });
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
@@ -704,11 +726,11 @@ impl ArcCC {
 }
 
 impl super::Transport for ArcCC {
-    fn on_blocked(&self) {
+    fn on_credit_blocked(&self) {
         self.lock().set_loss_detection_timer();
     }
 
-    fn on_charged(&self) {
+    fn on_credit_charged(&self) {
         let mut cc = self.lock();
         cc.set_loss_detection_timer();
         cc.wake_sender();
@@ -726,8 +748,7 @@ impl super::Transport for ArcCC {
         let mut guard = self.0.lock().unwrap();
         guard.tick()?;
 
-        if guard.pending_burst && guard.available_quota() >= guard.mtu() {
-            guard.pending_burst = false;
+        if guard.pending_burst && guard.available_quota() > 0 {
             guard.wake_sender();
         }
         if guard.need_ack() {
@@ -832,6 +853,36 @@ mod tests {
         controller_with_feedback(feedback)
     }
 
+    #[test]
+    fn probe_credit_is_per_space_and_consumed_once_per_burst() {
+        for target in Epoch::EPOCHS {
+            let mut cc = controller();
+            cc.hs_facts = Arc::new(HandshakeFacts::with_role(Role::Server));
+            let mut cx = Context::from_waker(Waker::noop());
+            cc.prepare_burst_budget(&mut cx).unwrap();
+            let quota = cc.send_quota();
+            assert!(quota >= MSS);
+            assert_eq!(Epoch::EPOCHS.map(|epoch| cc.probe_quota(epoch)), [0; 3]);
+
+            cc.send_ack_eliciting_packet(target, 2);
+            cc.prepare_burst_budget(&mut cx).unwrap();
+            assert_eq!(cc.send_quota(), quota);
+            for epoch in Epoch::EPOCHS {
+                assert_eq!(cc.probe_quota(epoch), if epoch == target { MSS } else { 0 });
+            }
+            cc.on_pkt_sealed(40);
+            assert_eq!(cc.send_quota(), quota - 40);
+            assert_eq!(cc.probe_quota(target), MSS, "padding alone cannot satisfy a probe");
+            cc.on_probe_sealed(target);
+            assert_eq!(Epoch::EPOCHS.map(|epoch| cc.probe_quota(epoch)), [0; 3]);
+            assert_eq!(cc.need_send_ack_eliciting(target), 2);
+            cc.on_pkt_sent(target, 0, true, MSS, true, None);
+            cc.prepare_burst_budget(&mut cx).unwrap();
+            assert_eq!(cc.need_send_ack_eliciting(target), 1);
+            assert_eq!(cc.probe_quota(target), MSS);
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn validation_updates_pto_immediately_without_retaining_the_controller() {
         let validation = ArcValidation::new();
@@ -860,12 +911,12 @@ mod tests {
             .revalidate(
                 move || {
                     if let Some(cc) = blocked.upgrade() {
-                        ArcCC(cc).on_blocked();
+                        ArcCC(cc).on_credit_blocked();
                     }
                 },
                 move || {
                     if let Some(cc) = charged.upgrade() {
-                        ArcCC(cc).on_charged();
+                        ArcCC(cc).on_credit_charged();
                     }
                 },
             )

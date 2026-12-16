@@ -1,10 +1,15 @@
 mod support {
     pub mod data;
     pub mod frames;
+    pub mod path;
     pub mod tls;
 }
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, atomic::AtomicU16},
+    task::{Context, Waker},
+    time::Duration,
+};
 
 use qbase::{
     Epoch,
@@ -13,8 +18,11 @@ use qbase::{
         io::{ReceiveFrame, SendFrame},
     },
     handshake::HandshakeFacts,
+    net::validate::ArcValidation,
+    packet::PacketContent,
     role::Role,
 };
+use qcongestion::{Algorithm, ArcCC, MSS, Transport};
 use qevent::quic::recovery::PacketLostTrigger;
 use qtransport::{
     keys::ArcKeys,
@@ -45,7 +53,7 @@ fn metadata(epoch: Epoch, frames: &[Frame]) -> qbase::packet::assemble::Metadata
     meta
 }
 
-fn record(space: &Space<ArcKeys<()>>) -> u64 {
+fn record<K>(space: &Space<K>) -> u64 {
     let frames = support::frames::take_frames(&mut space.crypto.outgoing());
     assert_eq!(frames.len(), 1);
     let (pn, _) = space.next_pn();
@@ -54,16 +62,20 @@ fn record(space: &Space<ArcKeys<()>>) -> u64 {
     pn
 }
 
-#[tokio::test]
-async fn retiring_early_spaces_preserves_data_and_is_idempotent() {
+fn initial_keys(side: tls_backend::Side) -> Arc<qtls::BidirectionalKeys> {
     let keys: qtls::BidirectionalKeys = qtls::default_provider()
         .cipher_suites
         .iter()
         .find_map(|suite| suite.tls13().and_then(|suite| suite.quic_suite()))
         .unwrap()
-        .keys(b"original", tls_backend::Side::Client, tls_backend::quic::Version::V1)
+        .keys(b"original", side, tls_backend::quic::Version::V1)
         .into();
-    let keys = Arc::new(keys);
+    Arc::new(keys)
+}
+
+#[tokio::test]
+async fn retiring_early_spaces_preserves_data_and_is_idempotent() {
+    let keys = initial_keys(tls_backend::Side::Client);
     let initial =
         Arc::new(InitialSpace::new(Default::default(), ArcKeys::new(keys.clone()), None, handshake_facts(false), Default::default()));
     let handshake = Arc::new(HandshakeSpace::new(Default::default(), ArcKeys::new(keys), handshake_facts(false), Default::default()));
@@ -86,6 +98,180 @@ async fn retiring_early_spaces_preserves_data_and_is_idempotent() {
     spaces.retire(Epoch::Data);
     spaces.retire(Epoch::Data);
     assert!(spaces.get(Epoch::Data).is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn handshake_probe_includes_server_hello_lost_before_pto() {
+    use qbase::util::IndexDeque;
+    use qcongestion::Resend;
+
+    for hello_acked in [false, true] {
+        let facts = Arc::new(HandshakeFacts::with_role(Role::Server));
+        facts.quit_mp_replaying();
+        facts.install_handshake_key();
+        facts.on_handshake_sent();
+        let keys = initial_keys(tls_backend::Side::Server);
+        let initial = Arc::new(InitialSpace::new(Default::default(), ArcKeys::new(keys.clone()), None, facts.clone(), Default::default()));
+        let handshake = Arc::new(HandshakeSpace::new(Default::default(), ArcKeys::new(keys), facts.clone(), Default::default()));
+        let spaces = ArcSpaces::default();
+        spaces.add(initial.clone());
+        spaces.add(handshake.clone());
+        let mut resenders = IndexDeque::<Arc<dyn Resend>, 2>::with_capacity(2);
+        resenders.push_back(initial.clone()).unwrap();
+        resenders.push_back(handshake.clone()).unwrap();
+        let validation = ArcValidation::new();
+        validation.on_received(1200);
+        let cc = ArcCC::new(
+            Algorithm::NewReno,
+            Duration::from_millis(25),
+            resenders.into(),
+            facts,
+            validation,
+            Arc::new(AtomicU16::new(MSS as u16)),
+        );
+
+        initial.crypto.writer().write_all(b"ServerHello").await.unwrap();
+        handshake.crypto.writer().write_all(b"handshake").await.unwrap();
+        let hello = record(&initial);
+        cc.on_pkt_sent(Epoch::Initial, hello, true, 140, true, None);
+        cc.on_pkt_sent(Epoch::Handshake, record(&handshake), true, 1060, true, None);
+        // Acknowledging a later padded Initial can declare ServerHello lost before the PTO.
+        let (padded, _) = initial.next_pn();
+        initial.on_sent(padded, true, Duration::from_secs(1), Duration::from_secs(3));
+        cc.on_pkt_sent(Epoch::Initial, padded, false, 1200, true, Some(0));
+        tokio::time::advance(cc.get_pto(Epoch::Initial) / 2).await;
+        let ack = |pn: u64| AckFrame::new(pn.try_into().unwrap(), 0u32.into(), 0u32.into(), vec![], None);
+        assert!(!initial.recv_frame(ack(padded)).unwrap().1);
+        cc.on_ack_rcvd(Epoch::Initial, &ack(padded));
+        if hello_acked {
+            assert!(initial.recv_frame(ack(hello)).unwrap().1);
+            cc.on_ack_rcvd(Epoch::Initial, &ack(hello));
+        }
+
+        tokio::time::advance(cc.get_pto(Epoch::Handshake)).await;
+        let mut cx = Context::from_waker(Waker::noop());
+        let quota = cc.send_quota();
+        assert!(quota >= MSS);
+        cc.prepare_burst_budget(&mut cx).unwrap();
+        assert_eq!(cc.send_quota(), quota);
+        assert_eq!(cc.lock().probe_quota(Epoch::Initial), 0, "ServerHello uses ordinary credit");
+        assert_eq!(cc.need_send_ack_eliciting(Epoch::Initial), 0);
+        assert_eq!(cc.need_send_ack_eliciting(Epoch::Handshake), 1);
+        let mut assemble = || {
+            spaces.poll_dump(
+                &mut cx,
+                &mut cc.lock(),
+                0,
+                Default::default(),
+                &mut [0; MSS],
+                PacketContent::PathValidate,
+                &mut Vec::new(),
+                &mut [],
+            )
+        };
+        let (size, packets) = assemble();
+        assert_eq!(packets.last().unwrap().epoch(), Epoch::Handshake);
+        assert!(packets.iter().all(|packet| packet.content.is_effective_payload()));
+        if hello_acked {
+            assert_eq!(packets.len(), 1);
+            assert!(size < 1200, "a Handshake-only probe needs no Initial padding");
+        } else {
+            assert_eq!(packets[0].epoch(), Epoch::Initial);
+            assert!(packets[0].pktlen < 1200);
+            assert_eq!(size, 1200);
+        }
+        assert_eq!(cc.send_quota(), quota - size);
+        handshake.crypto.writer().write_all(b"more").await.unwrap();
+        let (next_size, next) = assemble();
+        assert_eq!(next.len(), 1);
+        assert!(next[0].content.is_effective_payload());
+        assert_eq!(cc.send_quota(), quota - size - next_size);
+        assert_eq!(assemble().0, 0, "the next datagram must not repeat the probe PING");
+        assert_eq!(cc.need_send_ack_eliciting(Epoch::Handshake), 1, "only submission consumes the probe");
+    }
+}
+
+async fn spaces_with_full_initial() -> (Arc<HandshakeFacts>, ArcSpaces) {
+    let facts = handshake_facts(false);
+    facts.install_handshake_key();
+    let keys = initial_keys(tls_backend::Side::Client);
+    let initial = Arc::new(InitialSpace::new(Default::default(), ArcKeys::new(keys.clone()), None, facts.clone(), Default::default()));
+    // The CRYPTO fits in one Initial, leaving too little room for a Handshake header.
+    initial.crypto.writer().write_all(&[1; 1154]).await.unwrap();
+    let spaces = ArcSpaces::default();
+    spaces.add(initial);
+    spaces.add(Arc::new(HandshakeSpace::new(Default::default(), ArcKeys::new(keys), facts.clone(), Default::default())));
+    (facts, spaces)
+}
+
+#[tokio::test(start_paused = true)]
+async fn full_initial_datagram_leaves_the_handshake_probe_for_the_next_datagram() {
+    use qbase::{cid::ArcRemoteCids, net::route::Pathway, time::heartbeat::ArcHeartbeat};
+    use qtransport::{ArcReliableFrames, path::Datagram};
+
+    for quota in [2 * MSS, MSS + 1, MSS, 0] {
+        let (facts, spaces) = spaces_with_full_initial().await;
+        let path = support::path::path(
+            ArcRemoteCids::client(Default::default(), ArcReliableFrames::with_capacity(0)),
+            Pathway::new("127.0.0.1:4400".parse().unwrap(), "127.0.0.1:5500".parse().unwrap()),
+            facts,
+            spaces,
+            Default::default(),
+            ArcHeartbeat::new(),
+            Default::default(),
+        );
+        path.validation.exempt().unwrap();
+        let cc = &path.cc;
+        cc.on_pkt_sent(Epoch::Initial, 0, true, cc.send_quota() - quota - MSS, true, None);
+        cc.on_pkt_sent(Epoch::Handshake, 0, true, MSS, true, None);
+        tokio::time::advance(cc.get_pto(Epoch::Initial)).await;
+        let mut datagrams = std::array::from_fn::<_, 3, _>(|_| Datagram::default());
+        let mut frames = Vec::new();
+        for _ in 0..2 {
+            let (count, _) = path.collect(&mut datagrams, &mut frames).await.unwrap();
+            assert_eq!(count, 2, "ordinary credit {quota}");
+            for epoch in [Epoch::Initial, Epoch::Handshake] {
+                assert_eq!(cc.lock().probe_quota(epoch), 0);
+                assert_eq!(cc.need_send_ack_eliciting(epoch), 1);
+            }
+            // Cancel before submission. Both probes must be available again.
+            path.refresh(&mut datagrams, &mut frames);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_an_initial_probe_can_exceed_ordinary_credit_for_initial_padding() {
+    for epoch in [Epoch::Initial, Epoch::Handshake] {
+        let (facts, spaces) = spaces_with_full_initial().await;
+        let validation = ArcValidation::new();
+        validation.exempt().unwrap();
+        let cc =
+            ArcCC::new(Algorithm::NewReno, Duration::ZERO, Default::default(), facts, validation, Arc::new(AtomicU16::new(MSS as u16)));
+        cc.on_pkt_sent(epoch, 0, true, cc.send_quota() - MSS, true, None);
+        tokio::time::advance(cc.get_pto(epoch)).await;
+        let mut cx = Context::from_waker(Waker::noop());
+        cc.prepare_burst_budget(&mut cx).unwrap();
+        assert_eq!(cc.send_quota(), MSS);
+        let overhead = 24;
+        let (size, packets) = spaces.poll_dump(
+            &mut cx,
+            &mut cc.lock(),
+            overhead,
+            Default::default(),
+            &mut [0; MSS],
+            PacketContent::PathValidate,
+            &mut Vec::new(),
+            &mut [],
+        );
+        assert_eq!(packets.len(), 1);
+        assert_eq!(packets[0].epoch(), epoch);
+        assert!(packets[0].content.is_ack_eliciting());
+        if epoch == Epoch::Initial {
+            assert_eq!(size, MSS);
+        }
+        assert_eq!(cc.send_quota(), MSS.saturating_sub(size + overhead));
+    }
 }
 
 #[tokio::test]
