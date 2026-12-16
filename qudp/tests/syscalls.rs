@@ -32,7 +32,7 @@ thread_local! {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     static TRUNCATE_CONTROL: Cell<bool> = const { Cell::new(false) };
     #[cfg(all(feature = "udp_offload_opt", any(target_os = "linux", target_os = "android")))]
-    static LAST_UDP_SEGMENT: Cell<Option<u16>> = const { Cell::new(None) };
+    static LAST_UDP_SEGMENTS: Cell<[Option<u16>; BATCH_SIZE]> = const { Cell::new([None; BATCH_SIZE]) };
 }
 
 // Compile the real backend against forwarding syscalls with one injected EINTR.
@@ -55,18 +55,20 @@ pub unsafe fn sendmsg(fd: c_int, msg: *const msghdr, flags: c_int) -> ssize_t {
 pub unsafe fn sendmmsg(fd: c_int, msgs: *mut mmsghdr, len: c_uint, flags: c_int) -> c_int {
     SEND_CALLS.set(SEND_CALLS.get() + 1);
     #[cfg(feature = "udp_offload_opt")]
-    if len > 0 {
-        let header = unsafe { &(*msgs).msg_hdr };
-        let mut current = unsafe { real_libc::CMSG_FIRSTHDR(header) };
-        let mut segment = None;
-        while let Some(cmsg) = unsafe { current.as_ref() } {
-            if (cmsg.cmsg_level, cmsg.cmsg_type) == (real_libc::SOL_UDP, real_libc::UDP_SEGMENT) {
-                segment = Some(unsafe { real_libc::CMSG_DATA(current).cast::<u16>().read_unaligned() });
-                break;
+    {
+        let mut segments = [None; BATCH_SIZE];
+        for (index, segment) in segments.iter_mut().take(len as usize).enumerate() {
+            let header = unsafe { &(*msgs.add(index)).msg_hdr };
+            let mut current = unsafe { real_libc::CMSG_FIRSTHDR(header) };
+            while let Some(cmsg) = unsafe { current.as_ref() } {
+                if (cmsg.cmsg_level, cmsg.cmsg_type) == (real_libc::SOL_UDP, real_libc::UDP_SEGMENT) {
+                    *segment = Some(unsafe { real_libc::CMSG_DATA(current).cast::<u16>().read_unaligned() });
+                    break;
+                }
+                current = unsafe { real_libc::CMSG_NXTHDR(header, current) };
             }
-            current = unsafe { real_libc::CMSG_NXTHDR(header, current) };
         }
-        LAST_UDP_SEGMENT.set(segment);
+        LAST_UDP_SEGMENTS.set(segments);
     }
     if let Some(error) = SEND_ERROR.take() {
         error.set();
@@ -281,22 +283,23 @@ async fn truncated_control_returns_an_error_and_allows_later_receives() -> io::R
 
 #[cfg(all(feature = "udp_offload_opt", any(target_os = "linux", target_os = "android")))]
 #[tokio::test(flavor = "current_thread")]
-async fn udp_segment_is_only_set_for_segmented_batches() -> io::Result<()> {
+async fn udp_segment_is_only_set_for_messages_that_need_segmentation() -> io::Result<()> {
     for (bind, peer_bind) in [("127.0.0.1:0", "127.0.0.1:0"), ("[::1]:0", "[::1]:0"), ("0.0.0.0:0", "127.0.0.1:0"), ("[::]:0", "[::1]:0")] {
         let socket = UdpSocket::bind(bind.parse().unwrap())?;
         let peer = tokio::net::UdpSocket::bind(peer_bind).await?;
         let mut line = Line::new(Link::new(socket.address(), peer.local_addr()?), 64, None, 5);
 
         assert_eq!(socket.sendmsg(&[IoSlice::new(b""), IoSlice::new(b"four"), IoSlice::new(b"first")], &line)?, 3);
-        assert_eq!(LAST_UDP_SEGMENT.get(), None);
+        assert_eq!(LAST_UDP_SEGMENTS.get()[..3], [None; 3]);
 
         line.seg_size = 0;
         assert_eq!(socket.sendmsg(&[IoSlice::new(b"firstotherend")], &line)?, 1);
-        assert_eq!(LAST_UDP_SEGMENT.get(), None);
+        assert_eq!(LAST_UDP_SEGMENTS.get()[0], None);
 
         line.seg_size = 5;
-        assert_eq!(socket.sendmsg(&[IoSlice::new(b"firstotherend")], &line)?, 1);
-        assert_eq!(LAST_UDP_SEGMENT.get(), Some(5));
+        let buffers = [IoSlice::new(b"four"), IoSlice::new(b"firstotherend"), IoSlice::new(b"equal")];
+        assert_eq!(socket.sendmsg(&buffers, &line)?, 3);
+        assert_eq!(LAST_UDP_SEGMENTS.get()[..3], [None, Some(5), None]);
     }
     Ok(())
 }

@@ -35,7 +35,7 @@ pub(super) fn sendmsg(socket: &UdpSocket, buffers: &[IoSlice<'_>], line: &Line) 
     let mut control = ControlBuffer { bytes: [0; SEND_CONTROL_BUFFER_SIZE] };
     let control_ptr = ptr::from_mut(&mut control).cast::<u8>();
     #[cfg(any(target_os = "android", target_os = "linux"))]
-    let control_len = {
+    let (pktinfo_len, control_len) = {
         let src = if line.src.ip().is_unspecified() {
             socket.io.local_addr()?
         } else {
@@ -43,11 +43,28 @@ pub(super) fn sendmsg(socket: &UdpSocket, buffers: &[IoSlice<'_>], line: &Line) 
         };
         let packet_info = PacketInfo::new(src.ip(), socket.ifindex);
         let mut len = 0;
-        #[cfg(feature = "udp_offload_opt")]
-        if line.seg_size != 0 && buffers[..batch_size].iter().any(|buffer| buffer.len() > usize::from(line.seg_size)) {
-            // The aligned, zeroed buffer has space for both GSO and packet info.
+        if let Some(info) = &packet_info {
+            let (level, kind, data, size) = match info {
+                PacketInfo::V4(info) => (libc::IPPROTO_IP, libc::IP_PKTINFO, ptr::from_ref(info).cast::<u8>(), mem::size_of_val(info)),
+                PacketInfo::V6(info) => (libc::IPPROTO_IPV6, libc::IPV6_PKTINFO, ptr::from_ref(info).cast::<u8>(), mem::size_of_val(info)),
+            };
+            // The aligned, zeroed buffer fits either packet-info payload.
             unsafe {
                 let header = control_ptr.cast::<libc::cmsghdr>();
+                (*header).cmsg_len = libc::CMSG_LEN(size as _) as _;
+                (*header).cmsg_level = level;
+                (*header).cmsg_type = kind;
+                ptr::copy_nonoverlapping(data, libc::CMSG_DATA(header), size);
+                len = libc::CMSG_SPACE(size as _) as usize;
+            }
+        }
+        // Put UDP_SEGMENT last so ordinary datagrams can share just the packet-info prefix.
+        let pktinfo_len = len;
+        #[cfg(feature = "udp_offload_opt")]
+        if line.seg_size != 0 {
+            // CMSG_SPACE keeps the next header aligned and the buffer fits both messages.
+            unsafe {
+                let header = control_ptr.add(len).cast::<libc::cmsghdr>();
                 (*header).cmsg_len = libc::CMSG_LEN(size_of::<u16>() as _) as _;
                 (*header).cmsg_level = libc::SOL_UDP;
                 (*header).cmsg_type = libc::UDP_SEGMENT;
@@ -55,30 +72,10 @@ pub(super) fn sendmsg(socket: &UdpSocket, buffers: &[IoSlice<'_>], line: &Line) 
                 len += libc::CMSG_SPACE(size_of::<u16>() as _) as usize;
             }
         }
-        if let Some(info) = &packet_info {
-            let (level, kind, data, size) = match info {
-                PacketInfo::V4(info) => (libc::IPPROTO_IP, libc::IP_PKTINFO, ptr::from_ref(info).cast::<u8>(), mem::size_of_val(info)),
-                PacketInfo::V6(info) => (libc::IPPROTO_IPV6, libc::IPV6_PKTINFO, ptr::from_ref(info).cast::<u8>(), mem::size_of_val(info)),
-            };
-            // CMSG_SPACE keeps the offset aligned; either payload fits the remaining space.
-            unsafe {
-                let header = control_ptr.add(len).cast::<libc::cmsghdr>();
-                (*header).cmsg_len = libc::CMSG_LEN(size as _) as _;
-                (*header).cmsg_level = level;
-                (*header).cmsg_type = kind;
-                ptr::copy_nonoverlapping(data, libc::CMSG_DATA(header), size);
-                len += libc::CMSG_SPACE(size as _) as usize;
-            }
-        }
-        len
+        (pktinfo_len, len)
     };
     #[cfg(any(target_os = "freebsd", target_os = "netbsd"))]
-    let control_len = 0;
-    let control_ptr = if control_len == 0 {
-        ptr::null_mut()
-    } else {
-        control_ptr.cast()
-    };
+    let (pktinfo_len, control_len) = (0, 0);
 
     let sock_addr = SockaddrStorage::from(line.dst);
     let mut iovecs = [libc::iovec { iov_base: ptr::null_mut(), iov_len: 0 }; BATCH_SIZE];
@@ -92,8 +89,15 @@ pub(super) fn sendmsg(socket: &UdpSocket, buffers: &[IoSlice<'_>], line: &Line) 
         header.msg_namelen = sock_addr.len();
         header.msg_iov = ptr::addr_of_mut!(iovecs[index]);
         header.msg_iovlen = 1;
-        header.msg_control = control_ptr;
-        header.msg_controllen = control_len as _;
+        let len = if buffer.len() > usize::from(line.seg_size) {
+            control_len
+        } else {
+            pktinfo_len
+        };
+        if len != 0 {
+            header.msg_control = control_ptr.cast();
+            header.msg_controllen = len as _;
+        }
     }
 
     let fd = socket.io.as_raw_fd();
