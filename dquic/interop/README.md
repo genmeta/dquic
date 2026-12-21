@@ -175,7 +175,7 @@ ngtcp2, msquic, quinn and aioquic. No registry credentials are needed.
 
 Each peer job runs both client/server directions through the official
 [Interop Runner](https://github.com/quic-interop/quic-interop-runner), pinned to
-`ee53e50e1ed33b7871bf67bdb0a7de7d173dd8bb`. Required scenarios are:
+`1458e18e271c55dae8acc972ee54714296b60c8f`. Required scenarios are:
 
 * `handshake`, `transfer`, `longrtt`, `multiplexing`, `blackhole`;
 * `amplificationlimit`, `handshakeloss`, `transferloss`;
@@ -253,11 +253,11 @@ selected for a peer are shown as `—`. CI independently enforces its required
 scenario list. The reporting workflow must first be merged into `main` before GitHub
 can trigger its `workflow_run` event. No additional token secret is needed.
 
-To run the same matrix entry locally with Docker and a recent tshark installed:
+To run the same matrix entry locally with Docker Compose and tshark 4.5.0 or newer:
 
 ```sh
 git clone https://github.com/quic-interop/quic-interop-runner target/interop-runner
-git -C target/interop-runner checkout ee53e50e1ed33b7871bf67bdb0a7de7d173dd8bb
+git -C target/interop-runner checkout 1458e18e271c55dae8acc972ee54714296b60c8f
 python3 -m pip install -r target/interop-runner/requirements.txt
 docker build -f dquic/interop/Dockerfile -t dquic-interop:local .
 python3 dquic/interop/ci.py target/interop-runner quic-go
