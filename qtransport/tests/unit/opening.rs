@@ -147,6 +147,7 @@ async fn authentication_budget_spans_levels_paths_and_generations_and_stops_queu
             _ => panic!(),
         }
     }
+    assert_eq!(paths.metrics.failed_opened(), 2);
     let ([client, server], _) = material::handshake_with(crypto::provider());
     let sending = ArcOneRttKeys::from(client);
     let data = data(&receiver, server.into());
@@ -162,6 +163,7 @@ async fn authentication_budget_spans_levels_paths_and_generations_and_stops_queu
     let start = tokio::time::Instant::now();
     receive(data.clone(), paths.clone(), vec![old_forgery, valid, new_forgery, queued]).await;
     assert_eq!(crypto::opened() - before, 3, "the queued valid packet must never reach AEAD");
+    assert_eq!(paths.metrics.failed_opened(), crypto::LIMIT as usize);
     assert_eq!(paths.terminator.clone().now_or_never().unwrap().kind(), ErrorKind::AeadLimitReached);
     assert_eq!(tokio::time::Instant::now(), start);
     assert!(data.rcvd_journal.covers_range(1..=1));
