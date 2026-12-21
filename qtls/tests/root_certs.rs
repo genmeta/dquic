@@ -16,8 +16,16 @@ fn tls_endpoints_require_an_explicit_nonempty_root_store() {
     };
 
     assert!(matches!(TlsClient::new(config()), Err(TlsConfigError::RootCertsNotSet)));
+    assert!(matches!(RootCerts::certificates(), Err(TlsConfigError::RootCertsNotSet)));
     assert!(RootCerts::set([]).is_err());
 
-    RootCerts::set([CertificateDer::from_pem_slice(CA_CERT).unwrap()]).unwrap();
+    let first = CertificateDer::from_pem_slice(CA_CERT).unwrap();
+    RootCerts::set([first.clone()]).unwrap();
     TlsClient::new(config()).unwrap();
+
+    let snapshot = RootCerts::certificates().unwrap();
+    let second = CertificateDer::from_pem_slice(include_bytes!("keychain/root/rootCA-ECC.crt")).unwrap();
+    RootCerts::set([second.clone()]).unwrap();
+    assert_eq!(&*snapshot, &[first]);
+    assert_eq!(&*RootCerts::certificates().unwrap(), &[second]);
 }

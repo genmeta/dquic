@@ -27,6 +27,11 @@ impl RootCerts {
         Ok(())
     }
 
+    /// A snapshot of the DER roots installed by the latest successful [`Self::set`].
+    pub fn certificates() -> Result<Arc<[CertificateDer<'static>]>, TlsConfigError> {
+        Ok(Self::get()?.certificates)
+    }
+
     pub(crate) fn get() -> Result<RootCertsSnapshot, TlsConfigError> {
         root_certs()
             .read()
