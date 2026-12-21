@@ -1,17 +1,17 @@
 use std::{
     collections::BTreeMap,
     io,
-    sync::{Arc, Mutex, atomic::Ordering},
+    sync::{Arc, Mutex},
     task::Waker,
     time::Duration,
 };
 
-use portable_atomic::AtomicU64;
 use qbase::{
     Epoch,
     error::{ErrorKind, QuicError},
     frame::{PathChallengeFrame, PathResponseFrame},
     handshake::HandshakeFacts,
+    metric::ArcConnectionMetrics,
     net::{route::Pathway, validate::ArcValidations, waker::UnregisterWaker},
     role::Role,
     time::{heartbeat::ArcHeartbeat, timer::ArcIdleTimer},
@@ -47,8 +47,8 @@ pub struct Paths {
     pub cid_registry: CidRegistry,
     pub puncher: ArcPuncher,
     pub terminator: ArcTerminator,
+    pub metrics: ArcConnectionMetrics,
     idle_timer: ArcIdleTimer,
-    failed_opened: AtomicU64,
 }
 
 impl Paths {
@@ -88,8 +88,8 @@ impl Paths {
             cid_registry,
             puncher,
             terminator: terminator.clone(),
+            metrics: ArcConnectionMetrics::default(),
             idle_timer: ArcIdleTimer::new(),
-            failed_opened: AtomicU64::new(0),
         });
         tokio::spawn({
             let weak = Arc::downgrade(&paths);
@@ -256,8 +256,10 @@ impl Paths {
     }
 
     /// Share the authentication failure budget across paths and encryption levels.
+    /// On 32-bit targets the counter may saturate before the key's integrity limit.
     pub fn on_authentication_failed(&self, limit: u64) {
-        if self.failed_opened.fetch_add(1, Ordering::Relaxed) >= limit.saturating_sub(1) {
+        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+        if self.metrics.on_pkt_failed_opened() >= limit {
             self.terminator.abort(QuicError::with_default_fty(ErrorKind::AeadLimitReached, "packet protection integrity limit").into());
         }
     }

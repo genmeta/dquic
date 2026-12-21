@@ -40,6 +40,16 @@ fn test_on_data_acked() {
 }
 
 #[test]
+fn failed_opened_counts_packet_failures_across_handles() {
+    let metrics = ArcConnectionMetrics::default();
+    let other = metrics.clone();
+    assert_eq!(metrics.failed_opened(), 0);
+    assert_eq!(metrics.on_pkt_failed_opened(), 1);
+    assert_eq!(other.on_pkt_failed_opened(), 2);
+    assert_eq!(metrics.failed_opened(), 2);
+}
+
+#[test]
 fn test_full_data_flow() {
     let metrics = ConnectionMetrics::default();
 

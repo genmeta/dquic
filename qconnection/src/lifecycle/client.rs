@@ -96,7 +96,7 @@ pub async fn client_growing(
                 parameters.local(ParameterId::InitialMaxStreamsBidi),
                 parameters.local(ParameterId::InitialMaxStreamsUni),
             ));
-            let streams = DataStreams::new(parameters.clone(), concurrency, reliable_frames.clone(), Default::default());
+            let streams = DataStreams::new(parameters.clone(), concurrency, reliable_frames.clone(), paths.metrics.clone());
             terminator.register(Arc::new(streams.clone()));
             let data_space = Arc::new(DataSpace::new(
                 scid,

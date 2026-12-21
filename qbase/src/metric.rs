@@ -3,12 +3,13 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-/// Metrics for tracking data volumes in a QUIC connection.
+/// Metrics for a QUIC connection.
 ///
 /// This struct provides atomic counters to track:
 /// - Data written by application but not yet sent
 /// - Data sent but not yet acknowledged
 /// - Data sent and acknowledged
+/// - Packet authentication failures
 ///
 /// Pending and inflight data must each fit in `usize`. The cumulative acknowledged
 /// counter wraps at `usize::MAX`; see [`Self::acked_bytes`] for sampling it.
@@ -20,6 +21,8 @@ pub struct ConnectionMetrics {
     inflight_bytes: AtomicUsize,
     /// Data sent and acknowledged by peer
     acked_bytes: AtomicUsize,
+    /// Packets that failed authentication
+    failed_opened: AtomicUsize,
 }
 
 impl ConnectionMetrics {
@@ -48,6 +51,14 @@ impl ConnectionMetrics {
         self.inflight_bytes.fetch_sub(amount, Ordering::Relaxed);
     }
 
+    /// Records a packet authentication failure and returns the count, capped at `usize::MAX`.
+    #[allow(deprecated, reason = "fetch_update supports the workspace's Rust 1.88 minimum version")]
+    pub fn on_pkt_failed_opened(&self) -> usize {
+        self.failed_opened
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| count.checked_add(1))
+            .map_or(usize::MAX, |count| count + 1)
+    }
+
     /// Gets the current amount of data pending to be sent.
     pub fn pending_bytes(&self) -> usize {
         self.pending_bytes.load(Ordering::Relaxed)
@@ -67,7 +78,26 @@ impl ConnectionMetrics {
     pub fn acked_bytes(&self) -> usize {
         self.acked_bytes.load(Ordering::Relaxed)
     }
+
+    /// Returns the total packet authentication failures across all paths and encryption levels.
+    pub fn failed_opened(&self) -> usize {
+        self.failed_opened.load(Ordering::Relaxed)
+    }
 }
 
 /// Arc-wrapped ConnectionMetrics for shared ownership across the connection.
 pub type ArcConnectionMetrics = Arc<ConnectionMetrics>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_opened_saturates_at_usize_max() {
+        let metrics = ConnectionMetrics::default();
+        metrics.failed_opened.store(usize::MAX - 1, Ordering::Relaxed);
+        assert_eq!(metrics.on_pkt_failed_opened(), usize::MAX);
+        assert_eq!(metrics.on_pkt_failed_opened(), usize::MAX);
+        assert_eq!(metrics.failed_opened(), usize::MAX);
+    }
+}

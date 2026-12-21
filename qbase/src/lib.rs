@@ -36,7 +36,7 @@ pub mod flow;
 pub mod frame;
 /// Handshake signal for QUIC connections.
 pub mod handshake;
-/// QUIC connection metrics for tracking data volumes.
+/// QUIC connection metrics for stream data and packet authentication failures.
 pub mod metric;
 /// Endpoint address and Pathway.
 pub mod net;
