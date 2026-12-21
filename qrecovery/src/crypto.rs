@@ -53,8 +53,16 @@ mod send {
                     }
                     Err(Poll::Ready(())) => return Poll::Ready(0),
                     Err(Poll::Pending) => {
-                        self.tx_wakers.add(cx.waker());
-                        return Poll::Pending;
+                        // Only piggyback in-flight CRYPTO on an already populated handshake packet.
+                        if start > 0
+                            && self.epoch != Epoch::Data
+                            && let Some(data) = self.sndbuf.peek_flighting(predicate)
+                        {
+                            data
+                        } else {
+                            self.tx_wakers.add(cx.waker());
+                            return Poll::Pending;
+                        }
                     }
                 };
                 let frame = CryptoFrame::new(VarInt::from_u64(range.start).unwrap(), VarInt::from_u64(range.end - range.start).unwrap());

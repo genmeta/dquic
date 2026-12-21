@@ -115,6 +115,12 @@ impl BufMap {
         }
     }
 
+    fn first_flighting(&self) -> Option<Range<u64>> {
+        let mut states = self.0.iter();
+        let start = states.find(|state| state.color() == Color::Flighting)?.offset();
+        Some(start..states.next().map_or(self.size(), State::offset))
+    }
+
     // 挑选Lost/Pending的数据发送。越靠前的数据，越高优先级发送；
     // 丢包重传的数据，相比于Pending数据更靠前，因此具有更高的优先级。
     fn pick<P>(&mut self, predicate: P, flow_limit: usize, send_window_size: u64) -> Result<(Range<u64>, bool), Poll<()>>
@@ -617,26 +623,37 @@ impl SendBuf {
     where
         P: Fn(u64) -> Option<usize>,
     {
-        self.state.pick(predicate, flow_limit, self.max_data()).map(|(range, is_fresh)| {
-            let iter = self
-                .data
-                .iter()
-                .scan(self.offset, |offset, data| {
-                    let current_range = *offset..*offset + data.len() as u64;
-                    *offset += data.len() as u64;
-                    Some((current_range, data))
-                })
-                .filter(move |(slice, ..)| slice.end > range.start && slice.start < range.end)
-                .map(move |(slice, data)| {
-                    if slice.start >= range.start && slice.end <= range.end {
-                        data.clone()
-                    } else {
-                        data.slice((range.start.saturating_sub(slice.start)) as usize..(range.end.min(slice.end) - slice.start) as usize)
-                    }
-                });
+        let (range, is_fresh) = self.state.pick(predicate, flow_limit, self.max_data())?;
+        Ok(self.data(range, is_fresh))
+    }
 
-            (range, is_fresh, iter.collect())
-        })
+    /// Take a prefix of the first in-flight range without changing its state.
+    pub(crate) fn peek_flighting(&self, predicate: impl FnOnce(u64) -> Option<usize>) -> Option<Data<'_>> {
+        let mut range = self.state.first_flighting()?;
+        let capacity = predicate(range.start)?;
+        range.end = range.end.min(range.start.saturating_add(capacity as u64));
+        Some(self.data(range, false))
+    }
+
+    fn data(&self, range: Range<u64>, is_fresh: bool) -> Data<'_> {
+        let iter = self
+            .data
+            .iter()
+            .scan(self.offset, |offset, data| {
+                let current_range = *offset..*offset + data.len() as u64;
+                *offset += data.len() as u64;
+                Some((current_range, data))
+            })
+            .filter(move |(slice, ..)| slice.end > range.start && slice.start < range.end)
+            .map(move |(slice, data)| {
+                if slice.start >= range.start && slice.end <= range.end {
+                    data.clone()
+                } else {
+                    data.slice((range.start.saturating_sub(slice.start)) as usize..(range.end.min(slice.end) - slice.start) as usize)
+                }
+            });
+
+        (range, is_fresh, iter.collect())
     }
 
     /// Called when the `range` of data sent is acknowledged by the peer.
