@@ -434,14 +434,82 @@ mod poll_tests {
         task::{Context, Poll, Waker},
     };
 
-    use bytes::BytesMut;
+    use bytes::{BufMut, Bytes, BytesMut};
     use qbase::{
+        Epoch,
+        frame::{AckFrame, CryptoFrame, Frame, FrameReader, PingFrame},
         handshake::HandshakeFacts,
-        packet::{GetType, LongHeaderBuilder, Package, PacketBuffer},
+        packet::{Assemble, GetType, LongHeaderBuilder, Package, PacketBuffer, PacketContent, Type},
         role::Role,
     };
     use qrecovery::crypto::*;
     use tokio::io::AsyncWriteExt;
+
+    fn crypto_frames(
+        stream: &CryptoStream,
+        ty: Type,
+        mut prefix: impl Package<bytes::buf::Limit<BytesMut>>,
+        credit: usize,
+    ) -> Vec<(u64, Bytes)> {
+        let mut bytes = BytesMut::new().limit(64);
+        let mut frames = Vec::new();
+        let mut buffer = PacketBuffer::new(&mut bytes, credit, &mut frames, ty, 0, 0);
+        let mut cx = Context::from_waker(Waker::noop());
+        let _ = buffer.assemble(&mut cx, PacketContent::EffectivePayload, &mut [&mut prefix, &mut stream.outgoing()]);
+        FrameReader::new(bytes.into_inner().freeze(), ty, 3)
+            .filter_map(|frame| match frame.unwrap().0 {
+                Frame::Crypto(frame, data) => Some((frame.offset(), data)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn only_nonempty_initial_and_handshake_packets_repeat_flighting_crypto() {
+        let header = || LongHeaderBuilder::with_cid(Default::default(), Default::default());
+        for (epoch, ty) in [
+            (Epoch::Initial, header().initial(vec![]).get_type()),
+            (Epoch::Handshake, header().handshake().get_type()),
+            (Epoch::Data, Type::Short(0.into())),
+        ] {
+            let facts = Arc::new(HandshakeFacts::with_role(Role::Server));
+            facts.quit_mp_replaying();
+            let stream = CryptoStream::new(epoch, facts, Default::default());
+            let hello = [(0, Bytes::from_static(b"ServerHello"))];
+            stream.writer().write_all(b"ServerHello").await.unwrap();
+            assert_eq!(crypto_frames(&stream, ty, None::<PingFrame>, 64), hello);
+            assert!(crypto_frames(&stream, ty, None::<PingFrame>, 64).is_empty());
+            let ack = AckFrame::new(1u32.into(), 0u32.into(), 0u32.into(), vec![], None);
+            let expected = if epoch == Epoch::Data {
+                &[][..]
+            } else {
+                &hello[..]
+            };
+            assert_eq!(crypto_frames(&stream, ty, ack, 64), expected, "{epoch:?}");
+            assert_eq!(crypto_frames(&stream, ty, PingFrame, 64), expected, "{epoch:?}");
+            stream.outgoing().on_data_acked(&CryptoFrame::new(0u32.into(), 11u32.into()));
+            assert!(crypto_frames(&stream, ty, PingFrame, 64).is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn piggyback_respects_credit_acknowledged_gaps_and_regular_crypto() {
+        let stream = CryptoStream::new(Epoch::Initial, Arc::new(HandshakeFacts::with_role(Role::Client)), Default::default());
+        let ty = LongHeaderBuilder::with_cid(Default::default(), Default::default()).initial(vec![]).get_type();
+        let send = |credit| crypto_frames(&stream, ty, PingFrame, credit);
+        stream.writer().write_all(b"abc").await.unwrap();
+        stream.writer().write_all(b"defgh").await.unwrap();
+        assert_eq!(send(64), [(0, Bytes::from_static(b"abcdefgh"))]);
+        stream.outgoing().on_data_acked(&CryptoFrame::new(0u32.into(), 1u32.into()));
+        stream.outgoing().on_data_acked(&CryptoFrame::new(5u32.into(), 1u32.into()));
+        // PING and the CRYPTO frame header take four bytes.
+        assert!(send(4).is_empty());
+        assert_eq!(send(6), [(1, Bytes::from_static(b"bc"))]);
+        assert_eq!(send(64), [(1, Bytes::from_static(b"bcde"))]);
+        stream.outgoing().may_loss_data(&CryptoFrame::new(6u32.into(), 2u32.into()));
+        stream.writer().write_all(b"ij").await.unwrap();
+        assert_eq!(send(64), [(6, Bytes::from_static(b"gh")), (8, Bytes::from_static(b"ij"))]);
+    }
 
     #[tokio::test]
     async fn multipath_handshaking_keeps_flighting_between_polls() {
