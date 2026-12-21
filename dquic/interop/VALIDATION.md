@@ -1,7 +1,7 @@
 # Interop validation
 
 Native checks were run on macOS x86_64 on 25 November 2026. The container and
-official Runner matrix are also exercised on GitHub-hosted Ubuntu 24.04; see
+official Runner matrix were also exercised on GitHub-hosted Ubuntu 24.04. See
 the GitHub Actions results below.
 
 ## Workspace regression
@@ -122,7 +122,7 @@ unsupported, null and failed results all fail the job; no failure is converted
 to a passing or skipped result. Performance measurements are opt-in and were
 not enabled for these correctness runs.
 
-The Runner is pinned to `ee53e50e1ed33b7871bf67bdb0a7de7d173dd8bb`. Peer images
+These runs used Runner `ee53e50e1ed33b7871bf67bdb0a7de7d173dd8bb`. Peer images
 use the upstream manifest's tags; exact image IDs/digests, Docker/tshark versions,
 JSON results, logs, pcaps and key logs are retained in each `interop-PEER`
 artifact. The endpoint image contains its resolved Cargo.lock.

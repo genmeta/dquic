@@ -83,7 +83,7 @@ jobs:
 
   interop:
     needs: image
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -94,13 +94,9 @@ jobs:
       - name: Check out official Interop Runner
         uses: actions/checkout@v6
         with:
-          repository: genmeta/quic-interop-runner
-          ref: ee53e50e1ed33b7871bf67bdb0a7de7d173dd8bb
+          repository: quic-interop/quic-interop-runner
+          ref: 1458e18e271c55dae8acc972ee54714296b60c8f
           path: target/interop-runner
-      # The Runner's compose file requires interface_name and modern IPv6 support.
-      - uses: docker/setup-docker-action@v5
-        with:
-          version: v28.3.0
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -115,7 +111,6 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
         run: |
           sudo modprobe ip6table_filter
-          sudo add-apt-repository -y ppa:wireshark-dev/nightly
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends tshark
           python -m pip install -r target/interop-runner/requirements.txt
