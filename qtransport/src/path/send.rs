@@ -45,6 +45,9 @@ impl Path {
             }
         };
         let facts = self.progress.facts();
+        if !facts.can_send() {
+            return Poll::Pending;
+        }
         let overhead = QuicProtocol::datagram_overhead(self.pathway);
         let ack_triggers = Epoch::EPOCHS.map(|epoch| self.cc.need_ack(epoch));
         let mut cc = self.cc.lock();

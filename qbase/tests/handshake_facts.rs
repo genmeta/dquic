@@ -29,6 +29,18 @@ fn each_fact_reports_only_its_first_transition() {
 }
 
 #[test]
+fn only_the_server_waits_for_first_send_permission() {
+    assert!(HandshakeFacts::with_role(Role::Client).can_send());
+
+    let server = HandshakeFacts::with_role(Role::Server);
+    assert!(!server.can_send());
+    server.on_initial_received();
+    assert!(!server.can_send());
+    server.allow_send();
+    assert!(server.can_send());
+}
+
+#[test]
 fn concurrent_updates_claim_each_fact_once() {
     let facts = Arc::new(HandshakeFacts::with_role(Role::Client));
     for event in EVENTS {

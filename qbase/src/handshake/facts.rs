@@ -11,6 +11,7 @@ pub struct HandshakeFacts {
     is_mp_handshaking: AtomicBool,
     path_selected: AtomicBool,
     has_received_initial: AtomicBool,
+    can_send: AtomicBool,
     got_handshake_key: AtomicBool,
     has_sent_handshake: AtomicBool,
     has_received_handshake: AtomicBool,
@@ -26,6 +27,7 @@ impl HandshakeFacts {
             is_mp_handshaking: AtomicBool::new(true),
             path_selected: AtomicBool::new(false),
             has_received_initial: AtomicBool::new(false),
+            can_send: AtomicBool::new(role == Role::Client),
             got_handshake_key: AtomicBool::new(false),
             has_sent_handshake: AtomicBool::new(false),
             has_received_handshake: AtomicBool::new(false),
@@ -59,6 +61,15 @@ impl HandshakeFacts {
 
     pub fn has_received_initial(&self) -> bool {
         self.has_received_initial.load(Ordering::Acquire)
+    }
+
+    /// Allow collection after the server's first Initial poll, before waking the senders.
+    pub fn allow_send(&self) {
+        self.can_send.store(true, Ordering::Release);
+    }
+
+    pub fn can_send(&self) -> bool {
+        self.can_send.load(Ordering::Acquire)
     }
 
     pub fn install_handshake_key(&self) -> bool {

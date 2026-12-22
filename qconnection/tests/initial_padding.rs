@@ -19,7 +19,7 @@ use qprotocol::{QuicProtocol, UdpSocket};
 use qrecovery::journal::ArcSentJournal;
 use qtransport::router::QuicRouter;
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn server_coalesces_ack_and_handshake_when_initial_padding_is_outside_the_packet() {
     common::quic_endpoint().listen(Scope::Loopback, |_| {}).unwrap();
     let server = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap(), common::loopback_ifindex()).unwrap());

@@ -183,7 +183,16 @@ pub async fn server_growing(initial_space: Arc<InitialSpace>, rcvd_pkt: RcvdPack
         terminator.await
     };
 
-    // Advance a complete ClientHello through TLS in the same poll so the
-    // first ACK can share a datagram with both levels of CRYPTO.
-    tokio::join!(biased; recv, feed, grow).2
+    let facts = progress.facts();
+    let mut joined = std::pin::pin!(async { tokio::join!(biased; recv, feed, grow).2 });
+    poll_fn(|cx| {
+        let result = joined.as_mut().poll(cx);
+        // Coalesce any CRYPTO produced this poll without waiting for a missing ClientHello fragment.
+        if !facts.can_send() && (facts.has_received_initial() || result.is_ready()) {
+            facts.allow_send();
+            paths.wake_all_to_send();
+        }
+        result
+    })
+    .await
 }
