@@ -56,6 +56,11 @@ where
         self.fresh_bytes_up_to(usize::MAX)
     }
 
+    /// Counts fresh STREAM bytes allowed by both flow control windows, without reserving credit.
+    pub fn sendable_bytes_up_to(&self, limit: usize) -> usize {
+        self.fresh_bytes_up_to(limit.min(self.flow_ctrl.sender.available()))
+    }
+
     /// Stop counting once the caller has enough credit for its packet.
     pub fn fresh_bytes_up_to(&self, limit: usize) -> usize {
         if limit == 0 {
@@ -78,14 +83,8 @@ where
     pub(crate) fn poll_dump<B: BufMut + ?Sized>(&self, cx: &mut Context<'_>, buffer: &mut PacketBuffer<'_, B>) -> Poll<usize> {
         buffer.for_frame(qbase::frame::FrameType::Stream(Offset::Zero, Len::Explicit, Fin::No));
         let requested = self.fresh_bytes_up_to(buffer.remaining_mut());
-        let mut credit = self.flow_ctrl.sender.credit(requested);
-        if requested > 0 && credit.available() == 0 {
-            credit = std::task::ready!(self.flow_ctrl.sender.poll_credit(cx, requested));
-        }
-        // Refunding unused credit must only notify senders still waiting for flow credit.
-        if requested == 0 || credit.available() > 0 {
-            self.flow_ctrl.sender.unregister(cx.waker());
-        }
+        // Zero credit registers for MAX_DATA and still allows retransmissions and empty FINs.
+        let mut credit = std::task::ready!(self.flow_ctrl.sender.poll_credit(cx, requested));
         let available = credit.available();
         let mut remaining = available;
         // Hold the insertion lock through polling and the final waiter registration.
@@ -111,11 +110,7 @@ where
                 result => break result,
             }
         };
-        let fresh_bytes = available - remaining;
-        credit.post_sent(fresh_bytes);
-        if fresh_bytes > 0 {
-            self.metrics.on_data_sent(fresh_bytes);
-        }
+        credit.post_sent(available - remaining);
         result
     }
 

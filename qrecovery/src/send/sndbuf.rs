@@ -115,6 +115,18 @@ impl BufMap {
         }
     }
 
+    fn unacked_bytes(&self) -> u64 {
+        let mut end = self.size();
+        let mut unacked = 0;
+        for state in self.0.iter().rev() {
+            if matches!(state.color(), Color::Flighting | Color::Lost) {
+                unacked += end - state.offset();
+            }
+            end = state.offset();
+        }
+        unacked
+    }
+
     fn first_flighting(&self) -> Option<Range<u64>> {
         let mut states = self.0.iter();
         let start = states.find(|state| state.color() == Color::Flighting)?.offset();
@@ -199,7 +211,10 @@ impl BufMap {
     // 收到了ack确认，确认的数据不需再发送，对于头部连续确认的数据，就可以删掉。
     // 寻找到ack区间所在的位置，将这些区间都染成Recved，然后检查前后是否有需要合并的区间，合并之。
     // 普通流不能确认 Pending；CRYPTO 的其他路径副本收到确认时允许。
-    pub(crate) fn ack_rcvd(&mut self, range: &Range<u64>, allow_pending: bool) {
+    pub(crate) fn ack_rcvd(&mut self, range: &Range<u64>, allow_pending: bool) -> u64 {
+        if range.is_empty() {
+            return 0;
+        }
         let pos = self.0.binary_search_by(|s| s.offset().cmp(&range.start));
         let (mut drain_start, need_insert_at_start, mut drain_end, mut pre_color) = match pos {
             Ok(idx) => {
@@ -231,9 +246,17 @@ impl BufMap {
             }
         };
 
+        // Count only newly acknowledged bytes, including those beyond a gap in the prefix.
+        let mut newly_acked = 0;
+        let mut start = range.start;
         let mut need_insert_at_end = false;
         loop {
             let entry = self.0.get(drain_end);
+            let end = entry.map_or(range.end, |s| s.offset().min(range.end));
+            if pre_color != Color::Recved {
+                newly_acked += end - start;
+            }
+            start = end;
             match entry {
                 Some(s) => match s.offset().cmp(&range.end) {
                     Ordering::Less => {
@@ -283,6 +306,7 @@ impl BufMap {
         if drain_start < drain_end {
             self.0.drain(drain_start..drain_end);
         }
+        newly_acked
     }
 
     // 寻找第一个不是Recved的位置，意味着之前的数据都已经被确认接收，
@@ -580,6 +604,10 @@ impl SendBuf {
         self.state.sent()
     }
 
+    pub(super) fn unacked_bytes(&self) -> usize {
+        self.state.unacked_bytes() as usize
+    }
+
     /// Return the number of bytes that can be written without exceeding the [`Self::max_data`] limit.
     ///
     /// To prevent [`SendBuf`] from buffering excessive data, data should not be written when this method returns 0.
@@ -664,7 +692,12 @@ impl SendBuf {
     // 通过传输层接收到的对方的ack帧，确认某些包已经被接收到，这些包携带的数据即被确认。
     // 普通流只确认Flighting/Lost；CRYPTO副本可以确认Pending。
     pub fn on_data_acked(&mut self, range: &Range<u64>, allow_pending: bool) -> u64 {
-        self.state.ack_rcvd(range, allow_pending);
+        self.ack_range(range, allow_pending).0
+    }
+
+    /// Returns the prefix advance and the number of newly acknowledged bytes.
+    pub(super) fn ack_range(&mut self, range: &Range<u64>, allow_pending: bool) -> (u64, u64) {
+        let newly_acked = self.state.ack_rcvd(range, allow_pending);
         // 对于头部连续确认接收到的，还要前进，以免浪费空间
         let min_unacked_pos = self.state.shift();
         let advance = min_unacked_pos.saturating_sub(self.offset);
@@ -685,7 +718,7 @@ impl SendBuf {
                 }
             }
         }
-        advance
+        (advance, newly_acked)
     }
 
     /// Called when the `range` of data sent may be lost.

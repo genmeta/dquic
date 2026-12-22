@@ -116,6 +116,11 @@ impl<TX> ArcSendControler<TX> {
         self.0.lock().unwrap().increase_limit(max_data);
     }
 
+    /// Unreserved connection credit for new STREAM bytes, without reserving it or signaling DATA_BLOCKED.
+    pub fn available(&self) -> usize {
+        self.0.lock().unwrap().avaliable().min(usize::MAX as u64) as usize
+    }
+
     // Get some flow control credit to send fresh flow data.
     /// The returned value may be smaller than the parameter's intended value.
     ///

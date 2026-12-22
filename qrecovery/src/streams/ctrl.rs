@@ -28,12 +28,6 @@ where
             if let Some((o, s)) = set.get(&frame.stream_id()) {
                 is_all_rcvd = o.on_data_acked(&frame);
 
-                // Update metrics when data is acknowledged
-                let acked_len = frame.len();
-                if acked_len > 0 {
-                    self.metrics.on_data_acked(acked_len);
-                }
-
                 if is_all_rcvd {
                     s.shutdown_send();
                     if s.is_terminated() {
