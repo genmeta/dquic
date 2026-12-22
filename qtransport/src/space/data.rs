@@ -53,6 +53,15 @@ impl DataSpace {
         space.rcvd_journal = space.rcvd_journal.with_ack_delay_exponent(local_ack_delay_exponent);
         Self { space, streams, reliable_frames }
     }
+
+    // Return one packet's frames to their owners while CC keeps the original in flight.
+    fn requeue_stream_for_probe(&self, cc: &CongestionController) -> bool {
+        let mut journal = self.sent_journal.lock_guard();
+        cc.in_flight_packet().any(|pn| {
+            let has_stream = journal.packet(pn).is_some() && journal.frames(pn).any(|frame| matches!(frame, GuaranteedFrame::Stream(_)));
+            has_stream && journal.resend(pn, |frame| self.recover(frame))
+        })
+    }
 }
 
 impl ReceiveFrame<AckFrame> for DataSpace {
@@ -172,7 +181,8 @@ impl Encapsulate for DataSpace {
             sources.iter_mut().map(|source| &mut **source as &mut dyn Package<&mut [u8]>).collect();
         sources.push(&mut probe);
         // Standby and reserved packets only service validation, ACK and PING sources.
-        let packet_content = if packet_content == PacketContent::JustPing || !self.sent_journal().has_capacity() {
+        let control_only = packet_content == PacketContent::JustPing || !self.sent_journal().has_capacity();
+        let packet_content = if control_only {
             PacketContent::PathValidate
         } else {
             sources.push(&mut crypto);
@@ -184,6 +194,11 @@ impl Encapsulate for DataSpace {
         drop(sources);
         match result {
             Poll::Ready((size, _)) if size > 0 => {
+                // Append to the same probe only when normal assembly left it with just PING and possibly ACK.
+                if probe_quota > 0 && !control_only && packet.meta.content == PacketContent::JustPing && self.requeue_stream_for_probe(cc) {
+                    let _ = packet.assemble(cx, datagram, quota, packet_content, frames, &mut [&mut streams]);
+                }
+                let size = packet.len();
                 datagram.set_position((offset + size) as u64);
                 Poll::Ready((Some(packet), size))
             }
