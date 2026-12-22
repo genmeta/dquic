@@ -70,6 +70,10 @@ pub struct CongestionController {
 }
 
 impl CongestionController {
+    pub fn role(&self) -> Role {
+        self.hs_facts.role()
+    }
+
     pub fn path_stats(&self) -> PathStats {
         PathStats {
             congestion_window: self.algorithm.congestion_window(),
