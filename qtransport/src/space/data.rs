@@ -55,12 +55,9 @@ impl DataSpace {
     }
 
     // Return one packet's frames to their owners while CC keeps the original in flight.
-    fn requeue_stream_for_probe(&self, cc: &CongestionController) -> bool {
+    fn requeue_for_probe(&self, cc: &CongestionController) -> bool {
         let mut journal = self.sent_journal.lock_guard();
-        cc.in_flight_packet().any(|pn| {
-            let has_stream = journal.packet(pn).is_some() && journal.frames(pn).any(|frame| matches!(frame, GuaranteedFrame::Stream(_)));
-            has_stream && journal.resend(pn, |frame| self.recover(frame))
-        })
+        cc.in_flight_packet().any(|pn| journal.resend(pn, |frame| self.recover(frame)))
     }
 }
 
@@ -195,8 +192,8 @@ impl Encapsulate for DataSpace {
         match result {
             Poll::Ready((size, _)) if size > 0 => {
                 // Append to the same probe only when normal assembly left it with just PING and possibly ACK.
-                if probe_quota > 0 && !control_only && packet.meta.content == PacketContent::JustPing && self.requeue_stream_for_probe(cc) {
-                    let _ = packet.assemble(cx, datagram, quota, packet_content, frames, &mut [&mut streams]);
+                if probe_quota > 0 && !control_only && packet.meta.content == PacketContent::JustPing && self.requeue_for_probe(cc) {
+                    let _ = packet.assemble(cx, datagram, quota, packet_content, frames, &mut [&mut crypto, &mut reliable, &mut streams]);
                 }
                 let size = packet.len();
                 datagram.set_position((offset + size) as u64);
