@@ -391,7 +391,7 @@ impl StunProtocol {
             };
             let mapped = match response {
                 Ok(Ok((received, response))) if received == link => match response.map_addr() {
-                    Ok(mapped) if mapped.family() == sock_addr.family() && EndpointAddr::direct(mapped).is_usable() => Some(mapped),
+                    Ok(mapped) if mapped.family() == sock_addr.family() && EndpointAddr::direct(mapped).is_valid() => Some(mapped),
                     result => {
                         tracing::debug!(%sock_addr, %agent, ?result, "invalid STUN heartbeat mapping");
                         None
@@ -544,7 +544,7 @@ async fn probe(
                     return Err(io::Error::new(io::ErrorKind::InvalidData, format!("unexpected STUN response link: {received}")).into());
                 }
                 let mapped = response.map_addr()?;
-                if mapped.family() != local_addr.family() || !EndpointAddr::direct(mapped).is_usable() {
+                if mapped.family() != local_addr.family() || !EndpointAddr::direct(mapped).is_valid() {
                     return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid STUN mapped address for this socket").into());
                 }
                 if flags != 0 && response.source_addr()? != source {
