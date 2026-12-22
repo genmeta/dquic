@@ -166,7 +166,7 @@ impl Path {
     /// Register submitted packets under the CC lock, then debit validation credit.
     pub(crate) async fn send(&self, datagrams: &mut [Datagram], idle_timer: &ArcIdleTimer) -> io::Result<()> {
         let overhead = QuicProtocol::datagram_overhead(self.pathway);
-        let deadlines = Epoch::EPOCHS.map(|epoch| (self.cc.retransmit_and_expire_time(epoch).0, self.cc.pto_base(epoch) * 3));
+        let retention = Epoch::EPOCHS.map(|epoch| self.cc.pto_base(epoch) * 3);
         let mut first = 0;
         while first < datagrams.len() {
             let mut sent_handshake = false;
@@ -196,7 +196,7 @@ impl Path {
                     for meta in datagram.packets.drain(..) {
                         let epoch = meta.epoch();
                         if let Some(space) = self.spaces.get(epoch) {
-                            space.on_sent(meta.pn, meta.in_flight, deadlines[epoch].0, deadlines[epoch].1);
+                            space.on_sent(meta.pn, meta.in_flight, retention[epoch]);
                         }
                         sent_handshake |= epoch == Epoch::Handshake;
                         ack_eliciting |= meta.content.is_ack_eliciting();

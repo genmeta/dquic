@@ -81,7 +81,7 @@ async fn inactive_paths_keep_acks_and_heartbeats_without_consuming_payload() {
         assert!(space.sent_journal().lock_guard().frames(meta.pn).next().is_none());
         assert_eq!(data.spaces.data.streams.fresh_bytes(), b"queued stream".len());
         datagrams[0].packets.retain(|meta| meta.epoch() != epoch);
-        space.on_sent(meta.pn, false, Duration::from_secs(1), Duration::from_secs(3));
+        space.on_sent(meta.pn, false, Duration::from_secs(3));
         path.cc.on_pkt_sent(epoch, meta.pn, false, meta.pktlen, false, Some(42));
         path.refresh(&mut datagrams, &mut frames);
         path.heartbeat.on_rcvd_at(PacketContent::EffectivePayload, tokio::time::Instant::now()).unwrap();
@@ -736,7 +736,7 @@ async fn existing_path_recovers_newly_installed_spaces() {
             path.collect(&mut datagrams, &mut frames).now_or_never().unwrap().unwrap();
             assert_eq!(pns_for(&datagrams, epoch).count(), 1);
             let (index, pn) = pns_for(&datagrams, epoch).next().unwrap();
-            journal.on_sent(pn, true, Duration::from_secs(1), Duration::from_secs(3));
+            journal.on_sent(pn, true, Duration::from_secs(3));
             path.cc.on_pkt_sent(epoch, pn, true, datagrams[index].bytes.len(), true, None);
             sent.push(pn);
             for entries in &mut datagrams {
@@ -1039,7 +1039,7 @@ async fn heartbeat_wakes_the_collector_and_supplies_ping_only_after_confirmation
             for slots in &mut datagrams {
                 if let Some(meta) = datagram_metadata(slots, Epoch::Data) {
                     slots.packets.retain(|meta| meta.epoch() != Epoch::Data);
-                    mature.spaces.data.on_sent(meta.pn, meta.in_flight, Duration::from_secs(1), Duration::from_secs(3));
+                    mature.spaces.data.on_sent(meta.pn, meta.in_flight, Duration::from_secs(3));
                 }
             }
             // Finish the simulated submission before collecting another batch.
@@ -1636,7 +1636,7 @@ async fn deleting_a_path_recovers_its_unacknowledged_data_for_another_path() {
     let mut frames = Vec::new();
     failed.collect(&mut datagrams, &mut frames).await.unwrap();
     let meta = datagram_metadata(&datagrams[0], Epoch::Data).unwrap();
-    data.spaces.data.on_sent(meta.pn, meta.in_flight, Duration::from_secs(1), Duration::from_secs(3));
+    data.spaces.data.on_sent(meta.pn, meta.in_flight, Duration::from_secs(3));
     failed.cc.on_pkt_sent(Epoch::Data, meta.pn, meta.content.is_ack_eliciting(), meta.pktlen, meta.in_flight, meta.ack);
     // These packets have been submitted: refresh must not recover them.
     datagrams[0].packets.clear();
@@ -1843,7 +1843,6 @@ async fn retired_path_rejects_collected_datagrams_before_udp_submission() {
 #[tokio::test(start_paused = true)]
 async fn submission_skips_retired_initial_and_accounts_live_handshake_and_path() {
     use qprotocol::{QuicProtocol, UdpSocket};
-    use tokio::time::Instant;
 
     let socket = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap());
     let peer = UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap();
@@ -1885,27 +1884,24 @@ async fn submission_skips_retired_initial_and_accounts_live_handshake_and_path()
     let mut frames = Vec::new();
     let (count, _) = path.collect(&mut datagrams, &mut frames).await.unwrap();
     assert_eq!(count, 1);
-    assert!(datagram_metadata(&datagrams[0], Epoch::Initial).is_some());
-    assert!(datagram_metadata(&datagrams[0], Epoch::Handshake).is_some());
+    let initial_pn = datagram_metadata(&datagrams[0], Epoch::Initial).unwrap().pn;
+    let handshake_pn = datagram_metadata(&datagrams[0], Epoch::Handshake).unwrap().pn;
     paths.progress.on_handshake_received();
     assert!(paths.spaces.get(Epoch::Initial).is_none());
-    let journals = [&initial.sent_journal, &handshake.sent_journal];
+    let journals = [(&initial.sent_journal, initial_pn), (&handshake.sent_journal, handshake_pn)];
     tokio::time::advance(Duration::from_secs(10)).await;
-    for journal in journals {
-        journal.on_tick(Instant::now(), |_| panic!("unsubmitted packet timed out"));
+    for (journal, pn) in journals {
+        journal.resend(&mut [pn].into_iter(), |_| panic!("unsubmitted packet recovered"));
     }
     assert_eq!(crate::common::path_credit(&path), Some(3600));
-    let delays = [Epoch::Initial, Epoch::Handshake].map(|epoch| path.cc.retransmit_and_expire_time(epoch).0);
     path.send(&mut datagrams[..1], &paths.idle_timer()).await.unwrap();
-    let submitted_at = Instant::now();
     assert!(datagrams[0].packets.is_empty());
     assert_eq!(crate::common::path_credit(&path), Some(2400));
     path.refresh(&mut datagrams, &mut frames);
-    for ((journal, delay), expected) in journals.into_iter().zip(delays).zip([0, 1]) {
-        journal.on_tick(submitted_at + delay - Duration::from_nanos(1), |_| panic!("timer started before submission"));
+    for ((journal, pn), expected) in journals.into_iter().zip([0, 1]) {
         let mut recovered = 0;
-        journal.on_tick(submitted_at + delay, |_| recovered += 1);
-        assert_eq!(recovered, expected, "only the live space starts its journal timer");
+        journal.resend(&mut [pn].into_iter(), |_| recovered += 1);
+        assert_eq!(recovered, expected, "only the live space records submission");
     }
     paths.del_path(&path);
     QuicProtocol::global().unregister(local, &socket);
@@ -2270,7 +2266,7 @@ fn submit_initial(path: &Path, space: &qtransport::space::Space<ArcKeys>, datagr
     let mut cc = path.cc.lock();
     for datagram in datagrams {
         for meta in datagram.packets.drain(..) {
-            space.on_sent(meta.pn, meta.in_flight, Duration::from_secs(1), Duration::from_secs(3));
+            space.on_sent(meta.pn, meta.in_flight, Duration::from_secs(3));
             path.on_sent(&mut cc, [Some(meta), None, None]);
         }
     }
@@ -2491,8 +2487,9 @@ async fn handshake_loss_requeues_only_the_reporting_path() {
         assert_eq!(take(first.pathway).unwrap().start, 0);
         assert!(take(second.pathway).is_none());
         assert!(paths.progress.on_path_selected(&paths, &second));
-        paths.spaces.on_tick(tokio::time::Instant::now() + Duration::from_secs(2));
-        // Old packet deadlines from the losing path must not rearm the winner.
+        // The losing path's CC must never rearm the winner.
+        tokio::time::advance(Duration::from_secs(2)).await;
+        first.cc.do_tick().unwrap();
         let mut bytes = BytesMut::new();
         let mut bytes = bytes::BufMut::limit(&mut bytes, 64);
         let mut frames = Vec::new();
@@ -2567,7 +2564,7 @@ async fn handshake_pto_retransmits_only_its_paths_crypto_before_and_after_select
                 );
                 let mut cc = path.cc.lock();
                 for meta in datagrams[0].packets.drain(..) {
-                    space.on_sent(meta.pn, meta.in_flight, Duration::from_secs(1), Duration::from_secs(3));
+                    space.on_sent(meta.pn, meta.in_flight, Duration::from_secs(3));
                     let mut packets = [None; 3];
                     packets[epoch as usize] = Some(meta);
                     path.on_sent(&mut cc, packets);

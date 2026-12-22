@@ -84,7 +84,7 @@ impl CongestionController {
     }
 
     /// Data packet numbers still in flight on this path, in submission order.
-    pub fn in_flight_data(&self) -> impl Iterator<Item = u64> + '_ {
+    pub fn in_flight_packet(&self) -> impl Iterator<Item = u64> + '_ {
         self.packet_spaces[Epoch::Data]
             .sent_packets
             .iter()
@@ -799,15 +799,6 @@ impl super::Transport for ArcCC {
 
     fn send_quota(&self) -> usize {
         self.lock().send_quota()
-    }
-
-    fn retransmit_and_expire_time(&self, epoch: Epoch) -> (Duration, Duration) {
-        let guard = self.0.lock().unwrap();
-        (
-            // 尽量让路径先发起重传
-            guard.rtt.loss_delay() + guard.rtt.rttvar(),
-            guard.get_pto(epoch),
-        )
     }
 
     fn need_ack(&self, epoch: Epoch) -> Option<(u64, Instant)> {

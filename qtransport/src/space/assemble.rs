@@ -19,7 +19,6 @@ use qbase::{
 };
 use qcongestion::{CongestionController, MSS};
 use smallvec::SmallVec;
-use tokio::time::Instant;
 
 use super::Encapsulate;
 
@@ -63,13 +62,6 @@ impl ArcSpaces {
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = Arc<dyn Encapsulate>> + '_ {
         Epoch::EPOCHS.into_iter().filter_map(|epoch| self.get(epoch))
-    }
-
-    /// Drive Data recovery; early-space retransmission belongs to each path's CC.
-    pub fn on_tick(&self, now: Instant) {
-        if let Some(space) = self.get(Epoch::Data) {
-            space.on_tick(now);
-        }
     }
 
     /// `bytes` is limited by the path's amplification credit before congestion limits apply.

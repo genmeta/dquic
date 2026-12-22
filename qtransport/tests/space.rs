@@ -28,7 +28,7 @@ use qtransport::{
     keys::ArcKeys,
     space::{ArcSpaces, DataSpace, HandshakeSpace, InitialSpace, Space},
 };
-use tokio::{io::AsyncWriteExt, time::Instant};
+use tokio::io::AsyncWriteExt;
 
 fn handshake_facts(multipath: bool) -> Arc<HandshakeFacts> {
     let facts = Arc::new(HandshakeFacts::with_role(Role::Client));
@@ -58,7 +58,7 @@ fn record<K>(space: &Space<K>) -> u64 {
     assert_eq!(frames.len(), 1);
     let (pn, _) = space.next_pn();
     space.sent_journal.on_sealed(pn, None, 0, metadata(space.epoch, &frames), frames.into_iter().map(|frame| frame.try_into().unwrap()));
-    space.on_sent(pn, true, Duration::from_secs(1), Duration::from_secs(3));
+    space.on_sent(pn, true, Duration::from_secs(3));
     pn
 }
 
@@ -137,7 +137,7 @@ async fn handshake_probe_includes_server_hello_lost_before_pto() {
         cc.on_pkt_sent(Epoch::Handshake, record(&handshake), true, 1060, true, None);
         // Acknowledging a later padded Initial can declare ServerHello lost before the PTO.
         let (padded, _) = initial.next_pn();
-        initial.on_sent(padded, true, Duration::from_secs(1), Duration::from_secs(3));
+        initial.on_sent(padded, true, Duration::from_secs(3));
         cc.on_pkt_sent(Epoch::Initial, padded, false, 1200, true, Some(0));
         tokio::time::advance(cc.get_pto(Epoch::Initial) / 2).await;
         let ack = |pn: u64| AckFrame::new(pn.try_into().unwrap(), 0u32.into(), 0u32.into(), vec![], None);
@@ -284,7 +284,7 @@ async fn crypto_acknowledgement_does_not_finish_path_selection() {
         let space = &spaces[acknowledged];
         let (ping_pn, _) = space.next_pn();
         space.sent_journal.on_sealed(ping_pn, None, 0, metadata(acknowledged, &[Frame::Ping(PingFrame)]), std::iter::empty());
-        space.on_sent(ping_pn, true, Duration::from_secs(1), Duration::from_secs(3));
+        space.on_sent(ping_pn, true, Duration::from_secs(3));
         let ack = |pn: u64| AckFrame::new(pn.try_into().unwrap(), 0u32.into(), 0u32.into(), vec![], None);
         assert!(!space.recv_frame(ack(ping_pn)).unwrap().1);
         assert!(facts.is_mp_replaying());
@@ -317,15 +317,14 @@ async fn shared_space_recovers_once_and_stops_after_key_retirement() {
     assert!(support::frames::take_frames(&mut space.crypto.outgoing()).is_empty());
 
     space.crypto.writer().write_all(b"second").await.unwrap();
-    record(&space);
-    space.on_tick(Instant::now() + Duration::from_secs(2));
+    let second = record(&space);
+    paths[1].resend(PacketLostTrigger::PtoExpired, &mut [second].into_iter());
     assert_eq!(support::frames::take_frames(&mut space.crypto.outgoing()).len(), 1);
 
     space.crypto.writer().write_all(b"third").await.unwrap();
     let third = record(&space);
     space.keys.retire();
     paths[0].resend(PacketLostTrigger::TimeThreshold, &mut [third].into_iter());
-    space.on_tick(Instant::now() + Duration::from_secs(2));
     assert!(support::frames::take_frames(&mut space.crypto.outgoing()).is_empty());
 }
 
@@ -340,7 +339,6 @@ async fn late_ack_cancels_crypto_recovery() {
     let ack = AckFrame::new(pn.try_into().unwrap(), 0u32.into(), 0u32.into(), vec![], None);
     assert!(space.recv_frame(ack.clone()).unwrap().1);
     space.resend(PacketLostTrigger::TimeThreshold, &mut [pn].into_iter());
-    space.on_tick(Instant::now() + Duration::from_secs(2));
     assert!(support::frames::take_frames(&mut space.crypto.outgoing()).is_empty());
     assert!(!space.recv_frame(ack).unwrap().1);
 }
@@ -360,9 +358,9 @@ async fn batch_submission_allows_early_ack_and_leaves_suffix_pending() {
         let ack = AckFrame::new(pns[0].try_into().unwrap(), 0u32.into(), 0u32.into(), vec![], None);
         assert!(space.recv_frame(ack.clone()).unwrap().1);
         for &pn in &pns[..2] {
-            space.on_sent(pn, true, Duration::from_secs(1), Duration::from_secs(3));
+            space.on_sent(pn, true, Duration::from_secs(3));
         }
-        space.on_tick(Instant::now() + Duration::from_secs(2));
+        qcongestion::Resend::resend(&space, PacketLostTrigger::TimeThreshold, &mut pns.iter().copied());
         let recovered = support::frames::take_frames(&mut space.crypto.outgoing());
         assert!(matches!(recovered.as_slice(), [Frame::Crypto(frame, _)] if frame.offset() == 5 && frame.len() == 6));
         space.cancel(pns[2]);
@@ -375,7 +373,7 @@ async fn batch_submission_allows_early_ack_and_leaves_suffix_pending() {
 #[tokio::test(start_paused = true)]
 async fn data_pending_ack_prevents_retransmission() {
     use qbase::frame::MaxDataFrame;
-    use qtransport::space::{Recover as _, Transmit};
+    use qtransport::space::Transmit;
 
     let data = support::data::data();
     let pn = data.next_pn().0;
@@ -389,8 +387,8 @@ async fn data_pending_ack_prevents_retransmission() {
     );
     let ack = AckFrame::new(pn.try_into().unwrap(), 0u32.into(), 0u32.into(), vec![], None);
     let ack = data.recv_frame(ack).unwrap();
-    data.on_sent(pn, true, Duration::from_secs(1), Duration::from_secs(3));
-    data.on_tick(Instant::now() + Duration::from_secs(2));
+    data.on_sent(pn, true, Duration::from_secs(3));
+    qcongestion::Resend::resend(data.as_ref(), PacketLostTrigger::TimeThreshold, &mut [pn].into_iter());
     assert!(support::frames::take_frames(&mut data.reliable_frames.clone()).is_empty());
     data.recv_frame(ack).unwrap();
 }
@@ -403,7 +401,7 @@ async fn data_ack_preserves_decoded_delay_ranges_and_ecn() {
     for _ in 0..4 {
         let pn = data.next_pn().0;
         data.sent_journal.on_sealed(pn, Some(0), 0, metadata(Epoch::Data, &[Frame::Ping(PingFrame)]), []);
-        data.on_sent(pn, true, Duration::from_secs(1), Duration::from_secs(3));
+        data.on_sent(pn, true, Duration::from_secs(3));
     }
     let ranges = vec![(1u32.into(), 0u32.into())];
     let ecn = Some(EcnCounts::new(1u32.into(), 2u32.into(), 3u32.into()));
@@ -425,7 +423,7 @@ async fn data_ack_only_authorizes_key_update_for_the_current_generation() {
     for generation in 0..=1 {
         let pn = data.next_pn().0;
         data.sent_journal.on_sealed(pn, Some(generation), 0, metadata(Epoch::Data, &[Frame::Ping(PingFrame)]), []);
-        data.on_sent(pn, true, Duration::from_secs(1), Duration::from_secs(3));
+        data.on_sent(pn, true, Duration::from_secs(3));
         if generation == 0 {
             data.keys.allow_update();
             data.keys.update().unwrap();

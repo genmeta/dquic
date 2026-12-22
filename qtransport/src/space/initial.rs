@@ -11,7 +11,6 @@ use qbase::{
 };
 use qevent::quic::recovery::PacketLostTrigger;
 use qrecovery::mphs::ArcMultiBufMap;
-use tokio::time::Instant;
 
 use super::{Allocate, Encapsulate, Recover, Space};
 use crate::{GuaranteedFrame, keys::ArcKeys, packet::encrypt::Packet};
@@ -55,10 +54,6 @@ impl Recover for InitialSpace {
 
     fn retire(&self) {
         self.space.retire();
-    }
-
-    fn on_tick(&self, now: Instant) {
-        self.space.on_tick(now);
     }
 
     fn cancel(&self, pn: u64, frames: &mut dyn Iterator<Item = GuaranteedFrame>) {

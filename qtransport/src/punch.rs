@@ -47,7 +47,8 @@ impl PunchPacketEncoder for ProbeEncoder {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, "peer CID is unavailable"));
         };
         self.peer_cid.refresh();
-        let (pn, Keys::Short(key)) = space.pn_and_keys().ok_or_else(|| io::Error::other("keys retired"))? else {
+        let (pn, Keys::Short(key)) = space.pn_and_keys().ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "control slot busy"))?
+        else {
             unreachable!("Data space uses 1-RTT keys");
         };
         let mut bytes = BytesMut::zeroed(MAX_PUNCH_PACKET_SIZE);
@@ -65,7 +66,7 @@ impl PunchPacketEncoder for ProbeEncoder {
             Poll::Ready((size, _)) if size > 0 => {
                 bytes.resize(sending.len(), 0);
                 sending.seal(&mut bytes);
-                space.on_sent(pn.0, false, Duration::ZERO, Duration::ZERO);
+                space.on_sent(pn.0, false, Duration::ZERO);
                 Ok(bytes)
             }
             _ => {

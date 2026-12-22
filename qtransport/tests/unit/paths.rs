@@ -198,7 +198,7 @@ async fn exempt_client_path_probes_once_and_needs_delivery_before_taking_over() 
     assert_eq!(count, 1);
     let meta = datagrams[0].packets.pop().unwrap();
     assert_eq!(meta.content, PacketContent::JustPing);
-    data.spaces.data.on_sent(meta.pn, true, Duration::from_secs(1), Duration::from_secs(3));
+    data.spaces.data.on_sent(meta.pn, true, Duration::from_secs(3));
     candidate.on_sent(&mut candidate.cc.lock(), [None, None, Some(meta)]);
     candidate.refresh(&mut datagrams, &mut frames);
     paths.schedule();

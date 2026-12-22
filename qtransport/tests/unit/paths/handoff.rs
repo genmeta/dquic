@@ -17,7 +17,7 @@ use tokio::{
 use super::{Datagram, Path, issue_cid, local_socket, pathway, registered};
 use crate::{
     common::spaces::take_reliable,
-    space::Transmit,
+    space::{Allocate, Transmit},
     unit::{DataFixture, confirm_handshake, install_data, send::data_spaces},
 };
 
@@ -35,13 +35,13 @@ fn pair() -> (Arc<UdpSocket>, DataFixture, [Arc<Path>; 2]) {
     (socket, data, [a, b])
 }
 
-// Keep submission deterministic and leave the journal's age timer out of the test.
+// Account a submitted packet without depending on a real socket's send timing.
 fn submit(data: &DataFixture, path: &Path) -> Option<u64> {
     let mut batch = [Datagram::default()];
     let mut frames = Vec::new();
     path.collect(&mut batch, &mut frames).now_or_never()?.unwrap();
     let meta = batch[0].packets.pop().unwrap();
-    data.spaces.data.on_sent(meta.pn, meta.in_flight, Duration::from_secs(1), Duration::from_secs(3));
+    data.spaces.data.on_sent(meta.pn, meta.in_flight, Duration::from_secs(3));
     path.on_sent(&mut path.cc.lock(), [None, None, Some(meta)]);
     path.refresh(&mut batch, &mut frames);
     Some(meta.pn)
@@ -65,6 +65,68 @@ fn stream(data: &DataFixture, path: &Path, expected: Range<u64>) -> u64 {
 fn acknowledge(data: &DataFixture, via: &Arc<Path>, pn: u64) {
     let ack = AckFrame::new(pn.try_into().unwrap(), 0u32.into(), 0u32.into(), vec![], None);
     data.paths.on_data_ack(via, &data.spaces.data, ack, Instant::now()).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn connection_tick_does_not_requeue_a_slow_flight_without_loss_evidence() {
+    let (socket, data, [a, _]) = pair();
+    // Establish a real RTT so the queue delay exceeds retention in this fixture
+    // but stays below the path's PTO. No loss or PTO probe is due.
+    a.validation.recv_frame(PathChallengeFrame::from_slice(&[9; 8])).unwrap();
+    let sample = submit(&data, &a).unwrap();
+    advance(Duration::from_secs(2)).await;
+    acknowledge(&data, &a, sample);
+    assert!(a.cc.pto_base(Epoch::Data) > Duration::from_secs(4));
+    let (_, mut writer) = data.spaces.data.streams.open_uni().await.unwrap().unwrap();
+    let mut flight = Vec::new();
+    for i in 0..5 {
+        writer.write_all(&[1; 16]).await.unwrap();
+        flight.push(stream(&data, &a, i * 16..i * 16 + 16));
+    }
+    advance(Duration::from_secs(4)).await;
+    assert!(crate::recv::tick(data.paths.clone()).now_or_never().is_none());
+    assert!(submit(&data, &a).is_none());
+    for pn in flight {
+        acknowledge(&data, &a, pn);
+    }
+    assert_eq!(data.paths.metrics.acked_bytes(), 80);
+    data.paths.retire_all();
+    QuicProtocol::global().unregister(a.pathway.local(), &socket);
+}
+
+#[tokio::test(start_paused = true)]
+async fn full_journal_allows_a_probe_without_taking_stream_data() {
+    use qbase::packet::{GetType, OneRttHeader, assemble::Metadata};
+
+    let (socket, data, [a, _]) = pair();
+    let records = &data.spaces.data.sent_journal;
+    let ty = OneRttHeader::new(Default::default(), Default::default()).get_type();
+    let reserved = loop {
+        let ((pn, _), _) = data.spaces.data.pn_and_keys().unwrap();
+        if !records.has_capacity() {
+            break pn;
+        }
+        let frame = qbase::frame::StreamCtlFrame::MaxData(qbase::frame::MaxDataFrame::new(1u32.into()));
+        records.on_sealed(pn, Some(0), 100, Metadata::new(ty), [GuaranteedFrame::Reliable(frame.into())]);
+        records.on_sent(pn, true, Duration::from_secs(3));
+    };
+    assert!(data.spaces.data.pn_and_keys().is_none(), "another sender must not also reserve the slot");
+    records.cancel(reserved, drop);
+    let (_, mut writer) = data.spaces.data.streams.open_uni().await.unwrap().unwrap();
+    writer.write_all(b"pending").await.unwrap();
+    a.cc.on_pkt_sent(Epoch::Data, 0, true, MSS, true, None);
+    advance(a.cc.pto_base(Epoch::Data)).await;
+    data.paths.schedule();
+    let probe = submit(&data, &a).expect("a full journal blocked PTO");
+    assert_eq!(records.lock_guard().frames(probe).count(), 0);
+    assert_eq!(data.spaces.data.streams.fresh_bytes(), 7);
+    a.validation.recv_frame(PathChallengeFrame::from_slice(&[3; 8])).unwrap();
+    assert!(submit(&data, &a).is_some(), "the reserve must be reusable");
+    assert_eq!(records.lock_guard().frames(0).count(), 1);
+    acknowledge(&data, &a, 0);
+    stream(&data, &a, 0..7);
+    data.paths.retire_all();
+    QuicProtocol::global().unregister(a.pathway.local(), &socket);
 }
 
 #[tokio::test(start_paused = true)]
@@ -152,7 +214,7 @@ async fn handoff_waits_for_a_full_datagram_window_and_can_use_a_third_path() {
     b.validation.grant().unwrap();
     let window = b.cc.lock().path_stats().congestion_window;
     let pn = data.spaces.data.sent_journal.next_pn().unwrap().0;
-    data.spaces.data.on_sent(pn, true, Duration::from_secs(1), Duration::from_secs(3));
+    data.spaces.data.on_sent(pn, true, Duration::from_secs(3));
     b.cc.on_pkt_sent(Epoch::Data, pn, true, window - MSS + 1, true, None);
     paths.schedule();
     assert!(!a.is_active() && b.is_active());

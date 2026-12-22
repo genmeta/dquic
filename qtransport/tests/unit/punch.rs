@@ -538,7 +538,7 @@ async fn data_packets_update_shared_idle_and_only_effective_payload_starts_heart
             ))),
             &mut std::iter::empty(),
         );
-        data.on_sent(pn, false, Duration::from_secs(1), Duration::from_secs(3));
+        data.on_sent(pn, false, Duration::from_secs(3));
         let bytes = match kind {
             0 => encode_frame(&sender, AckFrame::new(0u32.into(), 0u32.into(), 0u32.into(), vec![], None)),
             1 => encode_frame(&sender, PingFrame),
