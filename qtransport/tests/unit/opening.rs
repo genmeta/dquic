@@ -72,7 +72,7 @@ fn registered_path(paths: &crate::Paths, port: u16) -> Arc<Path> {
 fn record_sent(data: &DataSpace, path: &Path) -> u64 {
     let pn = data.next_pn().0;
     let mut cc = path.cc.lock();
-    data.on_sent(pn, true, Duration::from_secs(1), Duration::from_secs(3));
+    data.on_sent(pn, true, Duration::from_secs(3));
     cc.on_pkt_sent(Epoch::Data, pn, true, MSS, true, None);
     pn
 }
@@ -163,7 +163,7 @@ async fn cross_path_data_ack_waits_for_the_sending_paths_commit() {
             assert!(std::time::Instant::now() < deadline, "ACK did not reach the shared journal");
             std::thread::yield_now();
         }
-        data.on_sent(pending, true, Duration::from_secs(1), Duration::from_secs(3));
+        data.on_sent(pending, true, Duration::from_secs(3));
         cc.on_pkt_sent(Epoch::Data, pending, true, MSS, true, None);
         drop(cc);
         worker.join().unwrap().unwrap();

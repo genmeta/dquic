@@ -30,7 +30,6 @@ use qrecovery::{
     mphs::ArcMultiBufMap,
 };
 use smallvec::SmallVec;
-use tokio::time::Instant;
 
 use crate::{Error, GuaranteedFrame, keys::ArcKeys, packet::encrypt::Packet};
 
@@ -80,9 +79,9 @@ impl<K> Space<K> {
         self.sent_journal.next_pn().expect("packet number space is impossible to be exhausted")
     }
 
-    /// Start recovery timers after successful submission, under the path's CC lock.
-    pub fn on_sent(&self, pn: u64, in_flight: bool, retransmit_after: Duration, retention: Duration) {
-        self.sent_journal.on_sent(pn, in_flight, retransmit_after, retention);
+    /// Start the late-ACK retention period at successful submission.
+    pub fn on_sent(&self, pn: u64, in_flight: bool, retention: Duration) {
+        self.sent_journal.on_sent(pn, in_flight, retention);
     }
 
     /// Cancel an unsubmitted packet and return its CRYPTO data for retransmission.
@@ -120,13 +119,6 @@ impl<K> ReceiveFrame<AckFrame> for Space<K> {
 }
 
 impl<K: Clone> Space<ArcKeys<K>> {
-    /// Drive CRYPTO recovery for an Initial or Handshake space without a path sender.
-    pub fn on_tick(&self, now: Instant) {
-        if self.keys.get().is_ok() {
-            self.sent_journal.on_tick(now, |frame| self.recover(frame));
-        }
-    }
-
     /// Discard this epoch permanently. Other spaces and the connection inbox remain live.
     pub fn retire(&self) {
         self.keys.retire();
@@ -145,7 +137,7 @@ impl<K: Clone + Send> qcongestion::Resend for Space<ArcKeys<K>> {
 
 /// Reserve a packet number together with its fixed key generation.
 pub trait Allocate {
-    /// Returns `None` when the space's keys have been retired.
+    /// Returns `None` when keys are retired or the last control slot is busy.
     #[allow(clippy::type_complexity)]
     fn pn_and_keys(&self) -> Option<((u64, PacketNumber), Keys)>;
 }
@@ -153,7 +145,12 @@ pub trait Allocate {
 impl Allocate for Space<ArcKeys> {
     fn pn_and_keys(&self) -> Option<((u64, PacketNumber), Keys)> {
         let keys = self.keys.get().ok()?;
-        Some((self.next_pn(), Keys::Long(keys)))
+        let mut journal = self.sent_journal.lock_guard();
+        if !journal.has_control_capacity() {
+            return None;
+        }
+        let pn = journal.next_pn().expect("packet number space is impossible to be exhausted");
+        Some((pn, Keys::Long(keys)))
     }
 }
 
@@ -179,8 +176,6 @@ pub trait Recover {
 
     fn cancel(&self, pn: u64, frames: &mut dyn Iterator<Item = GuaranteedFrame>);
 
-    fn on_tick(&self, now: Instant);
-
     fn retire(&self);
 }
 
@@ -194,10 +189,6 @@ impl<K: Clone> Recover for Space<ArcKeys<K>> {
             self.recover(&frame);
         }
         Space::cancel(self, pn);
-    }
-
-    fn on_tick(&self, now: Instant) {
-        Space::on_tick(self, now);
     }
 
     fn retire(&self) {
@@ -216,7 +207,9 @@ pub trait Transmit: Allocate + Recover + UnregisterWaker + Any + Send + Sync {
     fn rcvd_journal(&self) -> &ArcRcvdJournal;
 
     /// Commit one packet under the sending path's CC lock, then account it on that path.
-    fn on_sent(&self, pn: u64, in_flight: bool, retransmit_after: Duration, retention: Duration);
+    fn on_sent(&self, pn: u64, in_flight: bool, retention: Duration) {
+        self.sent_journal().on_sent(pn, in_flight, retention);
+    }
 
     fn on_sealed(
         &self,
@@ -250,10 +243,6 @@ where
     fn rcvd_journal(&self) -> &ArcRcvdJournal {
         &self.rcvd_journal
     }
-
-    fn on_sent(&self, pn: u64, in_flight: bool, retransmit_after: Duration, retention: Duration) {
-        Space::on_sent(self, pn, in_flight, retransmit_after, retention)
-    }
 }
 
 impl<T> Transmit for T
@@ -276,10 +265,6 @@ where
     fn rcvd_journal(&self) -> &ArcRcvdJournal {
         self.deref().rcvd_journal()
     }
-
-    fn on_sent(&self, pn: u64, in_flight: bool, retransmit_after: Duration, retention: Duration) {
-        self.deref().on_sent(pn, in_flight, retransmit_after, retention)
-    }
 }
 
 /// Space-specific packet header and frame assembly.
@@ -297,9 +282,6 @@ pub trait Encapsulate: Transmit {
         frames: &mut Vec<GuaranteedFrame>,
         sources: &mut [&mut dyn for<'b> Package<&'b mut [u8]>],
     ) -> Poll<(Option<Packet>, usize)> {
-        if !self.sent_journal().has_capacity() {
-            return Poll::Ready((None, 0));
-        }
         let probe_quota = cc.probe_quota(self.epoch());
         let mut probe = (probe_quota > 0).then_some(PingFrame);
         let quota = cc.send_quota().max(probe_quota);
@@ -315,7 +297,9 @@ pub trait Encapsulate: Transmit {
         let mut sources: SmallVec<[&mut dyn Package<&mut [u8]>; 12]> =
             sources.iter_mut().map(|source| &mut **source as &mut dyn Package<&mut [u8]>).collect();
         sources.push(&mut probe);
-        sources.push(&mut crypto);
+        if self.sent_journal().has_capacity() {
+            sources.push(&mut crypto);
+        }
         let result = packet.assemble(cx, datagram, quota, packet_content, frames, &mut sources);
         drop(sources);
         match result {

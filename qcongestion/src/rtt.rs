@@ -135,10 +135,6 @@ impl ArcRtt {
         rtt.first_rtt_sample.map(|_| rtt.smoothed_rtt)
     }
 
-    pub fn rttvar(&self) -> Duration {
-        self.0.lock().unwrap().rttvar
-    }
-
     pub fn base_pto(&self, pto_count: u32) -> Duration {
         self.0.lock().unwrap().base_pto(pto_count)
     }

@@ -393,7 +393,7 @@ async fn zero_rtt_and_one_rtt_share_numbers_but_only_one_rtt_ack_confirms_keys()
     let received: Vec<_> = received.map(|frame| frame.unwrap().0).collect();
     assert!(matches!(received.as_slice(), [Frame::Datagram(_, body), Frame::Ping(_)] if body.as_ref() == b"hello"));
     ct.data.sent_journal.on_sealed(pn.0, generation, bytes.len(), packet.meta, frames.drain(..));
-    ct.data.sent_journal.on_sent(pn.0, packet.meta.in_flight, Duration::from_secs(1), Duration::from_secs(3));
+    ct.data.sent_journal.on_sent(pn.0, packet.meta.in_flight, Duration::from_secs(3));
 
     let mut sender = Sender::new(ct.clone(), cp);
     sender.heartbeat();
@@ -1257,33 +1257,22 @@ async fn retired_path_replacement_has_its_own_sender_and_waiter() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn connection_tick_recovers_after_the_original_path_and_sender_are_dropped() {
-    use qcongestion::Transport as _;
-
-    use crate::space::Recover as _;
-
+async fn deleting_the_original_path_recovers_immediately_even_after_sender_drop() {
     let [(client, transport, original), (server, peer, peer_path)] = pair(1);
     let (_, mut writer) = client.open_uni_stream().await.unwrap().unwrap();
     writer.write(Bytes::from_static(b"retired path")).unwrap();
-    let (retransmit_after, _) = original.cc.retransmit_and_expire_time(Epoch::Data);
+    let paths = paths_fixture::paths(&transport.data, Role::Client);
+    paths.entries.lock().unwrap().insert(original.pathway, original.clone());
     let mut sender = Sender::new(transport.clone(), original.clone());
     emit(&mut sender);
-    original.close();
     drop(sender);
+    assert!(take_frames(&mut transport.data.streams.clone()).is_empty());
+    assert!(paths.del_path(&original));
     drop(original);
-    // Path retirement alone must not make the stream range available again.
-    let mut streams = transport.data.streams.clone();
-    assert!(take_frames(&mut streams).is_empty());
-    transport.data.on_tick(tokio::time::Instant::now());
-    assert!(take_frames(&mut streams).is_empty());
-
-    tokio::time::advance(retransmit_after).await;
-    transport.data.on_tick(tokio::time::Instant::now());
     let replacement = path(&transport, 1);
     let mut sender = Sender::new(transport.clone(), replacement.clone());
     assert_eq!(receive(&peer, &peer_path, &emit(&mut sender)), Some(1));
-    transport.data.on_tick(tokio::time::Instant::now());
-    assert!(!sender.prepare().unwrap(), "a second tick must not duplicate recovery");
+    assert!(!sender.prepare().unwrap(), "path deletion must not duplicate recovery");
     acknowledge(&transport, ack(0), &replacement).unwrap();
     acknowledge(&transport, ack(1), &replacement).unwrap();
     let (_, mut reader) = server.accept_uni_stream().await.unwrap();

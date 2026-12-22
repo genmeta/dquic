@@ -35,9 +35,6 @@ pub trait Transport {
     /// A prepared budget retains its remainder even when it is smaller than one MTU.
     fn send_quota(&self) -> usize;
 
-    /// Gets the retransmission and expiration time for the given epoch.
-    fn retransmit_and_expire_time(&self, epoch: Epoch) -> (Duration, Duration);
-
     /// Records the sending of a packet, which may affect congestion control state.
     /// # Parameters
     /// - `pn`: The packet number of the sent packet.

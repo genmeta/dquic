@@ -132,7 +132,7 @@ async fn initial_receiver_picks_up_peer_ack_delay_exponent_between_packets() {
         exponent.store(exp, Ordering::Relaxed);
         let pn = space.next_pn().0;
         space.sent_journal.on_sealed(pn, None, 1200, Metadata::new(header().get_type()), []);
-        space.on_sent(pn, true, Duration::from_secs(1), Duration::from_secs(3));
+        space.on_sent(pn, true, Duration::from_secs(3));
         for p in [&path, &reference] {
             p.cc.on_pkt_sent(Epoch::Initial, pn, true, 1200, true, None);
         }
@@ -341,7 +341,7 @@ async fn closing_receives_crypto_and_ping_and_retransmits_close_until_peer_close
             seal(header().handshake(), &local.sealing, &space.sent_journal, [&mut ping])
         }
         .unwrap();
-        space.on_sent(0, true, Duration::from_secs(1), Duration::from_secs(3));
+        space.on_sent(0, true, Duration::from_secs(3));
         assert!(space.sent_journal.lock_guard().packet(0).is_some());
         let mut close =
             ConnectionCloseFrame::from(crate::Error::from(QuicError::with_default_fty(ErrorKind::ConnectionRefused, "peer closed")));
@@ -471,7 +471,7 @@ async fn client_keeps_ipv6_ack_candidate_until_ipv4_initial_crypto_arrives() {
         || LongHeaderBuilder::with_cid(ConnectionId::from_slice(b"localcid"), ConnectionId::from_slice(b"peercid0")).initial(vec![]);
     // Give the peer a submitted packet to acknowledge.
     seal(header(), &keys(false).sealing, &space.sent_journal, [&mut PingFrame]).unwrap();
-    space.on_sent(0, true, Duration::from_secs(1), Duration::from_secs(3));
+    space.on_sent(0, true, Duration::from_secs(3));
     let peer = keys(true);
     let journal = ArcSentJournal::default();
     let mut ack = AckFrame::new(0u32.into(), 0u32.into(), 0u32.into(), vec![], None);
@@ -529,7 +529,7 @@ async fn server_selects_initial_ack_of_crypto_but_not_ack_of_ping() {
     let packet = seal(header().initial(vec![]), &server_keys.sealing, &space.sent_journal, [&mut crypto]).unwrap();
     drop(packet);
     for pn in [0, 1] {
-        space.sent_journal.on_sent(pn, true, Duration::from_secs(1), Duration::from_secs(3));
+        space.sent_journal.on_sent(pn, true, Duration::from_secs(3));
     }
     let client_keys = keys(false);
     let journal = ArcSentJournal::default();
@@ -557,7 +557,7 @@ async fn client_initial_crypto_ack_keeps_replay_until_path_selection() {
         || LongHeaderBuilder::with_cid(ConnectionId::from_slice(b"localcid"), ConnectionId::from_slice(b"peercid0")).initial(vec![]);
     space.crypto.writer().write_all(b"client hello").await.unwrap();
     seal(header(), &keys(false).sealing, &space.sent_journal, [&mut space.crypto.outgoing()]).unwrap();
-    space.on_sent(0, true, Duration::from_secs(1), Duration::from_secs(3));
+    space.on_sent(0, true, Duration::from_secs(3));
     assert!(paths.progress.facts().is_mp_replaying());
 
     let mut ack = AckFrame::new(0u32.into(), 0u32.into(), 0u32.into(), vec![], None);
@@ -618,7 +618,7 @@ async fn server_handshake_path_receives_cid_after_initial_crypto_ack() {
     assert!(datagrams.iter().all(|p| datagram_metadata(p, Epoch::Data).is_none()));
     let initial = datagram_metadata(&datagrams[0], Epoch::Initial).unwrap();
     datagrams[0].packets.retain(|meta| meta.epoch() != Epoch::Initial);
-    mature.spaces.initial.on_sent(initial.pn, initial.in_flight, Duration::from_secs(1), Duration::from_secs(3));
+    mature.spaces.initial.on_sent(initial.pn, initial.in_flight, Duration::from_secs(3));
     second.refresh(&mut datagrams, &mut frames);
 
     // The client's ACK of that CRYPTO flight selects the second path.
@@ -702,7 +702,7 @@ async fn handshake_packets_update_shared_idle_and_only_effective_payload_starts_
                 header.handshake().get_type()
             };
             space.sent_journal.on_sealed(pn, None, 0, Metadata::new(packet_type), []);
-            space.on_sent(pn, false, Duration::from_secs(1), Duration::from_secs(3));
+            space.on_sent(pn, false, Duration::from_secs(3));
             let mut ack = AckFrame::new(0u32.into(), 0u32.into(), 0u32.into(), vec![], None);
             let mut ping = PingFrame;
             let mut crypto = (CryptoFrame::new(0u32.into(), 1u32.into()), b"x".as_slice());

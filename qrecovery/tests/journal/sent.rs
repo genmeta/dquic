@@ -6,7 +6,6 @@ use qbase::{
     packet::{PacketNumber, assemble::Metadata},
 };
 use qrecovery::journal::ArcSentJournal;
-use tokio::time::Instant;
 
 fn ack(pn: u64) -> AckFrame {
     AckFrame::new(pn.try_into().unwrap(), 0u32.into(), 0u32.into(), vec![], None)
@@ -69,7 +68,7 @@ fn pending_reliable_records_reuse_scratch_allocation() {
     assert_eq!(record_pending(&records, 0, &mut scratch).unwrap().0, 0);
     assert!(scratch.is_empty());
     assert_eq!(scratch.as_ptr(), allocation);
-    records.on_sent(0, true, Duration::from_secs(1), Duration::from_secs(3));
+    records.on_sent(0, true, Duration::from_secs(3));
     records.resend(&mut [0].into_iter(), |frame| scratch.push(frame.clone()));
     assert!(matches!(scratch.as_slice(), [Frame::Reliable(ReliableFrame::StreamCtl(StreamCtlFrame::MaxData(f)))] if f.max_data() == 10));
     assert_eq!(acknowledged_values(&records, 0), [10]);
@@ -81,15 +80,20 @@ fn limited_resend_counts_only_new_packets_with_recovery_frames() {
     for mut frames in [vec![], vec![frame(1)], vec![frame(2), frame(3)], vec![frame(4)], vec![frame(5)], vec![frame(6)]] {
         let pn = record_pending(&records, 0, &mut frames).unwrap().0;
         if pn != 5 {
-            records.on_sent(pn, true, Duration::from_secs(1), Duration::from_secs(3));
+            records.on_sent(pn, true, Duration::from_secs(3));
         }
     }
     assert_eq!(acknowledged_values(&records, 1), [1]);
     let mut pns = [0, 1, 5, 2, 2, 3, 4].into_iter();
     let mut recovered = Vec::new();
-    assert_eq!(records.resend_up_to(&mut pns, 0, |_| panic!("zero limit")), 0);
-    assert_eq!(pns.len(), 7);
-    assert_eq!(records.resend_up_to(&mut pns, 2, |frame| recovered.push(frame.clone())), 2);
+    {
+        let mut journal = records.lock_guard();
+        let mut resend = |&pn: &u64| journal.resend(pn, |frame| recovered.push(frame.clone()));
+        let limit = 0;
+        assert_eq!(pns.by_ref().filter(&mut resend).take(limit).count(), 0);
+        assert_eq!(pns.len(), 7);
+        assert_eq!(pns.by_ref().filter(resend).take(2).count(), 2);
+    }
     assert_eq!(recovered, [frame(2), frame(3), frame(4)]);
     assert_eq!(pns.as_slice(), [4]);
     records.resend(&mut (0..6), |frame| recovered.push(frame.clone()));
@@ -117,11 +121,11 @@ async fn shared_handles_distinguish_cancelled_pending_and_sent_packets() {
     second.cancel(cancelled, |frame| frames.push(frame));
     assert!(matches!(frames.as_slice(), [Frame::Reliable(ReliableFrame::StreamCtl(StreamCtlFrame::MaxData(f)))] if f.max_data() == 10));
     frames.clear();
-    first.on_sent(sent, false, Duration::ZERO, Duration::ZERO);
+    first.on_sent(sent, false, Duration::ZERO);
     assert!(second.on_acked(&ack(sent), |_| {}).unwrap().is_none());
     assert!(second.on_acked(&ack(cancelled), |_| {}).is_err());
     assert_eq!(first.on_acked(&ack(pending), |_| {}).unwrap(), Some(0));
-    second.on_sent(pending, false, Duration::ZERO, Duration::ZERO);
+    second.on_sent(pending, false, Duration::ZERO);
     assert!(first.on_acked(&ack(pending), |_| {}).unwrap().is_none());
     let spanning_gap = AckFrame::new(2u32.into(), 0u32.into(), 2u32.into(), vec![], None);
     assert!(first.on_acked(&spanning_gap, |_| {}).is_err());
@@ -140,8 +144,8 @@ async fn pending_ack_releases_frames_before_late_submission() {
         assert!(journal.packet(pn).is_some(), "keep metadata for the socket result");
         assert_eq!(journal.frames(pn).count(), 0);
     }
-    records.on_sent(pn, true, Duration::from_secs(1), Duration::from_secs(3));
-    records.on_tick(Instant::now() + Duration::from_secs(4), |_| panic!("acked frame retransmitted"));
+    records.on_sent(pn, true, Duration::from_secs(3));
+    records.resend(&mut [pn].into_iter(), |_| panic!("acked frame retransmitted"));
     assert!(records.on_acked(&ack(pn), |_| panic!("duplicate ACK notification")).unwrap().is_none());
     assert!(records.lock_guard().packet(pn).is_none());
 }
@@ -185,8 +189,8 @@ async fn reverse_submission_and_ack_order_preserve_each_packets_frames() {
         assert_eq!(journal.frames(0).cloned().collect::<Vec<_>>(), [frame(110), frame(111)]);
         assert_eq!(journal.frames(1).cloned().collect::<Vec<_>>(), [frame(100)]);
     }
-    records.on_sent(1, true, Duration::from_secs(1), Duration::from_secs(3));
-    records.on_sent(0, true, Duration::from_secs(1), Duration::from_secs(3));
+    records.on_sent(1, true, Duration::from_secs(3));
+    records.on_sent(0, true, Duration::from_secs(3));
     assert_eq!(acknowledged_values(&records, 1), [100]);
     assert!(records.lock_guard().packet(1).is_none());
     assert_eq!(records.lock_guard().frames(0).cloned().collect::<Vec<_>>(), [frame(110), frame(111)]);
@@ -213,8 +217,8 @@ fn batch_ack_preserves_pending_frames_after_prefix_reclamation() {
     assert_eq!(record_pending(&records, 0, &mut scratch).unwrap().0, 2);
     scratch.push(frame(30));
     assert_eq!(record_pending(&records, 0, &mut scratch).unwrap().0, 3);
-    records.on_sent(1, true, Duration::from_secs(1), Duration::from_secs(3));
-    records.on_sent(2, true, Duration::from_secs(1), Duration::from_secs(3));
+    records.on_sent(1, true, Duration::from_secs(3));
+    records.on_sent(2, true, Duration::from_secs(3));
     let ack = AckFrame::new(2u32.into(), 0u32.into(), 1u32.into(), vec![], None);
     let mut values = Vec::new();
     records
@@ -277,27 +281,44 @@ fn concurrent_batches_keep_each_packets_frames_together() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn expired_retention_only_reclaims_records_after_recovery() {
+    let records = ArcSentJournal::default();
+    for id in 0..3 {
+        let pn = record_pending(&records, 0, &mut vec![frame(id)]).unwrap().0;
+        records.on_sent(pn, true, Duration::from_secs(3));
+    }
+    records.resend(&mut (0..2), |_| {});
+    tokio::time::advance(Duration::from_secs(4)).await;
+    assert_eq!(acknowledged_values(&records, 0), [0], "ACK takes precedence over pruning");
+    assert!(records.lock_guard().packet(1).is_none());
+    assert_eq!(records.lock_guard().frames(2).count(), 1);
+    let mut recovered = Vec::new();
+    records.resend(&mut [2, 2].into_iter(), |frame| recovered.push(frame.clone()));
+    assert_eq!(recovered, [frame(2)]);
+    records.next_pn().unwrap();
+    assert!(records.lock_guard().packet(2).is_none());
+}
+
+#[tokio::test(start_paused = true)]
 async fn terminal_packets_release_frames_without_disturbing_pending_packets() {
     let records = ArcSentJournal::default();
     let mut scratch = Vec::new();
-    let now = Instant::now();
     for pn in 0..5 {
         scratch.push(frame(pn as u32));
         assert_eq!(record_pending(&records, 0, &mut scratch).unwrap().0, pn);
     }
-    records.on_sent(1, true, Duration::from_secs(1), Duration::from_secs(3));
-    records.on_sent(3, true, Duration::from_secs(1), Duration::from_secs(3));
+    records.on_sent(1, true, Duration::from_secs(3));
+    records.on_sent(3, true, Duration::from_secs(3));
     assert_eq!(acknowledged_values(&records, 1), [1]);
     records.cancel(2, |frame| scratch.push(frame));
     assert!(matches!(scratch.as_slice(), [Frame::Reliable(ReliableFrame::StreamCtl(StreamCtlFrame::MaxData(f)))] if f.max_data() == 2));
     scratch.clear();
     records.resend(&mut [3].into_iter(), |frame| scratch.push(frame.clone()));
-    records.on_tick(Instant::now(), |frame| scratch.push(frame.clone()));
     assert!(matches!(scratch.as_slice(), [Frame::Reliable(ReliableFrame::StreamCtl(StreamCtlFrame::MaxData(f)))] if f.max_data() == 3));
     scratch.clear();
     assert_eq!(records.lock_guard().frames(3).cloned().collect::<Vec<_>>(), [frame(3)]);
-    records.on_tick(now + Duration::from_secs(3), |frame| scratch.push(frame.clone()));
-    assert!(scratch.is_empty());
+    tokio::time::advance(Duration::from_secs(3)).await;
+    assert!(records.has_capacity());
     {
         let journal = records.lock_guard();
         assert!((1..4).all(|pn| journal.packet(pn).is_none()));
@@ -318,17 +339,14 @@ async fn loss_retains_frames_for_late_ack_and_expiration_removes_records() {
     let records = ArcSentJournal::default();
     let mut scratch = vec![frame(10)];
     assert_eq!(record_pending(&records, 0, &mut scratch).unwrap().0, 0);
-    records.on_sent(0, true, Duration::from_secs(1), Duration::from_secs(3));
+    records.on_sent(0, true, Duration::from_secs(3));
     records.resend(&mut [0].into_iter(), |frame| scratch.push(frame.clone()));
-    records.on_tick(Instant::now(), |frame| scratch.push(frame.clone()));
     assert!(matches!(scratch.as_slice(), [Frame::Reliable(ReliableFrame::StreamCtl(StreamCtlFrame::MaxData(f)))] if f.max_data() == 10));
     assert_eq!(record_pending(&records, 0, &mut scratch).unwrap().0, 1);
-    records.on_tick(Instant::now(), |frame| scratch.push(frame.clone()));
     assert!(scratch.is_empty());
-    records.on_sent(1, true, Duration::from_secs(1), Duration::from_secs(3));
+    records.on_sent(1, true, Duration::from_secs(3));
     // The new PN can itself be lost; the retained original must not requeue again.
     records.resend(&mut [0, 1].into_iter(), |frame| scratch.push(frame.clone()));
-    records.on_tick(Instant::now(), |frame| scratch.push(frame.clone()));
     assert!(matches!(scratch.as_slice(), [Frame::Reliable(ReliableFrame::StreamCtl(StreamCtlFrame::MaxData(f)))] if f.max_data() == 10));
     scratch.clear();
     assert_eq!(acknowledged_values(&records, 0), [10]);
@@ -337,15 +355,13 @@ async fn loss_retains_frames_for_late_ack_and_expiration_removes_records() {
 
     scratch.push(frame(20));
     assert_eq!(record_pending(&records, 0, &mut scratch).unwrap().0, 2);
-    records.on_tick(Instant::now(), |frame| scratch.push(frame.clone()));
-    assert!(scratch.is_empty(), "unsent packets have no loss feedback");
-    records.on_sent(2, true, Duration::from_secs(1), Duration::from_secs(3));
     records.resend(&mut [2].into_iter(), |frame| scratch.push(frame.clone()));
-    records.on_tick(Instant::now(), |frame| scratch.push(frame.clone()));
-    scratch.clear();
+    assert!(scratch.is_empty(), "unsent packets have no loss feedback");
+    records.on_sent(2, true, Duration::from_secs(3));
+    records.resend(&mut [2].into_iter(), |frame| scratch.push(frame.clone()));
+    assert_eq!(scratch, [frame(20)]);
     tokio::time::advance(Duration::from_secs(4)).await;
-    records.on_tick(Instant::now(), |frame| scratch.push(frame.clone()));
-    assert!(scratch.is_empty());
+    assert!(records.has_capacity());
     assert!(records.lock_guard().packet(2).is_none());
     assert!(acknowledged_values(&records, 2).is_empty());
 }
@@ -355,12 +371,11 @@ async fn repeated_loss_never_requeues_retained_packets_or_extends_retention() {
     let records = ArcSentJournal::default();
     let mut scratch = vec![frame(10)];
     assert_eq!(record_pending(&records, 0, &mut scratch).unwrap().0, 0);
-    records.on_sent(0, true, Duration::from_secs(1), Duration::from_secs(3));
+    records.on_sent(0, true, Duration::from_secs(3));
     scratch.push(frame(20));
     assert_eq!(record_pending(&records, 0, &mut scratch).unwrap().0, 1);
-    records.on_sent(1, true, Duration::from_secs(1), Duration::from_secs(3));
+    records.on_sent(1, true, Duration::from_secs(3));
     records.resend(&mut [0, 1, 0, 1].into_iter(), |frame| scratch.push(frame.clone()));
-    records.on_tick(Instant::now(), |frame| scratch.push(frame.clone()));
     assert!(
         matches!(scratch.as_slice(), [Frame::Reliable(ReliableFrame::StreamCtl(StreamCtlFrame::MaxData(a))), Frame::Reliable(ReliableFrame::StreamCtl(StreamCtlFrame::MaxData(b)))]
         if a.max_data() == 10 && b.max_data() == 20)
@@ -369,7 +384,6 @@ async fn repeated_loss_never_requeues_retained_packets_or_extends_retention() {
 
     tokio::time::advance(Duration::from_secs(2)).await;
     records.resend(&mut [0, 1].into_iter(), |frame| scratch.push(frame.clone()));
-    records.on_tick(Instant::now(), |frame| scratch.push(frame.clone()));
     assert!(scratch.is_empty(), "retained packets must not be requeued twice");
     assert_eq!(acknowledged_values(&records, 0), [10]);
     assert!(acknowledged_values(&records, 0).is_empty());
@@ -377,7 +391,7 @@ async fn repeated_loss_never_requeues_retained_packets_or_extends_retention() {
 
     tokio::time::advance(Duration::from_secs(1)).await;
     records.resend(&mut [1].into_iter(), |frame| scratch.push(frame.clone()));
-    records.on_tick(Instant::now(), |frame| scratch.push(frame.clone()));
+    assert!(records.has_capacity());
     assert!(scratch.is_empty(), "expiration must not requeue the old packet");
     assert!((0..2).all(|pn| records.lock_guard().packet(pn).is_none()), "repeat loss must not extend retention");
 }
@@ -387,13 +401,12 @@ fn late_ack_after_immediate_loss_notification_reclaims_original() {
     let records = ArcSentJournal::default();
     let mut scratch = vec![frame(10)];
     assert_eq!(record_pending(&records, 0, &mut scratch).unwrap().0, 0);
-    records.on_sent(0, true, Duration::from_secs(1), Duration::from_secs(3));
+    records.on_sent(0, true, Duration::from_secs(3));
     records.resend(&mut [0].into_iter(), |frame| scratch.push(frame.clone()));
     assert!(matches!(scratch.as_slice(), [Frame::Reliable(ReliableFrame::StreamCtl(StreamCtlFrame::MaxData(f)))] if f.max_data() == 10));
     scratch.clear();
     assert_eq!(acknowledged_values(&records, 0), [10]);
     records.resend(&mut [0].into_iter(), |frame| scratch.push(frame.clone()));
-    records.on_tick(Instant::now(), |frame| scratch.push(frame.clone()));
     assert!(scratch.is_empty());
     assert!(acknowledged_values(&records, 0).is_empty());
     assert!(records.lock_guard().packet(0).is_none());
@@ -406,18 +419,16 @@ async fn retention_starts_at_submission_and_is_not_reset_by_loss() {
     assert_eq!(record_pending(&records, 0, &mut scratch).unwrap().0, 0);
     // Time spent waiting for the socket is not part of the sent packet's retention.
     tokio::time::advance(Duration::from_secs(5)).await;
-    records.on_sent(0, true, Duration::from_secs(1), Duration::from_secs(3));
+    records.on_sent(0, true, Duration::from_secs(3));
     tokio::time::advance(Duration::from_secs(1)).await;
     records.resend(&mut [0].into_iter(), |frame| scratch.push(frame.clone()));
 
     tokio::time::advance(Duration::from_secs(1)).await;
-    records.on_tick(Instant::now(), |frame| scratch.push(frame.clone()));
+    assert!(records.has_capacity());
     assert!(matches!(scratch.as_slice(), [Frame::Reliable(ReliableFrame::StreamCtl(StreamCtlFrame::MaxData(f)))] if f.max_data() == 10));
     assert!(records.lock_guard().packet(0).is_some());
-    scratch.clear();
     tokio::time::advance(Duration::from_secs(1)).await;
-    records.on_tick(Instant::now(), |frame| scratch.push(frame.clone()));
-    assert!(scratch.is_empty());
+    assert!(records.has_capacity());
     assert!(records.lock_guard().packet(0).is_none());
 }
 
@@ -427,7 +438,7 @@ async fn loss_notification_delivers_data_even_after_retention_deadline() {
         let records = ArcSentJournal::default();
         let mut scratch = vec![frame(10)];
         assert_eq!(record_pending(&records, 0, &mut scratch).unwrap().0, 0);
-        records.on_sent(0, true, Duration::from_secs(1), Duration::from_secs(3));
+        records.on_sent(0, true, Duration::from_secs(3));
         if delayed_loss {
             tokio::time::advance(Duration::from_secs(4)).await;
         }
@@ -435,108 +446,32 @@ async fn loss_notification_delivers_data_even_after_retention_deadline() {
         if !delayed_loss {
             tokio::time::advance(Duration::from_secs(4)).await;
         }
-        records.on_tick(Instant::now(), |frame| scratch.push(frame.clone()));
+        assert!(records.has_capacity());
         assert!(
             matches!(scratch.as_slice(), [Frame::Reliable(ReliableFrame::StreamCtl(StreamCtlFrame::MaxData(f)))] if f.max_data() == 10)
         );
-        scratch.clear();
-        records.on_tick(Instant::now(), |frame| scratch.push(frame.clone()));
-        assert!(scratch.is_empty());
         assert!(records.lock_guard().packet(0).is_none());
     }
 }
 
 #[tokio::test(start_paused = true)]
-async fn timer_and_loss_feedback_schedule_each_packet_once() {
+async fn pruning_orders_late_ack_deadlines_independently_of_packet_numbers() {
     let records = ArcSentJournal::default();
-    let mut scratch = Vec::new();
-    let now = Instant::now();
-    for pn in 0..3 {
-        scratch.push(frame(pn as u32));
-        assert_eq!(record_pending(&records, 0, &mut scratch).unwrap().0, pn);
-        records.on_sent(pn, true, Duration::from_secs(1), Duration::from_secs(3));
+    for (id, seconds) in [(0, 8), (1, 5), (2, 5), (3, 6)] {
+        let pn = record_pending(&records, 0, &mut vec![frame(id)]).unwrap().0;
+        records.on_sent(pn, true, Duration::from_secs(seconds));
     }
-    scratch.push(frame(3));
-    assert_eq!(record_pending(&records, 0, &mut scratch).unwrap().0, 3);
-    assert_eq!(acknowledged_values(&records, 1), [1]);
-    records.resend(&mut [0].into_iter(), |frame| scratch.push(frame.clone()));
-    records.on_tick(now + Duration::from_millis(999), |frame| scratch.push(frame.clone()));
-    assert!(matches!(scratch.as_slice(), [Frame::Reliable(ReliableFrame::StreamCtl(StreamCtlFrame::MaxData(f)))] if f.max_data() == 0));
-    scratch.clear();
-
-    records.on_tick(now + Duration::from_secs(1), |frame| scratch.push(frame.clone()));
-    assert!(matches!(scratch.as_slice(), [Frame::Reliable(ReliableFrame::StreamCtl(StreamCtlFrame::MaxData(f)))] if f.max_data() == 2));
-    scratch.clear();
-    records.resend(&mut [0, 2].into_iter(), |frame| scratch.push(frame.clone()));
-    records.on_tick(now + Duration::from_secs(1), |frame| scratch.push(frame.clone()));
-    assert!(scratch.is_empty());
-    assert_eq!(acknowledged_values(&records, 0), [0]);
-    records.on_tick(now + Duration::from_secs(3), |frame| scratch.push(frame.clone()));
-    assert!(scratch.is_empty());
-    assert!(acknowledged_values(&records, 2).is_empty());
-    // A never-submitted packet has no recovery deadline.
-    assert!(records.lock_guard().packet(3).is_some());
-    records.cancel(3, |frame| scratch.push(frame));
-    assert!(matches!(scratch.as_slice(), [Frame::Reliable(ReliableFrame::StreamCtl(StreamCtlFrame::MaxData(f)))] if f.max_data() == 3));
-    scratch.clear();
-
-    scratch.push(frame(4));
-    assert_eq!(record_pending(&records, 0, &mut scratch).unwrap().0, 4);
-    records.on_sent(4, true, Duration::from_secs(1), Duration::from_secs(3));
-    // Even a late tick must deliver the data before retiring its original record.
-    records.on_tick(now + Duration::from_secs(4), |frame| scratch.push(frame.clone()));
-    assert!(matches!(scratch.as_slice(), [Frame::Reliable(ReliableFrame::StreamCtl(StreamCtlFrame::MaxData(f)))] if f.max_data() == 4));
-    assert!((0..5).all(|pn| records.lock_guard().packet(pn).is_none()));
-}
-
-#[tokio::test(start_paused = true)]
-async fn deadlines_order_by_time_and_keep_packets_with_equal_times() {
-    let records = ArcSentJournal::default();
-    let now = Instant::now();
-    let mut scratch = Vec::new();
-    for (pn, retransmit, expire) in [(0, 3, 8), (1, 1, 5), (2, 1, 5), (3, 2, 6)] {
-        scratch.push(frame(pn as u32));
-        assert_eq!(record_pending(&records, 0, &mut scratch).unwrap().0, pn);
-        records.on_sent(pn, true, Duration::from_secs(retransmit), Duration::from_secs(expire));
-    }
-    records.on_tick(now + Duration::from_millis(999), |frame| scratch.push(frame.clone()));
-    assert!(scratch.is_empty());
-    records.on_tick(now + Duration::from_secs(1), |frame| scratch.push(frame.clone()));
-    assert!(
-        matches!(scratch.as_slice(), [Frame::Reliable(ReliableFrame::StreamCtl(StreamCtlFrame::MaxData(a))), Frame::Reliable(ReliableFrame::StreamCtl(StreamCtlFrame::MaxData(b)))]
-        if a.max_data() == 1 && b.max_data() == 2)
-    );
-    scratch.clear();
-    assert_eq!(acknowledged_values(&records, 1), [1]);
-    // ACK removes a future retransmission; CC loss notifies immediately.
-    assert_eq!(acknowledged_values(&records, 0), [0]);
-    records.resend(&mut [3, 3].into_iter(), |frame| scratch.push(frame.clone()));
-    assert!(matches!(scratch.as_slice(), [Frame::Reliable(ReliableFrame::StreamCtl(StreamCtlFrame::MaxData(f)))] if f.max_data() == 3));
-    scratch.clear();
-    records.on_tick(now + Duration::from_millis(4999), |_| panic!("ACKed or already retransmitted frame delivered again"));
-    assert!((0..2).all(|pn| records.lock_guard().packet(pn).is_none()));
-    assert!(records.lock_guard().packet(2).is_some());
-    assert!(records.lock_guard().packet(3).is_some());
+    records.resend(&mut (0..4).rev(), |_| {});
+    tokio::time::advance(Duration::from_secs(5)).await;
+    assert!(records.has_capacity());
+    let journal = records.lock_guard();
+    assert!(journal.packet(0).is_some());
+    assert!(journal.packet(1).is_none());
+    assert!(journal.packet(2).is_none());
+    assert!(journal.packet(3).is_some());
+    drop(journal);
     assert_eq!(acknowledged_values(&records, 3), [3]);
-    records.on_tick(now + Duration::from_secs(5), |frame| scratch.push(frame.clone()));
-    assert!(scratch.is_empty());
-    assert!((0..4).all(|pn| records.lock_guard().packet(pn).is_none()));
-    records.on_tick(now + Duration::from_secs(8), |_| panic!("retired or ACKed frame delivered again"));
-}
-
-#[tokio::test(start_paused = true)]
-async fn equal_retransmission_and_retirement_deadlines_deliver_data_once() {
-    let records = ArcSentJournal::default();
-    let now = Instant::now();
-    let mut scratch = vec![frame(10)];
-    assert_eq!(record_pending(&records, 0, &mut scratch).unwrap().0, 0);
-    records.on_sent(0, true, Duration::ZERO, Duration::ZERO);
-    records.on_tick(now, |frame| scratch.push(frame.clone()));
-    assert!(matches!(scratch.as_slice(), [Frame::Reliable(ReliableFrame::StreamCtl(StreamCtlFrame::MaxData(f)))] if f.max_data() == 10));
-    scratch.clear();
-    records.on_tick(now, |frame| scratch.push(frame.clone()));
-    assert!(scratch.is_empty());
-    assert!(records.lock_guard().packet(0).is_none());
+    assert_eq!(acknowledged_values(&records, 0), [0]);
 }
 
 #[test]
@@ -548,10 +483,10 @@ fn skipped_number_history_expires_and_allows_reordered_submission() {
     for _ in 0..3 {
         record_pending(&journal, 0, &mut frames).unwrap();
     }
-    journal.on_sent(2, false, Duration::ZERO, Duration::ZERO);
+    journal.on_sent(2, false, Duration::ZERO);
     journal.on_acked(&ack(2), |_| panic!("empty packet acknowledged a frame")).unwrap();
     journal.on_acked(&ack(0), |_| {}).unwrap();
-    journal.on_sent(0, false, Duration::ZERO, Duration::ZERO);
+    journal.on_sent(0, false, Duration::ZERO);
     journal.on_acked(&ack(0), |_| {}).unwrap();
     journal.cancel(1, |frame| frames.push(frame));
     assert!(journal.on_acked(&ack(1), |_| {}).is_err());
@@ -576,20 +511,20 @@ fn pn_encoding_tracks_valid_ack_even_after_recovery_records_are_removed() {
         let (pn, encoded) = records.next_pn().unwrap();
         assert_eq!(pn, expected);
         assert_eq!(encoded, PacketNumber::U16(pn as u16));
-        records.on_sent(pn, false, Duration::ZERO, Duration::ZERO);
+        records.on_sent(pn, false, Duration::ZERO);
         assert!(records.lock_guard().packet(pn).is_none());
     }
     let (pn, encoded) = records.next_pn().unwrap();
     assert_eq!(pn, 1 << 15);
     assert_eq!(encoded, PacketNumber::U24(pn as u32));
-    records.on_sent(pn, false, Duration::ZERO, Duration::ZERO);
+    records.on_sent(pn, false, Duration::ZERO);
     assert!(records.lock_guard().packet(pn).is_none());
 
     assert!(records.on_acked(&ack(pn + 1), |_| {}).is_err());
     let (next, encoded) = records.next_pn().unwrap();
     assert_eq!(next, pn + 1);
     assert_eq!(encoded, PacketNumber::U24(next as u32), "invalid ACK changed encoding");
-    records.on_sent(next, false, Duration::ZERO, Duration::ZERO);
+    records.on_sent(next, false, Duration::ZERO);
 
     // Valid, older and duplicate ACKs must each preserve the reduced encoding gap.
     for (index, acked) in [pn, 0, pn].into_iter().enumerate() {
@@ -597,7 +532,7 @@ fn pn_encoding_tracks_valid_ack_even_after_recovery_records_are_removed() {
         let (next, encoded) = records.next_pn().unwrap();
         let expected = pn + 2 + index as u64;
         assert_eq!((next, encoded), (expected, PacketNumber::U16(expected as u16)));
-        records.on_sent(next, false, Duration::ZERO, Duration::ZERO);
+        records.on_sent(next, false, Duration::ZERO);
     }
 }
 

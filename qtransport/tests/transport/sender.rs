@@ -65,11 +65,10 @@ impl Sender {
         let Some(meta) = self.pending else {
             return Poll::Ready(Ok(false));
         };
-        let delay = self.path.cc.retransmit_and_expire_time(Epoch::Data).0;
         let retention = self.path.cc.pto_base(Epoch::Data) * 3;
         let mut cc = self.path.cc.lock();
         std::task::ready!(submit(cx, self.path.pathway, &self.bytes))?;
-        Transmit::on_sent(self.transport.data.as_ref(), meta.pn, meta.in_flight, delay, retention);
+        Transmit::on_sent(self.transport.data.as_ref(), meta.pn, meta.in_flight, retention);
         self.path.on_sent(&mut cc, [None, None, self.pending.take()]);
         drop(cc);
         self.path.validation.on_sent(self.bytes.len() + QuicProtocol::datagram_overhead(self.path.pathway));

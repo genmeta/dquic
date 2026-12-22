@@ -14,7 +14,7 @@ use qprotocol::QuicProtocol;
 use smallvec::SmallVec;
 
 use super::{Path, Paths};
-use crate::space::DataSpace;
+use crate::space::{DataSpace, Recover};
 
 impl Paths {
     pub(crate) fn schedule(&self) {
@@ -129,7 +129,9 @@ impl Path {
         }
         // Only the journal requeues frames. CC keeps the originals in flight.
         self.last_handoff_pto.store(expected_pto, Ordering::Relaxed);
-        data.resend_up_to(&mut cc.in_flight_data(), limit)
+        let mut journal = data.sent_journal.lock_guard();
+        let resend = |&pn: &u64| journal.resend(pn, |frame| data.recover(frame));
+        cc.in_flight_packet().filter(resend).take(limit).count()
     }
 
     fn priority(&self) -> (u8, bool, bool) {

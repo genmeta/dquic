@@ -341,13 +341,11 @@ pub async fn receive_1rtt_pkt_and_deliver_frames(
     }
 }
 
-/// Drive connection deadlines alongside its growing future, once per connection.
-/// Recovery runs until termination.
+/// Schedule paths once per connection until termination.
 pub async fn tick(paths: Arc<Paths>) {
     let terminator = paths.terminator.clone();
     loop {
         paths.schedule();
-        paths.spaces.on_tick(Instant::now());
         tokio::select! {
             biased;
             _ = terminator.clone() => break,

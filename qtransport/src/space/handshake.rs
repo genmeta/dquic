@@ -11,7 +11,6 @@ use qbase::{
 };
 use qevent::quic::recovery::PacketLostTrigger;
 use qrecovery::mphs::ArcMultiBufMap;
-use tokio::time::Instant;
 
 use super::{Allocate, Encapsulate, Recover, Space};
 use crate::{GuaranteedFrame, keys::ArcKeys, packet::encrypt::Packet};
@@ -45,10 +44,6 @@ impl<K: Clone> Recover for HandshakeSpace<ArcKeys<K>> {
 
     fn retire(&self) {
         self.0.retire();
-    }
-
-    fn on_tick(&self, now: Instant) {
-        self.0.on_tick(now);
     }
 
     fn cancel(&self, pn: u64, frames: &mut dyn Iterator<Item = GuaranteedFrame>) {

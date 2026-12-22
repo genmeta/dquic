@@ -3,7 +3,6 @@ use std::{
     io::Cursor,
     sync::Arc,
     task::{Context, Poll, Waker},
-    time::Duration,
 };
 
 use derive_more::Deref;
@@ -27,7 +26,6 @@ use qrecovery::{
     streams::ArcDataStreams,
 };
 use smallvec::SmallVec;
-use tokio::time::Instant;
 
 use super::{Allocate, Encapsulate, Keys, Recover, Space, Transmit};
 use crate::{ArcReliableFrames, Error, GuaranteedFrame, keys::ArcOneRttKeys, packet::encrypt::Packet};
@@ -55,10 +53,6 @@ impl DataSpace {
         space.rcvd_journal = space.rcvd_journal.with_ack_delay_exponent(local_ack_delay_exponent);
         Self { space, streams, reliable_frames }
     }
-
-    pub(crate) fn resend_up_to(&self, pns: &mut dyn Iterator<Item = u64>, limit: usize) -> usize {
-        self.sent_journal.resend_up_to(pns, limit, |frame| self.recover(frame))
-    }
 }
 
 impl ReceiveFrame<AckFrame> for DataSpace {
@@ -84,6 +78,9 @@ impl Allocate for DataSpace {
     fn pn_and_keys(&self) -> Option<((u64, PacketNumber), Keys)> {
         // Serialize generation selection and PN allocation across every sending path.
         let mut journal = self.sent_journal.lock_guard();
+        if !journal.has_control_capacity() {
+            return None;
+        }
         let keys = self.keys.sealing_keys().expect("data packet keys would be updated automatically");
         let pn = journal.next_pn().expect("packet number space is hard to be exhausted");
         Some((pn, Keys::Short(keys)))
@@ -106,10 +103,6 @@ impl Transmit for DataSpace {
     fn rcvd_journal(&self) -> &ArcRcvdJournal {
         &self.rcvd_journal
     }
-
-    fn on_sent(&self, pn: u64, in_flight: bool, retransmit_after: Duration, retention: Duration) {
-        self.space.on_sent(pn, in_flight, retransmit_after, retention);
-    }
 }
 
 impl qcongestion::Resend for DataSpace {
@@ -129,10 +122,6 @@ impl Recover for DataSpace {
 
     // Data keys remain usable until their last handle is dropped.
     fn retire(&self) {}
-
-    fn on_tick(&self, now: Instant) {
-        self.sent_journal.on_tick(now, |frame| self.recover(frame));
-    }
 
     fn cancel(&self, pn: u64, frames: &mut dyn Iterator<Item = GuaranteedFrame>) {
         for frame in frames {
@@ -168,9 +157,6 @@ impl Encapsulate for DataSpace {
         frames: &mut Vec<GuaranteedFrame>,
         sources: &mut [&mut dyn for<'b> Package<&'b mut [u8]>],
     ) -> Poll<(Option<Packet>, usize)> {
-        if !self.sent_journal().has_capacity() {
-            return Poll::Ready((None, 0));
-        }
         let Some(mut packet) = self.packet(dcid) else {
             return Poll::Ready((None, 0));
         };
@@ -185,8 +171,8 @@ impl Encapsulate for DataSpace {
         let mut sources: SmallVec<[&mut dyn Package<&mut [u8]>; 12]> =
             sources.iter_mut().map(|source| &mut **source as &mut dyn Package<&mut [u8]>).collect();
         sources.push(&mut probe);
-        // Standby senders still service their own validation, ACK and PING sources.
-        let packet_content = if packet_content == PacketContent::JustPing {
+        // Standby and reserved packets only service validation, ACK and PING sources.
+        let packet_content = if packet_content == PacketContent::JustPing || !self.sent_journal().has_capacity() {
             PacketContent::PathValidate
         } else {
             sources.push(&mut crypto);
