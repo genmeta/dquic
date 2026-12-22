@@ -78,7 +78,7 @@ mod tests {
 
     use qbase::{
         error::AppError,
-        packet::{GetType, OneRttHeader, Package, PacketBuffer},
+        packet::{GetType, OneRttHeader, Package, PacketBuffer, assemble::Metadata},
     };
 
     use super::*;
@@ -99,7 +99,7 @@ mod tests {
         let packet_type = OneRttHeader::new(Default::default(), Default::default()).get_type();
         for _ in 0..2 {
             let mut writer_0 = bytes::BufMut::limit(&mut bytes, limits_length);
-            let mut buffer = PacketBuffer::new((&mut writer_0, 0, 0), limits_quota, &mut frames, packet_type, 0);
+            let mut buffer = PacketBuffer::new(&mut writer_0, false, limits_quota, &mut frames, Metadata::new(packet_type), 0);
             assert_eq!(flow.outgoing.poll_dump(&mut cx, &mut buffer), Poll::Ready(0));
         }
         assert!(bytes.is_empty());

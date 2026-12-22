@@ -303,7 +303,7 @@ pub fn take_heartbeat(path: &qtransport::path::Path) -> bool {
     use std::task::{Context, Poll, Waker};
 
     use bytes::BytesMut;
-    use qbase::packet::{GetType, OneRttHeader, Package, PacketBuffer};
+    use qbase::packet::{GetType, OneRttHeader, Package, PacketBuffer, assemble::Metadata};
 
     let mut bytes = BytesMut::new();
     let mut frames = Vec::new();
@@ -311,11 +311,10 @@ pub fn take_heartbeat(path: &qtransport::path::Path) -> bool {
     let limits_length = 1;
     let ty = OneRttHeader::new(Default::default(), Default::default()).get_type();
     let mut writer_0 = bytes::BufMut::limit(&mut bytes, limits_length);
-    match path
-        .heartbeat
-        .clone()
-        .poll_dump(&mut Context::from_waker(Waker::noop()), &mut PacketBuffer::new((&mut writer_0, 0, 0), limits_quota, &mut frames, ty, 0))
-    {
+    match path.heartbeat.clone().poll_dump(
+        &mut Context::from_waker(Waker::noop()),
+        &mut PacketBuffer::new(&mut writer_0, false, limits_quota, &mut frames, Metadata::new(ty), 0),
+    ) {
         Poll::Ready(1) => {
             assert!(frames.is_empty());
             assert_eq!(&bytes[..], &[1]);

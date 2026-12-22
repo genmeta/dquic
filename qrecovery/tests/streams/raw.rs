@@ -9,7 +9,7 @@ use bytes::BytesMut;
 use qbase::{
     frame::{GuaranteedFrame, io::SendFrame},
     net::waker::UnregisterWaker,
-    packet::{Package, PacketContent},
+    packet::{Package, PacketContent, assemble::Metadata},
     param::{ArcParameters, ClientParameters, ServerParameters},
     role::Role,
     sid::{Dir, handy::DemandConcurrency},
@@ -43,10 +43,11 @@ fn packet_frames_with_capacity(
     let result = streams.poll_dump(
         &mut Context::from_waker(waker),
         &mut PacketBuffer::new(
-            (&mut writer_0, 0, 0),
+            &mut writer_0,
+            false,
             limits_quota,
             &mut frames,
-            OneRttHeader::new(Default::default(), Default::default()).get_type(),
+            Metadata::new(OneRttHeader::new(Default::default(), Default::default()).get_type()),
             0,
         ),
     );
@@ -482,10 +483,11 @@ async fn empty_collection_wakes_for_new_stream_and_cancels_stream_waiters() {
         source.poll_dump(
             &mut Context::from_waker(waker),
             &mut qbase::packet::PacketBuffer::new(
-                (&mut writer_1, 0, 0),
+                &mut writer_1,
+                false,
                 limits_quota,
                 &mut frames,
-                OneRttHeader::new(Default::default(), Default::default()).get_type(),
+                Metadata::new(OneRttHeader::new(Default::default(), Default::default()).get_type()),
                 0,
             ),
         )
@@ -551,7 +553,7 @@ fn closed_collection_releases_cancelled_waiters() {
     let ty = OneRttHeader::new(Default::default(), Default::default()).get_type();
     assert!(
         streams
-            .poll_dump(&mut Context::from_waker(&waker), &mut PacketBuffer::new((&mut buffer, 0, 0), 128, &mut frames, ty, 0))
+            .poll_dump(&mut Context::from_waker(&waker), &mut PacketBuffer::new(&mut buffer, false, 128, &mut frames, Metadata::new(ty), 0))
             .is_pending()
     );
 
@@ -615,10 +617,11 @@ fn empty_stream_fin_is_effective_packet_content() {
     let mut frames = Vec::new();
     let mut writer_2 = bytes::BufMut::limit(&mut packet, limits_length);
     let mut buffer = qbase::packet::PacketBuffer::new(
-        (&mut writer_2, 0, 0),
+        &mut writer_2,
+        false,
         limits_quota,
         &mut frames,
-        qbase::packet::OneRttHeader::new(Default::default(), Default::default()).get_type(),
+        Metadata::new(qbase::packet::OneRttHeader::new(Default::default(), Default::default()).get_type()),
         0,
     );
     assert!(matches!(streams.poll_dump(&mut cx, &mut buffer), Poll::Ready(n) if n > 0));

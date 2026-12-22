@@ -185,7 +185,7 @@ mod tests {
     use bytes::BytesMut;
 
     use super::*;
-    use crate::packet::{GetType, OneRttHeader};
+    use crate::packet::{GetType, OneRttHeader, assemble::Metadata};
 
     fn poll(heartbeat: &mut impl for<'b> Package<bytes::buf::Limit<&'b mut BytesMut>>, quota: usize, waker: &Waker) -> Poll<usize> {
         let mut bytes = BytesMut::new();
@@ -194,8 +194,10 @@ mod tests {
         let limits_length = 1;
         let ty = OneRttHeader::new(Default::default(), Default::default()).get_type();
         let mut writer_0 = bytes::BufMut::limit(&mut bytes, limits_length);
-        let result = heartbeat
-            .poll_dump(&mut Context::from_waker(waker), &mut PacketBuffer::new((&mut writer_0, 0, 0), limits_quota, &mut frames, ty, 0));
+        let result = heartbeat.poll_dump(
+            &mut Context::from_waker(waker),
+            &mut PacketBuffer::new(&mut writer_0, false, limits_quota, &mut frames, Metadata::new(ty), 0),
+        );
         if matches!(result, Poll::Ready(1)) {
             assert_eq!(&bytes[..], &[0x01]);
             assert!(frames.is_empty());

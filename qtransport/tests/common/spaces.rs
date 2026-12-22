@@ -111,7 +111,7 @@ pub fn pair() -> [Arc<DataFixture>; 2] {
 }
 
 pub fn take_reliable(phase: &DataFixture) -> Vec<Frame> {
-    use qbase::packet::{GetType, Package, PacketBuffer};
+    use qbase::packet::{GetType, Package, PacketBuffer, assemble::Metadata};
     let mut bytes = BytesMut::with_capacity(1200);
     let limits_quota = 1200;
     let limits_length = 1200;
@@ -120,10 +120,11 @@ pub fn take_reliable(phase: &DataFixture) -> Vec<Frame> {
     let _ = phase.spaces.data.reliable_frames.clone().poll_dump(
         &mut std::task::Context::from_waker(std::task::Waker::noop()),
         &mut PacketBuffer::new(
-            (&mut writer_0, 0, 0),
+            &mut writer_0,
+            false,
             limits_quota,
             &mut frames,
-            OneRttHeader::new(Default::default(), phase.peer_cid()).get_type(),
+            Metadata::new(OneRttHeader::new(Default::default(), phase.peer_cid()).get_type()),
             0,
         ),
     );

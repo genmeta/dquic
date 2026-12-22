@@ -41,10 +41,9 @@ mod send {
         /// Pack CRYPTO ranges until the packet is full or no more data is available.
         fn poll_dump<B: BufMut + ?Sized>(&mut self, cx: &mut Context<'_>, buffer: &mut PacketBuffer<'_, B>) -> Poll<usize> {
             self.tx_wakers.remove(cx.waker());
-            buffer.for_frame(FrameType::Crypto);
             let start = buffer.meta.nframes;
             loop {
-                let capacity = buffer.remaining_mut();
+                let capacity = buffer.estimate(FrameType::Crypto);
                 let predicate = |offset| CryptoFrame::estimate_max_capacity(capacity, offset);
                 let (range, _, data) = match self.sndbuf.pick_up(predicate, usize::MAX) {
                     Ok(data) => data,
@@ -56,7 +55,7 @@ mod send {
                         // A preceding Initial can carry a Handshake packet in the same datagram.
                         let piggyback = match self.epoch {
                             Epoch::Initial => start > 0,
-                            Epoch::Handshake => start > 0 || buffer.offset() > 0,
+                            Epoch::Handshake => start > 0 || buffer.was_written(),
                             Epoch::Data => false,
                         };
                         if piggyback && let Some(data) = self.sndbuf.peek_flighting(predicate) {

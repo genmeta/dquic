@@ -14,20 +14,25 @@ use qbase::{
 
 use crate::{keys::Seal, space::Keys};
 
+enum State {
+    Open,
+    Finished,
+    Sealed,
+}
+
 /// One packet's header, fixed sending keys and encoding state. Bytes stay in the datagram.
 pub struct Packet<K = Keys> {
     pub header: DataHeader,
     pub pn: (u64, PacketNumber),
     pub meta: Metadata,
     keys: K,
-    cursor: usize,
-    finished: bool,
+    state: State,
 }
 
 impl<K: Seal> Packet<K> {
     pub fn new(header: DataHeader, pn: (u64, PacketNumber), keys: K) -> Self {
         let meta = Metadata { pn: pn.0, ..Metadata::new(header.get_type()) };
-        Self { header, pn, meta, keys, cursor: 0, finished: false }
+        Self { header, pn, meta, keys, state: State::Open }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -40,7 +45,7 @@ impl<K: Seal> Packet<K> {
         frames: &mut Vec<GuaranteedFrame>,
         sources: &mut [&mut dyn Package<&'b mut [u8]>],
     ) -> Poll<(usize, usize)> {
-        if self.finished {
+        if !matches!(self.state, State::Open) {
             return Poll::Ready((0, 0));
         }
         let tag = self.keys.tag_len();
@@ -48,30 +53,30 @@ impl<K: Seal> Packet<K> {
         let long = matches!(self.header.get_type(), Type::Long(_));
         let pn_offset = self.header.size() + if long { 2 } else { 0 };
         let required = pn_offset + 4 + 16;
-        let mut bytes = &mut datagram.get_mut()[offset + self.cursor..];
-        let capacity = self.cursor + bytes.len();
-        if capacity < required {
+        let packet = &mut datagram.get_mut()[offset..];
+        if packet.len() < required {
             return Poll::Ready((0, 0));
         }
         // A congestion-controlled packet must also have credit for sample padding.
         let credit = if credit < required { 0 } else { credit };
-        let mut buffer = PacketBuffer::new((&mut bytes, offset, self.cursor), credit, frames, self.header.get_type(), tag);
-        buffer.meta = self.meta;
-        if self.cursor == 0 && !buffer.begin(&self.header, self.pn.1) {
+        let mut bytes = &mut packet[self.meta.pktlen..];
+        let mut buffer = PacketBuffer::new(&mut bytes, offset != 0, credit, frames, self.meta, tag);
+        if self.meta.pktlen == 0 && !buffer.begin(&self.header, self.pn.1) {
             return Poll::Ready((0, 0));
         }
         let result = buffer.assemble(cx, content, sources);
         if matches!(result, Poll::Ready(n) if n > 0) {
-            let padding = required.saturating_sub(buffer.written() + tag);
+            let padding = required.saturating_sub(buffer.meta.pktlen + tag);
             assert!(padding <= buffer.remaining_mut(), "packet padding exceeds write window");
             if padding > 0 {
                 buffer.put_bytes(0, padding);
                 buffer.meta.record(&Frame::Padding(PaddingFrame));
             }
         }
-        self.cursor = buffer.written();
         self.meta = buffer.meta;
-        self.finished = buffer.is_finished();
+        if buffer.is_finished() {
+            self.state = State::Finished;
+        }
         result.map(|n| {
             if n > 0 {
                 (self.len(), required)
@@ -86,22 +91,26 @@ impl<K: Seal> Packet<K> {
     pub fn len(&self) -> usize {
         if self.meta.nframes == 0 {
             0
+        } else if matches!(self.state, State::Sealed) {
+            self.meta.pktlen
         } else {
-            self.cursor + self.keys.tag_len()
+            self.meta.pktlen + self.keys.tag_len()
         }
     }
 
     pub fn padding(&mut self, bytes: &mut [u8], amount: usize) -> usize {
+        assert!(!matches!(self.state, State::Sealed), "cannot pad a sealed packet");
         assert!(self.len().saturating_add(amount) <= bytes.len(), "packet padding exceeds write window");
         if amount > 0 {
-            bytes[self.cursor..self.cursor + amount].fill(0);
-            self.cursor += amount;
+            bytes[self.meta.pktlen..self.meta.pktlen + amount].fill(0);
+            self.meta.pktlen += amount;
             self.meta.record(&Frame::Padding(PaddingFrame));
         }
         amount
     }
 
     pub fn seal(&mut self, bytes: &mut [u8]) -> K::Output {
+        assert!(!matches!(self.state, State::Sealed), "packet already sealed");
         let long = matches!(self.header.get_type(), Type::Long(_));
         let pn_offset = self.header.size() + if long { 2 } else { 0 };
         assert!(self.meta.nframes > 0 && bytes.len() == self.len() && bytes.len() >= pn_offset + 4 + 16, "invalid packet layout");
@@ -118,6 +127,7 @@ impl<K: Seal> Packet<K> {
         let generation =
             self.keys.seal(self.pn.0, bytes, pn_offset, pn_offset + self.pn.1.size(), self.keys.tag_len()).expect("auto update keys");
         self.meta.pktlen = bytes.len();
+        self.state = State::Sealed;
         generation
     }
 }

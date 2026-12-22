@@ -15,7 +15,7 @@ use qbase::{
     frame::{PathChallengeFrame, io::ReceiveFrame},
     handshake::HandshakeFacts,
     net::{addr::EndpointAddr, route::Pathway},
-    packet::{GetType, OneRttHeader, Package, PacketBuffer, PacketContent},
+    packet::{GetType, OneRttHeader, Package, PacketBuffer, PacketContent, assemble::Metadata},
     role::Role,
     time::heartbeat::ArcHeartbeat,
     util::{ArcIndexDeque, IndexDeque},
@@ -162,7 +162,7 @@ async fn validation_registers_only_when_both_sources_are_empty() {
             let mut writer_0 = bytes::BufMut::limit(&mut bytes, limits_length);
             let result = path.validation.clone().poll_dump(
                 &mut Context::from_waker(&waker),
-                &mut PacketBuffer::new((&mut writer_0, 0, 0), limits_quota, &mut frames, ty, 0),
+                &mut PacketBuffer::new(&mut writer_0, false, limits_quota, &mut frames, Metadata::new(ty), 0),
             );
             assert_eq!(result.is_pending(), !queued);
             if queued {
@@ -196,7 +196,7 @@ async fn every_duplicate_challenge_is_packaged_as_a_response() {
     let mut writer_1 = bytes::BufMut::limit(&mut bytes, limits_length);
     let result = path.validation.clone().poll_dump(
         &mut Context::from_waker(Waker::noop()),
-        &mut PacketBuffer::new((&mut writer_1, 0, 0), limits_quota, &mut frames, ty, 0),
+        &mut PacketBuffer::new(&mut writer_1, false, limits_quota, &mut frames, Metadata::new(ty), 0),
     );
     assert_eq!(result, Poll::Ready(10));
 }

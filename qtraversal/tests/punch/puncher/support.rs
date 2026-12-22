@@ -7,7 +7,10 @@ use std::{
 use bytes::BytesMut;
 use qbase::{
     frame::{Frame, FrameReader, PunchHelloFrame},
-    packet::{PacketBuffer, Type, assemble::Package},
+    packet::{
+        PacketBuffer, Type,
+        assemble::{Metadata, Package},
+    },
 };
 use qtraversal::punch::PunchPacketEncoder;
 use tokio::{sync::Notify, task::Id};
@@ -51,10 +54,10 @@ impl PunchPacketEncoder for Encoder {
         bytes[..PROBE.len()].copy_from_slice(PROBE);
         let mut output = &mut bytes[PROBE.len()..];
         let mut frames = Vec::new();
-        let mut buffer = PacketBuffer::new((&mut output, 0, 0), 128 - PROBE.len(), &mut frames, Type::Short(0.into()), 0);
+        let mut buffer = PacketBuffer::new(&mut output, false, 128 - PROBE.len(), &mut frames, Metadata::new(Type::Short(0.into())), 0);
         let result = frame.poll_dump(&mut Context::from_waker(Waker::noop()), &mut buffer);
         assert!(matches!(result, Poll::Ready(1)), "encode probe: {result:?}");
-        let size = buffer.written() + PROBE.len();
+        let size = buffer.meta.pktlen + PROBE.len();
         bytes.truncate(size);
         for frame in decode(bytes.clone()) {
             if let Frame::PunchHello(hello) = frame {

@@ -6,7 +6,7 @@ use std::{
 use bytes::BytesMut;
 use qbase::{
     frame::{AckFrame, Frame, FrameReader},
-    packet::{GetType, InvalidPacketNumber, OneRttHeader, Package, PacketBuffer, PacketNumber},
+    packet::{GetType, InvalidPacketNumber, OneRttHeader, Package, PacketBuffer, PacketNumber, assemble::Metadata},
     varint::VarInt,
 };
 use qrecovery::journal::ArcRcvdJournal;
@@ -52,7 +52,7 @@ fn ack_package_at(records: &ArcRcvdJournal, pn: u64, received: Instant) -> AckFr
     assert!(matches!(
         package.poll_dump(
             &mut Context::from_waker(Waker::noop()),
-            &mut PacketBuffer::new((&mut writer_0, 0, 0), limits_quota, &mut frames, ty, 0)
+            &mut PacketBuffer::new(&mut writer_0, false, limits_quota, &mut frames, Metadata::new(ty), 0)
         ),
         Poll::Ready(1)
     ));
