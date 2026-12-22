@@ -5,10 +5,10 @@
 ## 组件归属
 
 - `Paths`：持有 CID 注册表、包空间、恢复跟踪器、Puncher、路径表、验证、空闲计时和关闭状态。
-- `Path`：通过 `is_active`、`enable`、`disable` 管理自身激活状态。非激活路径只收集 ACK、心跳和关闭响应，保留排队的有效数据；停用时取消尚未提交的有效数据批次。选中握手路径时停用其他路径，握手确认后激活所有路径并启动验证。
+- `Path` 通过 `is_active`、`enable`、`disable` 管理自身激活状态。握手确认时，选中的路径保持激活，其他路径开始验证。备用路径仍可发送 ACK、路径验证帧、心跳和关闭响应。调度器优先使用已验证的高优先级路径，待发送数据持续超过 1 MiB 时，每个基础 PTO 最多再启用一条路径。
 - `Progress`：串行处理首次 Initial 接收、空间安装与退休、路径选择及握手确认。`qbase::handshake::HandshakeFacts` 在 InitialSpace 之前创建，由所有 CryptoStream、Progress 和路径拥塞控制器共享；多路径握手标志由它持有。
 - `Spaces`：只发布可以发送的空间。Handshake keys 到达后安装 Handshake；客户端 Data 资源就绪后安装 Data，服务端在客户端 Finished 验证成功后安装 Data。
-- `DataStreams`：持有连接级流控，在 STREAM 封装时预留和结算共享额度，接收 STREAM/RESET_STREAM 时记账，并处理 MAX_DATA/DATA_BLOCKED。
+- `DataStreams` 持有连接级流控，在 STREAM 封装时预留和结算共享额度，接收 STREAM/RESET_STREAM 时记账，并处理 MAX_DATA/DATA_BLOCKED。构造时传入 `paths.metrics.clone()`，让调度器读取同一份待发送字节计数。
 - ACK 生成日志持有本地 delay exponent；DataSpace 持有对端 exponent。growing 协程验证并分发参数，Paths 和 Burst 不保存参数表。
 - `client_growing`、`server_growing`：消费 TLS 密钥和结果，组装组件，推进接收拓扑与关闭流程。
 - 路径发送任务：每轮 Burst 直接读取已发布的空间，结合 ACK、路径验证、心跳、拥塞和反放大预算组包，再批量发送。路径激活通过 `Path::send_waker` 唤醒任务，调用者也可显式使用 `Paths::wake_all_to_send()`；首次 peer SCID 由 `Progress` 记录，CID cell 只唤醒等待该 CID 的选中路径。

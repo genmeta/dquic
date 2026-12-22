@@ -2,7 +2,84 @@
 
 ## [Unreleased]
 
-## [0.10.0] - Unreleased
+## [0.11.0] - Unreleased
+
+### Added
+
+- Inspect the leaf certificate with `Endpoint::leaf_cert()` and its extended
+  key usages with `usage()`. Read the DHTTP sequence and identifier from its
+  subject key identifier with `subject_id()`, or just the sequence with
+  `sequence()`.
+- Use `RootCerts::certificates()` to take a snapshot of the configured DER
+  roots. Replacing the root store leaves existing snapshots intact.
+- Inspect per-path congestion and RTT estimates with
+  `CongestionController::path_stats()` and count packet authentication
+  failures across paths with `ConnectionMetrics::failed_opened()`.
+
+### Changed
+
+- After handshake confirmation, prefer the highest-priority validated path.
+  When pending stream data stays above 1 MiB, the scheduler can activate
+  one more path per base probe timeout (PTO). Standby paths still handle
+  ACKs, validation and keep-alive traffic.
+- On the first Data PTO, requeue frames from up to two outstanding packets
+  if a healthy path has room. Subsequent PTOs can requeue the rest. A path
+  times out only after at least ten PTOs and 30 seconds of recovery.
+- NewReno halves the congestion window once per recovery period and reduces
+  it to two datagrams on persistent congestion.
+
+### Fixed
+
+- Credit Data ACKs to the paths that sent the packets. Take an RTT sample
+  only when the ACK returns on the path that sent the largest acknowledged
+  packet.
+- Keep probe credit separate for each packet number space. Initial and
+  Handshake packets can carry outstanding CRYPTO in spare space. Data probes
+  can retransmit control frames such as HANDSHAKE_DONE as well as stream data.
+- Count each acknowledged STREAM byte once, discard cancelled stream data
+  from the counters and wake flow-blocked senders on loss.
+- Retain PATH_RESPONSE frames until UDP submission succeeds. On Linux and
+  Android, apply UDP segmentation only to the messages that need it in a
+  mixed batch.
+- Let the HTTP/0.9 interop client read the response while the request FIN is
+  pending and let the server queue its FIN before the body is acknowledged.
+
+### Migration
+
+- Update direct dependencies on the crates below together to share the
+  same `qbase` types. Replace `EndpointAddr::is_usable()` with `is_valid()`.
+  Import `qbase::net::addr::Routable` to call `is_globally_routable()` on
+  `EndpointAddr`, `Ipv4Addr` or `Ipv6Addr`. A private address can be valid.
+- In `qcongestion::Transport` implementations, rename `on_blocked` to
+  `on_credit_blocked`, `on_charged` to `on_credit_charged`, `send_quota` to
+  `burst_budget` and `need_send_ack_eliciting` to `need_probe`. Remove
+  `retransmit_and_expire_time`. Change the third argument of `on_pkt_sent`
+  and `on_pkt_rcvd_at` from `is_ack_eliciting: bool` to
+  `content: qbase::packet::PacketContent`.
+- For custom transport wiring, pass `paths.metrics.clone()` to
+  `DataStreams::new`. Use `on_sent(pn, in_flight, retention)` on packet
+  spaces and sent journals. Remove their `on_tick` calls and drive path
+  recovery with `qtransport::recv::tick`.
+- Use `Metadata::new` or initialize the new `path_responses` field to zero
+  when constructing packet metadata.
+
+### Crates
+
+- `qtls` v0.3.1
+- `qbase` v0.10.0
+- `qdatagram` v0.10.0
+- `qevent` v0.10.0
+- `qdns` v0.11.0
+- `qudp` v0.11.0
+- `qprotocol` v0.10.0
+- `qcongestion` v0.10.0
+- `qrecovery` v0.10.0
+- `qtraversal` v0.11.0
+- `qtransport` v0.5.0
+- `qconnection` v0.13.0
+- `dquic` v0.11.0
+
+## [0.10.0] - 2026-12-15
 
 ### Added
 
