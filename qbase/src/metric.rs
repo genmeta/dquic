@@ -51,6 +51,16 @@ impl ConnectionMetrics {
         self.inflight_bytes.fetch_sub(amount, Ordering::Relaxed);
     }
 
+    /// Removes unsent bytes when their stream is abandoned.
+    pub fn discard_pending(&self, bytes: usize) {
+        self.pending_bytes.fetch_sub(bytes, Ordering::Relaxed);
+    }
+
+    /// Removes unacknowledged bytes when their stream is abandoned.
+    pub fn discard_inflight(&self, bytes: usize) {
+        self.inflight_bytes.fetch_sub(bytes, Ordering::Relaxed);
+    }
+
     /// Records a packet authentication failure and returns the count, capped at `usize::MAX`.
     #[allow(deprecated, reason = "fetch_update supports the workspace's Rust 1.88 minimum version")]
     pub fn on_pkt_failed_opened(&self) -> usize {

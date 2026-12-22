@@ -302,11 +302,17 @@ impl<TX> SendingSender<TX> {
                 if total_size == Some(sent) {
                     predicate(sent).ok_or(Poll::Ready(()))?;
                     Ok((sent..sent, false, Vec::new(), true))
+                } else if flow_limit == 0 && availability.is_ready() && predicate(sent).is_some() {
+                    // The next offset fits, so any earlier loss would fit too. Wait for loss or MAX_DATA.
+                    Err(Poll::Pending)
                 } else {
                     Err(availability)
                 }
             })
             .map(|(range, is_fresh, data, is_eos)| {
+                if is_fresh {
+                    self.metrics.on_data_sent((range.end - range.start) as usize);
+                }
                 qevent::event!(StreamDataMoved {
                     stream_id: self.stream_id,
                     offset: range.start,
@@ -321,7 +327,10 @@ impl<TX> SendingSender<TX> {
     }
 
     pub(super) fn on_data_acked(&mut self, frame: &StreamFrame) {
-        self.sndbuf.on_data_acked(&frame.range(), false);
+        let (_, newly_acked) = self.sndbuf.ack_range(&frame.range(), false);
+        if newly_acked > 0 {
+            self.metrics.on_data_acked(newly_acked as usize);
+        }
         if self.sndbuf.is_all_rcvd()
             && let Some(waker) = self.flush_waker.take()
         {
@@ -395,6 +404,7 @@ impl<TX: Clone> SendingSender<TX> {
             broker: self.broker.clone(),
             tx_wakers: std::mem::take(&mut self.tx_wakers),
             fin_state: FinState::Sent,
+            metrics: self.metrics.clone(),
         }
     }
 }
@@ -438,6 +448,7 @@ pub struct DataSentSender<TX> {
     // retran/fin
     tx_wakers: WakerGroup,
     fin_state: FinState,
+    metrics: ArcConnectionMetrics,
 }
 
 impl<TX> DataSentSender<TX> {
@@ -477,7 +488,10 @@ impl<TX> DataSentSender<TX> {
     }
 
     pub(super) fn on_data_acked(&mut self, frame: &StreamFrame) {
-        self.sndbuf.on_data_acked(&frame.range(), false);
+        let (_, newly_acked) = self.sndbuf.ack_range(&frame.range(), false);
+        if newly_acked > 0 {
+            self.metrics.on_data_acked(newly_acked as usize);
+        }
         if frame.is_fin() {
             self.fin_state = FinState::Rcvd;
         }
@@ -588,6 +602,22 @@ impl<TX> Sender<TX> {
 
     pub fn new(stream_id: StreamId, buf_size: u64, broker: TX, metrics: ArcConnectionMetrics) -> Self {
         Sender::Ready(ReadySender::new(stream_id, buf_size, broker, metrics))
+    }
+}
+
+impl<TX> Drop for Sender<TX> {
+    fn drop(&mut self) {
+        let (buffer, metrics) = match self {
+            Self::Ready(s) => (&s.sndbuf, &s.metrics),
+            Self::Sending(s) => (&s.sndbuf, &s.metrics),
+            Self::DataSent(s) => (&s.sndbuf, &s.metrics),
+            _ => return,
+        };
+        // Upgrades move the buffer into the next state. Only abandoned streams leave bytes here.
+        if !buffer.is_empty() {
+            metrics.discard_pending((buffer.written() - buffer.sent()) as usize);
+            metrics.discard_inflight(buffer.unacked_bytes());
+        }
     }
 }
 

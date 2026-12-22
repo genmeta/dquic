@@ -3,7 +3,7 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
-    task::{Context, Wake, Waker},
+    task::{Context, Poll, Wake, Waker},
 };
 
 use bytes::{Bytes, BytesMut};
@@ -11,9 +11,11 @@ use futures::FutureExt;
 use qbase::{
     error::ErrorKind,
     frame::{
-        DataBlockedFrame, GuaranteedFrame, MaxDataFrame, ResetStreamFrame, StreamCtlFrame, StreamFrame,
+        DataBlockedFrame, GuaranteedFrame, MaxDataFrame, MaxStreamDataFrame, ResetStreamFrame, StopSendingFrame, StreamCtlFrame,
+        StreamFrame,
         io::{ReceiveFrame, SendFrame},
     },
+    metric::ArcConnectionMetrics,
     packet::{GetType, OneRttHeader, Package, PacketBuffer},
     param::{ArcParameters, ClientParameters, ParameterId, ServerParameters},
     role::Role,
@@ -44,19 +46,34 @@ fn streams(send_window: u32, recv_window: u32) -> ArcDataStreams<Broker> {
     )
 }
 
-fn collect(streams: ArcDataStreams<Broker>, waker: &Waker) -> Vec<GuaranteedFrame> {
-    collect_with_quota(streams, waker, 128)
+fn tracked_streams(send_window: u32, stream_window: u32) -> (ArcDataStreams<Broker>, ArcConnectionMetrics) {
+    let mut peer = ServerParameters::default();
+    peer.set(ParameterId::InitialMaxData, send_window).unwrap();
+    peer.set(ParameterId::InitialMaxStreamDataUni, stream_window).unwrap();
+    let metrics = ArcConnectionMetrics::default();
+    let streams = ArcDataStreams::new(
+        ArcParameters::new(Role::Client, Arc::new(ClientParameters::default()), Arc::new(peer)),
+        Box::new(DemandConcurrency),
+        Broker::default(),
+        metrics.clone(),
+    );
+    (streams, metrics)
 }
 
-fn collect_with_quota(mut streams: ArcDataStreams<Broker>, waker: &Waker, quota: usize) -> Vec<GuaranteedFrame> {
+fn collect(streams: ArcDataStreams<Broker>, waker: &Waker) -> Vec<GuaranteedFrame> {
+    poll_with_quota(streams, waker, 128).1
+}
+
+fn poll_with_quota(mut streams: ArcDataStreams<Broker>, waker: &Waker, quota: usize) -> (Poll<usize>, Vec<GuaranteedFrame>) {
     let mut bytes = BytesMut::new();
     let mut frames = Vec::new();
     let limits_quota = quota;
     let limits_length = 128;
     let ty = OneRttHeader::new(Default::default(), Default::default()).get_type();
     let mut writer_0 = bytes::BufMut::limit(&mut bytes, limits_length);
-    let _ = streams.poll_dump(&mut Context::from_waker(waker), &mut PacketBuffer::new(&mut writer_0, limits_quota, &mut frames, ty, 0, 0));
-    frames
+    let mut buffer = PacketBuffer::new(&mut writer_0, limits_quota, &mut frames, ty, 0, 0);
+    let result = streams.poll_dump(&mut Context::from_waker(waker), &mut buffer);
+    (result, frames)
 }
 
 #[tokio::test]
@@ -69,7 +86,7 @@ async fn restored_flow_credit_does_not_wake_a_packet_that_cannot_fit_stream_data
     assert!(collect(streams.clone(), &waker).is_empty());
     streams.recv_frame(StreamCtlFrame::MaxData(MaxDataFrame::new(7u32.into()))).unwrap();
     assert_eq!(counter.0.load(Ordering::Relaxed), 1);
-    assert!(collect_with_quota(streams.clone(), &waker, 1).is_empty());
+    assert_eq!(poll_with_quota(streams.clone(), &waker, 1).0, Poll::Ready(0));
     assert_eq!(counter.0.load(Ordering::Relaxed), 1);
     assert_eq!(stream_bytes(&collect(streams, &waker)), 4);
     writer.cancel(0);
@@ -92,6 +109,124 @@ impl Wake for Counter {
     fn wake(self: Arc<Self>) {
         self.0.fetch_add(1, Ordering::Relaxed);
     }
+}
+
+#[tokio::test]
+async fn sendable_bytes_respect_both_windows_without_reserving_credit() {
+    let (streams, metrics) = tracked_streams(6, 4);
+    let (sid, mut writer) = streams.open_uni().await.unwrap().unwrap();
+    writer.write(Bytes::from_static(b"0123456789")).unwrap();
+    assert_eq!(streams.sendable_bytes_up_to(2), 2);
+    assert_eq!(streams.sendable_bytes_up_to(10), 4);
+    streams.recv_frame(StreamCtlFrame::MaxStreamData(MaxStreamDataFrame::new(sid, 8u32.into()))).unwrap();
+    assert_eq!(streams.sendable_bytes_up_to(10), 6);
+    assert_eq!(metrics.pending_bytes(), 10);
+    assert_eq!(stream_bytes(&collect(streams.clone(), Waker::noop())), 6);
+    assert_eq!(streams.sendable_bytes_up_to(10), 0);
+    assert_eq!(metrics.pending_bytes(), 4);
+    writer.cancel(0);
+}
+
+#[tokio::test]
+async fn overlapping_stream_acks_count_each_byte_once() {
+    let (streams, metrics) = tracked_streams(10, 10);
+    let (_, mut writer) = streams.open_uni().await.unwrap().unwrap();
+    writer.write_all(b"0123456789").await.unwrap();
+    let send = |quota| {
+        let (_, frames) = poll_with_quota(streams.clone(), Waker::noop(), quota);
+        let [GuaranteedFrame::Stream(frame)] = frames[..] else {
+            panic!("expected one STREAM frame");
+        };
+        frame
+    };
+    let [first, middle, last] = [6, 7, 128].map(send);
+    for frame in [first, middle, last] {
+        streams.may_loss_data(&frame);
+    }
+    let [head, tail] = [8, 128].map(send);
+    assert_eq!(middle.range(), 4..8);
+    assert_eq!(head.range(), 0..6);
+    assert_eq!(tail.range(), 6..10);
+
+    assert!(writer.shutdown().now_or_never().is_none());
+    let fin = send(128);
+    for (frame, acked) in [(fin, 0), (middle, 4), (head, 8), (middle, 8), (tail, 10), (last, 10)] {
+        streams.on_data_acked(frame);
+        assert_eq!(metrics.acked_bytes(), acked);
+        assert_eq!(metrics.inflight_bytes(), 10 - acked);
+    }
+    writer.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn cancelled_stream_discards_even_writes_beyond_the_stream_window() {
+    let (streams, metrics) = tracked_streams(10, 4);
+    let (_, mut writer) = streams.open_uni().await.unwrap().unwrap();
+    writer.write(Bytes::from_static(b"0123456789")).unwrap();
+    assert_eq!(metrics.pending_bytes(), 10);
+    writer.cancel(0);
+    assert_eq!(metrics.pending_bytes(), 0);
+    assert_eq!(metrics.acked_bytes(), 0);
+}
+
+#[tokio::test]
+async fn cancellation_after_fin_discards_inflight_bytes_once() {
+    let (streams, metrics) = tracked_streams(4, 4);
+    let (_, mut writer) = streams.open_uni().await.unwrap().unwrap();
+    writer.write_all(b"data").await.unwrap();
+    assert!(writer.shutdown().now_or_never().is_none());
+    let [GuaranteedFrame::Stream(fin)] = collect(streams.clone(), Waker::noop())[..] else {
+        panic!("expected one STREAM frame");
+    };
+    assert!(fin.is_fin());
+    assert_eq!(metrics.pending_bytes(), 0);
+    assert_eq!(metrics.inflight_bytes(), 4);
+    writer.cancel(0);
+    streams.on_data_acked(fin);
+    assert_eq!(metrics.inflight_bytes(), 0);
+    assert_eq!(metrics.acked_bytes(), 0);
+}
+
+#[tokio::test]
+async fn stop_sending_discards_only_unconfirmed_bytes_and_ignores_late_acks() {
+    let (streams, metrics) = tracked_streams(6, 8);
+    let (sid, mut writer) = streams.open_uni().await.unwrap().unwrap();
+    writer.write(Bytes::from_static(b"0123456789")).unwrap();
+    assert_eq!(stream_bytes(&collect(streams.clone(), Waker::noop())), 6);
+    streams.on_data_acked(StreamFrame::new(sid, 2, 2));
+    streams.may_loss_data(&StreamFrame::new(sid, 0, 2));
+    assert_eq!(metrics.inflight_bytes(), 4);
+    assert_eq!(metrics.pending_bytes(), 4);
+
+    streams.recv_frame(StreamCtlFrame::StopSending(StopSendingFrame::new(sid, 0u32.into()))).unwrap();
+    streams.on_data_acked(StreamFrame::new(sid, 0, 6));
+    writer.cancel(0);
+    assert_eq!(metrics.pending_bytes(), 0);
+    assert_eq!(metrics.inflight_bytes(), 0);
+    assert_eq!(metrics.acked_bytes(), 2);
+}
+
+#[tokio::test]
+async fn flow_blocked_stream_wakes_for_loss_and_allows_empty_fin() {
+    let streams = streams(4, 100);
+    let (sid, mut writer) = streams.open_uni().await.unwrap().unwrap();
+    writer.write_all(b"first").await.unwrap();
+    assert_eq!(stream_bytes(&collect(streams.clone(), Waker::noop())), 4);
+    let counter = Arc::new(Counter::default());
+    let waker = Waker::from(counter.clone());
+    assert_eq!(poll_with_quota(streams.clone(), &waker, 128).0, Poll::Pending);
+    streams.may_loss_data(&StreamFrame::new(sid, 0, 4));
+    assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+    assert_eq!(poll_with_quota(streams.clone(), &waker, 2).0, Poll::Ready(0));
+    assert_eq!(stream_bytes(&collect(streams.clone(), &waker)), 4);
+
+    let (other, mut empty) = streams.open_uni().await.unwrap().unwrap();
+    assert!(empty.shutdown().now_or_never().is_none());
+    let frames = collect(streams.clone(), &waker);
+    assert!(matches!(&frames[..], [GuaranteedFrame::Stream(fin)] if fin.stream_id() == other && fin.is_fin() && fin.is_empty()));
+    assert_eq!(streams.fresh_bytes(), 1);
+    writer.cancel(0);
+    empty.cancel(0);
 }
 
 #[tokio::test]
@@ -158,6 +293,8 @@ async fn connection_flow_frames_use_the_stream_control_broker() {
     );
     let (_, mut writer) = streams.open_uni().now_or_never().unwrap().unwrap().unwrap();
     writer.write_all(b"data").await.unwrap();
+    assert_eq!(streams.sendable_bytes_up_to(4), 0);
+    assert!(broker.0.lock().unwrap().is_empty());
     assert!(collect(streams.clone(), Waker::noop()).is_empty());
     assert!(broker.0.lock().unwrap().iter().any(|frame| { matches!(frame, StreamCtlFrame::DataBlocked(frame) if frame.limit() == 0) }));
     streams.recv_frame(StreamCtlFrame::DataBlocked(DataBlockedFrame::new(8u32.into()))).unwrap();
