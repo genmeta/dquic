@@ -53,11 +53,13 @@ mod send {
                     }
                     Err(Poll::Ready(())) => return Poll::Ready(0),
                     Err(Poll::Pending) => {
-                        // Only piggyback in-flight CRYPTO on an already populated handshake packet.
-                        if start > 0
-                            && self.epoch != Epoch::Data
-                            && let Some(data) = self.sndbuf.peek_flighting(predicate)
-                        {
+                        // A preceding Initial can carry a Handshake packet in the same datagram.
+                        let piggyback = match self.epoch {
+                            Epoch::Initial => start > 0,
+                            Epoch::Handshake => start > 0 || buffer.offset() > 0,
+                            Epoch::Data => false,
+                        };
+                        if piggyback && let Some(data) = self.sndbuf.peek_flighting(predicate) {
                             data
                         } else {
                             self.tx_wakers.add(cx.waker());
@@ -200,12 +202,12 @@ mod send {
     ///
     /// [`write`]: tokio::io::AsyncWriteExt::write
     #[derive(Debug, Clone)]
-    pub struct CryptoStreamWriter(pub(super) ArcSender);
+    pub struct CryptoWriter(pub(super) ArcSender);
     /// Struct for transport layer to send crypto data.
     #[derive(Debug, Clone)]
-    pub struct CryptoStreamOutgoing(pub(super) ArcSender);
+    pub struct CryptoOutgoing(pub(super) ArcSender);
 
-    impl AsyncWrite for CryptoStreamWriter {
+    impl AsyncWrite for CryptoWriter {
         fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
             match self.0.0.lock().unwrap().as_mut() {
                 Ok(sender) => sender.poll_write(cx, buf),
@@ -228,7 +230,7 @@ mod send {
         }
     }
 
-    impl CryptoStreamOutgoing {
+    impl CryptoOutgoing {
         /// Called when the crypto frame sent is acknowledged by peer.
         ///
         /// Acknowledgment of data may free up a segment in the [`SendBuf`], thus waking up the
@@ -245,7 +247,7 @@ mod send {
         }
     }
 
-    impl<B: BufMut + ?Sized> Package<B> for CryptoStreamOutgoing {
+    impl<B: BufMut + ?Sized> Package<B> for CryptoOutgoing {
         fn poll_dump(&mut self, cx: &mut Context<'_>, buffer: &mut PacketBuffer<'_, B>) -> Poll<usize> {
             let mut guard = self.0.0.lock().unwrap();
             let inner = match guard.as_mut() {
@@ -256,7 +258,7 @@ mod send {
         }
     }
 
-    impl UnregisterWaker for CryptoStreamOutgoing {
+    impl UnregisterWaker for CryptoOutgoing {
         fn unregister(&self, waker: &Waker) {
             if let Ok(inner) = self.0.0.lock().unwrap().as_mut() {
                 inner.tx_wakers.remove(waker);
@@ -377,7 +379,7 @@ use std::sync::Arc;
 
 use qbase::{Close, Epoch, error::Error, handshake::HandshakeFacts};
 pub use recv::{ArcRecver, CryptoStreamIncoming, CryptoStreamReader};
-pub use send::{ArcSender, CryptoStreamOutgoing, CryptoStreamWriter};
+pub use send::{ArcSender, CryptoOutgoing, CryptoWriter};
 
 use crate::mphs::ArcMultiBufMap;
 
@@ -408,8 +410,8 @@ impl CryptoStream {
     }
 
     /// Create a [`CryptoStreamWriter`] which belong to this crypto stream.
-    pub fn writer(&self) -> CryptoStreamWriter {
-        CryptoStreamWriter(self.sender.clone())
+    pub fn writer(&self) -> CryptoWriter {
+        CryptoWriter(self.sender.clone())
     }
 
     /// Create a [`CryptoStreamReader`] which belong to this crypto stream.
@@ -418,8 +420,8 @@ impl CryptoStream {
     }
 
     /// Create a [`CryptoStreamOutgoing`] which belong to this crypto stream.
-    pub fn outgoing(&self) -> CryptoStreamOutgoing {
-        CryptoStreamOutgoing(self.sender.clone())
+    pub fn outgoing(&self) -> CryptoOutgoing {
+        CryptoOutgoing(self.sender.clone())
     }
 
     /// Create a [`CryptoStreamIncoming`] which belong to this crypto stream.

@@ -63,11 +63,10 @@ fn poll_close(terminator: &ArcTerminator, waker: &Waker) -> Poll<usize> {
     let mut frames = Vec::new();
     let mut writer_0 = bytes::BufMut::limit(&mut bytes, limits_length);
     let mut buffer = PacketBuffer::new(
-        &mut writer_0,
+        (&mut writer_0, 0, 0),
         limits_quota,
         &mut frames,
         OneRttHeader::new(Default::default(), Default::default()).get_type(),
-        0,
         0,
     );
     (&*terminator).poll_dump(&mut Context::from_waker(waker), &mut buffer)
@@ -79,7 +78,7 @@ fn dump_close(terminator: &ArcTerminator, packet_type: Type) -> ConnectionCloseF
     let mut bytes = bytes::BytesMut::new();
     let mut frames = Vec::new();
     let mut writer_1 = bytes::BufMut::limit(&mut bytes, limits_length);
-    let mut buffer = PacketBuffer::new(&mut writer_1, limits_quota, &mut frames, packet_type, 0, 0);
+    let mut buffer = PacketBuffer::new((&mut writer_1, 0, 0), limits_quota, &mut frames, packet_type, 0);
     assert_eq!((&*terminator).poll_dump(&mut Context::from_waker(Waker::noop()), &mut buffer), Poll::Ready(1));
     let decoded = FrameReader::new(bytes.freeze(), packet_type, 3).collect::<Result<Vec<_>, _>>().unwrap();
     let [(Frame::Close(frame), _)] = decoded.as_slice() else {
@@ -161,11 +160,10 @@ async fn draining_writes_one_close_and_never_schedules_another() {
             let mut frames = Vec::new();
             let mut writer_2 = bytes::BufMut::limit(&mut bytes, limits_length);
             let mut buffer = PacketBuffer::new(
-                &mut writer_2,
+                (&mut writer_2, 0, 0),
                 limits_quota,
                 &mut frames,
                 OneRttHeader::new(Default::default(), Default::default()).get_type(),
-                0,
                 0,
             );
             assert!(matches!(
@@ -211,11 +209,10 @@ async fn closing_without_a_written_frame_stops_collection() {
         let mut frames = Vec::new();
         let mut writer_3 = bytes::BufMut::limit(&mut bytes, limits_length);
         let mut buffer = PacketBuffer::new(
-            &mut writer_3,
+            (&mut writer_3, 0, 0),
             limits_quota,
             &mut frames,
             OneRttHeader::new(Default::default(), Default::default()).get_type(),
-            0,
             0,
         );
         let result = (&terminator).poll_dump(&mut Context::from_waker(Waker::noop()), &mut buffer);
@@ -324,7 +321,7 @@ async fn terminated_source_stops_assembly_without_repeating_its_error() {
     let mut writer = bytes::BufMut::limit(&mut bytes, 1200);
     let mut frames = Vec::new();
     let mut buffer =
-        PacketBuffer::new(&mut writer, 1200, &mut frames, OneRttHeader::new(Default::default(), Default::default()).get_type(), 0, 0);
+        PacketBuffer::new((&mut writer, 0, 0), 1200, &mut frames, OneRttHeader::new(Default::default(), Default::default()).get_type(), 0);
     assert_eq!(
         buffer.assemble(&mut Context::from_waker(Waker::noop()), PacketContent::EffectivePayload, &mut [&mut &terminator, &mut PingFrame],),
         Poll::Ready(0),

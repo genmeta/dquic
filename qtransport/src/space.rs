@@ -281,7 +281,7 @@ pub trait Encapsulate: Transmit {
         cc: &mut CongestionController,
         dcid: ConnectionId,
         datagram: &mut Cursor<&mut [u8]>,
-        packet_content: PacketContent,
+        content: PacketContent,
         frames: &mut Vec<GuaranteedFrame>,
         sources: &mut [&mut dyn for<'b> Package<&'b mut [u8]>],
     ) -> Poll<(Option<Packet>, usize)> {
@@ -307,7 +307,7 @@ pub trait Encapsulate: Transmit {
         if self.sent_journal().has_capacity() {
             sources.push(&mut crypto);
         }
-        let result = packet.assemble(cx, datagram, quota, packet_content, frames, &mut sources);
+        let result = packet.assemble(cx, datagram, quota, content, frames, &mut sources);
         drop(sources);
         match result {
             Poll::Ready((size, _)) if size > 0 => {

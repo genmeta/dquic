@@ -71,7 +71,7 @@ fn poll_with_quota(mut streams: ArcDataStreams<Broker>, waker: &Waker, quota: us
     let limits_length = 128;
     let ty = OneRttHeader::new(Default::default(), Default::default()).get_type();
     let mut writer_0 = bytes::BufMut::limit(&mut bytes, limits_length);
-    let mut buffer = PacketBuffer::new(&mut writer_0, limits_quota, &mut frames, ty, 0, 0);
+    let mut buffer = PacketBuffer::new((&mut writer_0, 0, 0), limits_quota, &mut frames, ty, 0);
     let result = streams.poll_dump(&mut Context::from_waker(waker), &mut buffer);
     (result, frames)
 }

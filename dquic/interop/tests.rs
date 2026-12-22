@@ -218,7 +218,7 @@ async fn http09_response_sends_fin_before_body_ack() {
         while !matches!(frames.last(), Some(GuaranteedFrame::Stream(frame)) if frame.is_fin()) {
             poll_fn(|cx| {
                 let mut bytes = [0; 1200];
-                streams.poll_dump(cx, &mut PacketBuffer::new(&mut bytes.as_mut_slice(), 1200, &mut frames, ty, 0, 0))
+                streams.poll_dump(cx, &mut PacketBuffer::new((&mut bytes.as_mut_slice(), 0, 0), 1200, &mut frames, ty, 0))
             })
             .await;
         }

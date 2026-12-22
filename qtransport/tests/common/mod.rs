@@ -301,7 +301,7 @@ pub fn take_heartbeat(path: &qtransport::path::Path) -> bool {
     match path
         .heartbeat
         .clone()
-        .poll_dump(&mut Context::from_waker(Waker::noop()), &mut PacketBuffer::new(&mut writer_0, limits_quota, &mut frames, ty, 0, 0))
+        .poll_dump(&mut Context::from_waker(Waker::noop()), &mut PacketBuffer::new((&mut writer_0, 0, 0), limits_quota, &mut frames, ty, 0))
     {
         Poll::Ready(1) => {
             assert!(frames.is_empty());

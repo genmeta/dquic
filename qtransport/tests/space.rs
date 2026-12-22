@@ -176,6 +176,70 @@ async fn server_initial_ack_does_not_wait_for_crypto_credit() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn initial_ack_carries_outstanding_handshake_crypto_without_a_probe() {
+    use qbase::frame::GuaranteedFrame;
+
+    let facts = Arc::new(HandshakeFacts::with_role(Role::Server));
+    facts.quit_mp_replaying();
+    facts.install_handshake_key();
+    let keys = initial_keys(tls_backend::Side::Server);
+    let initial = Arc::new(InitialSpace::new(Default::default(), ArcKeys::new(keys.clone()), None, facts.clone(), Default::default()));
+    let handshake = Arc::new(HandshakeSpace::new(Default::default(), ArcKeys::new(keys), facts.clone(), Default::default()));
+    let spaces = ArcSpaces::default();
+    spaces.add(initial.clone());
+    spaces.add(handshake.clone());
+    let validation = ArcValidation::new();
+    validation.on_received(MSS);
+    let cc = ArcCC::new(Algorithm::NewReno, Duration::ZERO, Default::default(), facts, validation, Arc::new(AtomicU16::new(MSS as u16)));
+
+    initial.crypto.writer().write_all(&[1; 90]).await.unwrap();
+    handshake.crypto.writer().write_all(&[2; 805]).await.unwrap();
+    let hello = record(&initial);
+    let flight = record(&handshake);
+    cc.on_pkt_sent(Epoch::Initial, hello, PacketContent::EffectivePayload, 140, true, None);
+    cc.on_pkt_sent(Epoch::Handshake, flight, PacketContent::EffectivePayload, 1060, true, None);
+    let ack = |pn: u64| AckFrame::new(pn.try_into().unwrap(), 0u32.into(), 0u32.into(), vec![], None);
+    cc.prepare_burst_budget(&mut Context::from_waker(Waker::noop())).unwrap();
+    assert!(!cc.lock().has_probe_quota());
+    let assemble = |pn: Option<u64>| {
+        spaces.poll_dump(
+            &mut Context::from_waker(Waker::noop()),
+            &mut cc.lock(),
+            0,
+            Default::default(),
+            &mut [0; MSS],
+            PacketContent::PathValidate,
+            &mut Vec::new(),
+            &mut [&mut (Epoch::Initial, pn.map(ack))],
+        )
+    };
+
+    cc.on_pkt_sealed(cc.burst_budget());
+    let (_, packets) = assemble(Some(12));
+    assert_eq!(packets.len(), 1, "a short ACK must not give Handshake extra credit");
+    assert!(!packets[0].in_flight);
+    cc.prepare_burst_budget(&mut Context::from_waker(Waker::noop())).unwrap();
+    for hello_acked in [false, true] {
+        if hello_acked {
+            initial.recv_frame(ack(hello)).unwrap();
+        }
+        let (size, packets) = assemble(Some(13));
+        assert_eq!(packets.len(), 2);
+        assert_eq!(packets[0].ack, Some(13));
+        assert_eq!(packets[0].content.is_ack_eliciting(), !hello_acked);
+        assert_eq!(size == MSS, !hello_acked);
+        assert_eq!(packets[1].epoch(), Epoch::Handshake);
+        let journal = handshake.sent_journal.lock_guard();
+        let mut frames = journal.frames(packets[1].pn);
+        assert!(matches!(frames.next(), Some(GuaranteedFrame::Crypto(frame)) if frame.offset() == 0 && frame.len() == 805));
+        assert!(frames.next().is_none());
+    }
+    assert_eq!(assemble(None).0, 0, "in-flight CRYPTO must not start a datagram");
+    handshake.recv_frame(ack(flight)).unwrap();
+    assert_eq!(assemble(Some(14)).1.len(), 1, "acknowledged CRYPTO must not be repeated");
+}
+
+#[tokio::test(start_paused = true)]
 async fn handshake_probe_includes_server_hello_lost_before_pto() {
     use qbase::util::IndexDeque;
     use qcongestion::Resend;
@@ -601,7 +665,7 @@ async fn data_trait_unregister_removes_all_source_waiters() {
                 source
                     .poll_dump(
                         &mut Context::from_waker(&waker),
-                        &mut PacketBuffer::new(&mut writer_0, limits_quota, &mut Vec::new(), ty, 0, 0),
+                        &mut PacketBuffer::new((&mut writer_0, 0, 0), limits_quota, &mut Vec::new(), ty, 0),
                     )
                     .is_pending()
             );

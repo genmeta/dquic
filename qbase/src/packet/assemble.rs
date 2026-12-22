@@ -16,9 +16,9 @@ pub struct Metadata {
     pub pktlen: usize,
     pub pktype: Type,
     pub nframes: usize,
-    pub content: super::PacketContent,
-    pub in_flight: bool,
+    pub content: PacketContent,
     pub ack: Option<u64>,
+    pub in_flight: bool,
     pub path_responses: usize,
 }
 
@@ -52,12 +52,13 @@ impl Metadata {
 
 pub struct PacketBuffer<'a, B: ?Sized> {
     buffer: &'a mut B,
-    credit: usize,
-    pub frames: &'a mut Vec<GuaranteedFrame>,
-    tag_len: usize,
+    offset: usize,
     nwrote: usize,
     end: usize,
+    credit: usize,
+    pub frames: &'a mut Vec<GuaranteedFrame>,
     pub meta: Metadata,
+    tag_len: usize,
     finished: bool,
 }
 
@@ -121,16 +122,22 @@ impl<B: BufMut + ?Sized> Assemble for PacketBuffer<'_, B> {
 }
 
 impl<'a, B: BufMut + ?Sized> PacketBuffer<'a, B> {
+    /// `buffer` starts at the next write position. The packet starts at `offset`
+    /// in the datagram and already contains `nwrote` bytes.
     pub fn new(
-        buffer: &'a mut B,
+        (buffer, offset, nwrote): (&'a mut B, usize, usize),
         credit: usize,
         frames: &'a mut Vec<GuaranteedFrame>,
-        packet_type: Type,
-        nwrote: usize,
+        pkt_typ: Type,
         tag_len: usize,
     ) -> Self {
         let end = nwrote.saturating_add(buffer.remaining_mut()).saturating_sub(tag_len);
-        Self { buffer, credit, frames, tag_len, nwrote, end, meta: Metadata::new(packet_type), finished: false }
+        Self { buffer, offset, credit, frames, tag_len, nwrote, end, meta: Metadata::new(pkt_typ), finished: false }
+    }
+
+    /// Bytes occupied by earlier QUIC packets in this UDP datagram.
+    pub fn offset(&self) -> usize {
+        self.offset
     }
 
     /// Encode a header and PN without retaining the header.

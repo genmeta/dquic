@@ -281,7 +281,7 @@ async fn close_at_client_stage(wait: ClientWait) {
             let mut writer_0 = bytes::BufMut::limit(&mut bytes, limits_length);
             let _ = paths.reliable_frames.clone().poll_dump(
                 &mut std::task::Context::from_waker(std::task::Waker::noop()),
-                &mut PacketBuffer::new(&mut writer_0, limits_quota, &mut frames, ty, 0, 0),
+                &mut PacketBuffer::new((&mut writer_0, 0, 0), limits_quota, &mut frames, ty, 0),
             );
             let issued = FrameReader::new(bytes.freeze(), ty, 3)
                 .filter_map(|frame| match frame.unwrap().0 {

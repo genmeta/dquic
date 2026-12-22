@@ -199,7 +199,7 @@ fn dump(
     let ty = OneRttHeader::new(Default::default(), Default::default()).get_type();
     let (result, written) = {
         let mut writer_0 = bytes::BufMut::limit(&mut bytes, limits_length);
-        let mut buffer = PacketBuffer::new(&mut writer_0, limits_quota, &mut frames, ty, 0, 0);
+        let mut buffer = PacketBuffer::new((&mut writer_0, 0, 0), limits_quota, &mut frames, ty, 0);
         let result = validation.poll_dump(&mut Context::from_waker(waker), &mut buffer);
         (result, buffer.meta.nframes)
     };
@@ -664,7 +664,7 @@ fn assembly_filters_validation_out_of_long_header_packets() {
     let limits_length = 64;
     let ty = LongHeaderBuilder::with_cid(Default::default(), Default::default()).initial(vec![]).get_type();
     let mut writer_1 = bytes::BufMut::limit(&mut bytes, limits_length);
-    let mut buffer = PacketBuffer::new(&mut writer_1, limits_quota, &mut frames, ty, 0, 0);
+    let mut buffer = PacketBuffer::new((&mut writer_1, 0, 0), limits_quota, &mut frames, ty, 0);
     assert!(buffer.assemble(&mut Context::from_waker(Waker::noop()), PacketContent::PathValidate, &mut [&mut validation]).is_pending());
     assert_eq!(buffer.written(), 0);
     assert_eq!(dump(&mut validation, 64, Waker::noop()).0, Poll::Ready(2));

@@ -120,11 +120,10 @@ pub fn take_reliable(phase: &DataFixture) -> Vec<Frame> {
     let _ = phase.spaces.data.reliable_frames.clone().poll_dump(
         &mut std::task::Context::from_waker(std::task::Waker::noop()),
         &mut PacketBuffer::new(
-            &mut writer_0,
+            (&mut writer_0, 0, 0),
             limits_quota,
             &mut frames,
             OneRttHeader::new(Default::default(), phase.peer_cid()).get_type(),
-            0,
             0,
         ),
     );

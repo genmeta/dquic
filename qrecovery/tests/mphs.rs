@@ -24,7 +24,7 @@ fn packet(stream: &CryptoStream) -> Option<CryptoFrame> {
     let mut bytes = bytes::BufMut::limit(&mut bytes, 64);
     let mut frames = Vec::new();
     let ty = LongHeaderBuilder::with_cid(Default::default(), Default::default()).initial(vec![]).get_type();
-    let mut buffer = PacketBuffer::new(&mut bytes, 64, &mut frames, ty, 0, 0);
+    let mut buffer = PacketBuffer::new((&mut bytes, 0, 0), 64, &mut frames, ty, 0);
     let _ = stream.outgoing().poll_dump(&mut Context::from_waker(Waker::noop()), &mut buffer);
     frames.into_iter().find_map(|frame| match frame {
         GuaranteedFrame::Crypto(frame) => Some(frame),

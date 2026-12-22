@@ -36,7 +36,7 @@ impl<K: Seal> Packet<K> {
         cx: &mut Context<'_>,
         datagram: &'b mut Cursor<&mut [u8]>,
         credit: usize,
-        packet_content: PacketContent,
+        content: PacketContent,
         frames: &mut Vec<GuaranteedFrame>,
         sources: &mut [&mut dyn Package<&'b mut [u8]>],
     ) -> Poll<(usize, usize)> {
@@ -55,12 +55,12 @@ impl<K: Seal> Packet<K> {
         }
         // A congestion-controlled packet must also have credit for sample padding.
         let credit = if credit < required { 0 } else { credit };
-        let mut buffer = PacketBuffer::new(&mut bytes, credit, frames, self.header.get_type(), self.cursor, tag);
+        let mut buffer = PacketBuffer::new((&mut bytes, offset, self.cursor), credit, frames, self.header.get_type(), tag);
         buffer.meta = self.meta;
         if self.cursor == 0 && !buffer.begin(&self.header, self.pn.1) {
             return Poll::Ready((0, 0));
         }
-        let result = buffer.assemble(cx, packet_content, sources);
+        let result = buffer.assemble(cx, content, sources);
         if matches!(result, Poll::Ready(n) if n > 0) {
             let padding = required.saturating_sub(buffer.written() + tag);
             assert!(padding <= buffer.remaining_mut(), "packet padding exceeds write window");
