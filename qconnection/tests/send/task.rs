@@ -95,6 +95,58 @@ async fn closing_a_credit_blocked_path_stops_its_detached_sender_before_terminat
 }
 
 #[tokio::test(start_paused = true)]
+async fn server_waits_for_the_first_initial_poll_to_finish_before_collecting() {
+    use std::{
+        sync::atomic::{AtomicBool, Ordering},
+        task::Context,
+    };
+
+    use qbase::token::{ArcTokenRegistry, handy::NoopTokenRegistry};
+    use qtransport::{packet::channel, path::Datagram, space::InitialSpace};
+
+    struct WakeFlag(AtomicBool);
+    impl futures::task::ArcWake for WakeFlag {
+        fn wake_by_ref(flag: &Arc<Self>) {
+            flag.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    let (paths, _) = common::paths(Role::Server);
+    let initial = paths.spaces.get_as::<InitialSpace>(Epoch::Initial).unwrap();
+    let (_inbox, packets) = channel::new();
+    let token = ArcTokenRegistry::with_provider(Arc::new(NoopTokenRegistry));
+    let growing = qconnection::server_growing(initial.clone(), packets, paths.clone(), token);
+    tokio::pin!(growing);
+    // An empty poll must not release the first send.
+    assert!(growing.as_mut().now_or_never().is_none());
+
+    // Run the sender between recv registering the ACK and grow polling TLS.
+    let path = paths.add_path(common::path_fixtures::pathway(35103));
+    path.validation.on_received(1200);
+    paths.progress.on_initial_received(common::cid_value(&path.dcid));
+    initial.rcvd_journal.on_rcvd_pn(0, true, Duration::from_secs(1));
+    path.cc.on_pkt_rcvd_at(Epoch::Initial, 0, PacketContent::EffectivePayload, tokio::time::Instant::now());
+    path.wake_sender();
+    let mut datagrams = [Datagram::default()];
+    let mut frames = Vec::new();
+    {
+        let woke = Arc::new(WakeFlag(AtomicBool::new(false)));
+        let waker = futures::task::waker(woke.clone());
+        let mut collect = std::pin::pin!(path.collect(&mut datagrams, &mut frames));
+        assert!(collect.as_mut().poll(&mut Context::from_waker(&waker)).is_pending(), "sender collected the ACK before TLS was polled");
+        assert!(!woke.0.load(Ordering::Relaxed));
+
+        // An incomplete ClientHello must not hold the ACK past this poll.
+        assert!(growing.as_mut().now_or_never().is_none());
+        assert!(woke.0.load(Ordering::Relaxed));
+        assert!(matches!(collect.now_or_never(), Some(Ok((1, _)))));
+    }
+    path.refresh(&mut datagrams, &mut frames);
+    path.close();
+    common::wait_for_sender_exit(&path).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn only_an_ack_eliciting_send_starts_the_connection_idle_timer() {
     use qbase::net::route::{Line, Link};
     use qprotocol::{QuicProtocol, UdpSocket};

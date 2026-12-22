@@ -186,6 +186,22 @@ pub fn initial_paths_with_timeouts(
     defer_idle_timeout: std::time::Duration,
     facts: Arc<qbase::handshake::HandshakeFacts>,
 ) -> Arc<qtransport::Paths> {
+    // Standalone transport tests run without server_growing to release the first send.
+    if role == qbase::role::Role::Server {
+        facts.allow_send();
+    }
+    let paths = build_paths(scid, odcid, keys, facts);
+    paths.idle_timer().set_local_timeout(max_idle_timeout, defer_idle_timeout);
+    paths
+}
+
+fn build_paths(
+    scid: ConnectionId,
+    odcid: ConnectionId,
+    keys: qtls::BidirectionalKeys,
+    facts: Arc<qbase::handshake::HandshakeFacts>,
+) -> Arc<qtransport::Paths> {
+    let role = facts.role();
     let reliable_frames = qtransport::ArcReliableFrames::with_capacity(0);
     let router = Arc::new(qtransport::router::QuicRouter::new());
     let (inbox, _) = qtransport::packet::channel::new();
@@ -203,10 +219,7 @@ pub fn initial_paths_with_timeouts(
         qbase::role::Role::Server => qtransport::ArcRemoteCids::server(odcid, reliable_frames.clone()),
     };
     remote_cids.set_limit(10);
-    let paths =
-        qtransport::Paths::new(initial_space, facts, mpbuf_states, qtransport::CidRegistry::new(local_cids, remote_cids), reliable_frames);
-    paths.idle_timer().set_local_timeout(max_idle_timeout, defer_idle_timeout);
-    paths
+    qtransport::Paths::new(initial_space, facts, mpbuf_states, qtransport::CidRegistry::new(local_cids, remote_cids), reliable_frames)
 }
 
 /// Read and return one test batch through its already applied CID handle.
@@ -246,11 +259,11 @@ pub fn initial_keys(server: bool) -> qtls::BidirectionalKeys {
 
 /// An isolated connection with no paths or idle expiry for TLS task tests.
 pub fn paths(role: qbase::role::Role) -> (Arc<qtransport::Paths>, qtransport::terminate::ArcTerminator) {
-    let paths = initial_paths(
-        role,
+    let paths = build_paths(
         ConnectionId::from_slice(b"local"),
         ConnectionId::from_slice(b"original"),
         initial_keys(role == qbase::role::Role::Server),
+        handshake_facts(role, true),
     );
     let terminator = paths.terminator.clone();
     (paths, terminator)
