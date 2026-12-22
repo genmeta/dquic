@@ -402,6 +402,11 @@ where
         self.0.lock().unwrap().is_retired
     }
 
+    pub(super) fn is_ready(&self) -> bool {
+        let cell = self.0.lock().unwrap();
+        !cell.is_retired && !cell.allocated_cids.is_empty()
+    }
+
     /// Borrow the current CID, or wait if this cell has never received one.
     /// An assigned CID stays usable until a replacement is available (project policy).
     ///

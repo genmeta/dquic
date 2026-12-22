@@ -62,7 +62,7 @@ impl ArcProgress {
         self.0.lock().unwrap().on_path_selected(paths, path)
     }
 
-    /// Confirm the handshake and enable and validate the registered paths.
+    /// Confirm the selected path and start validating the standby paths.
     pub fn on_handshake_done(&self, paths: &Arc<Paths>) {
         self.0.lock().unwrap().on_handshake_done(paths);
     }
@@ -186,12 +186,14 @@ impl Progress {
         for path in entries.values() {
             path.heartbeat.start(max_idle_timeout, defer_idle_timeout);
             if path.dcid.is_allocated() {
-                let _ = path.validation.grant();
+                path.grant();
             } else {
+                path.disable();
                 path.dcid.upgrade();
                 paths.spawn_validation(path);
+                // Register the sender's next wait on its own CID.
+                path.wake_sender();
             }
-            path.enable();
         }
     }
 

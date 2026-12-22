@@ -1,6 +1,7 @@
 use std::{
     future::poll_fn,
     io::{self, IoSlice},
+    sync::atomic::Ordering,
     task::{Context, Poll, Waker, ready},
 };
 
@@ -8,8 +9,9 @@ use bytes::BytesMut;
 use qbase::{
     Epoch,
     cid::ConnectionId,
-    frame::GuaranteedFrame,
+    frame::{GuaranteedFrame, PingFrame},
     packet::{Package, PacketContent, assemble::Metadata},
+    role::Role,
     time::timer::ArcIdleTimer,
 };
 use qcongestion::{MSS, Transport as _};
@@ -24,6 +26,7 @@ use super::Path;
 pub struct Datagram {
     pub(crate) bytes: BytesMut,
     pub(crate) packets: SmallVec<[Metadata; 3]>,
+    control_only: bool,
 }
 
 impl Path {
@@ -66,10 +69,11 @@ impl Path {
         let prepared = cc.prepare_burst_budget(cx);
         let mut count = 0;
         if prepared.is_ok() {
-            let packet_content = if self.is_active() {
-                PacketContent::PathValidate
-            } else {
+            let control_only = !self.is_active();
+            let packet_content = if control_only {
                 PacketContent::JustPing
+            } else {
+                PacketContent::PathValidate
             };
             let mut acks: SmallVec<[_; 3]> = spaces
                 .iter()
@@ -77,10 +81,26 @@ impl Path {
                 .collect();
             let mut terminator = &self.terminator;
             let mut heartbeat = self.heartbeat.clone();
+            // An exempt client path needs one acknowledged packet before taking payload.
+            let probe = control_only
+                && facts.is_handshake_done()
+                && facts.role() == Role::Client
+                && !self.proven.load(Ordering::Acquire)
+                && cc.path_stats().bytes_in_flight == 0
+                && cc.probe_quota(Epoch::Data) == 0;
+            let mut ping = (Epoch::Data, Some(PingFrame));
             let mut validation = self.validation.clone();
-            let mut sources: SmallVec<[_; 6]> = acks.iter_mut().map(|ack| ack as &mut dyn for<'b> Package<&'b mut [u8]>).collect();
-            sources.extend([&mut terminator as &mut dyn for<'b> Package<&'b mut [u8]>, &mut validation, &mut heartbeat]);
+            let mut sources: SmallVec<[_; 7]> = acks.iter_mut().map(|ack| ack as &mut dyn for<'b> Package<&'b mut [u8]>).collect();
+            sources.push(&mut terminator);
+            if !control_only || facts.is_handshake_done() {
+                sources.push(&mut validation);
+            }
+            sources.push(&mut heartbeat);
+            if probe {
+                sources.push(&mut ping);
+            }
             for datagram in datagrams {
+                datagram.control_only = control_only;
                 let buffer = &mut datagram.bytes;
                 let length = credit.map_or(MSS, |credit| MSS.min(credit.saturating_sub(overhead)));
                 buffer.resize(length, 0);
@@ -156,9 +176,7 @@ impl Path {
                 // ACK handling takes the same lock as submission and completion.
                 let mut cc = self.cc.lock();
                 self.validation.credit().map_err(|error| io::Error::new(io::ErrorKind::BrokenPipe, error))?;
-                if !self.is_active()
-                    && datagrams[first..].iter().flat_map(|datagram| &datagram.packets).any(|meta| meta.content.is_effective_payload())
-                {
+                if !self.is_active() && !datagrams[first].control_only {
                     return Poll::Ready(Ok(None));
                 }
                 let sent = {
@@ -230,6 +248,9 @@ impl Path {
         });
         for datagram in datagrams {
             for meta in datagram.packets.drain(..) {
+                if meta.path_responses > 0 {
+                    self.validation.refresh();
+                }
                 if let Some(space) = self.spaces.get(meta.epoch()) {
                     if discard_early && meta.epoch() != Epoch::Data {
                         space.sent_journal().cancel(meta.pn, drop);

@@ -7,7 +7,7 @@ use tokio::time::{Duration, Instant};
 mod algorithm;
 pub use algorithm::Algorithm;
 mod congestion;
-pub use congestion::{ArcCC, CongestionController};
+pub use congestion::{ArcCC, CongestionController, PathStats};
 mod pacing;
 mod packets;
 mod rtt;

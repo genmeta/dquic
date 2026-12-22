@@ -22,6 +22,7 @@ use tokio::time::Instant;
 
 use crate::{ArcDcid, ArcProgress, ArcResend, space::ArcSpaces, terminate::ArcTerminator};
 
+mod schedule;
 mod send;
 mod set;
 
@@ -44,13 +45,15 @@ pub struct Path {
     terminator: ArcTerminator,
     /// Connection-wide handshake transitions shared by every path.
     pub(crate) progress: ArcProgress,
-    /// Payload eligibility; ACKs and heartbeats remain available while inactive.
+    /// Payload eligibility. Control frames remain available on standby paths.
     is_active: AtomicBool,
+    /// Client-side amplification exemption alone does not prove delivery.
+    proven: AtomicBool,
 }
 
 impl Path {
     /// Construct a path using the connection's shared handshake lifecycle.
-    /// New paths stay inactive between handshake path selection and confirmation.
+    /// Only paths racing for the handshake start with payload enabled.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         dcid: ArcDcid,
@@ -63,7 +66,7 @@ impl Path {
         terminator: ArcTerminator,
         progress: ArcProgress,
     ) -> Self {
-        let is_active = !hs_facts.has_selected_path() || hs_facts.is_handshake_done();
+        let is_active = !hs_facts.has_selected_path() && !hs_facts.is_handshake_done();
         if hs_facts.is_mp_replaying() {
             let mut maps = mpbuf_states.lock_guard();
             if hs_facts.is_mp_replaying() {
@@ -92,6 +95,7 @@ impl Path {
             terminator,
             progress,
             is_active: AtomicBool::new(is_active),
+            proven: AtomicBool::new(false),
         }
     }
 
@@ -110,11 +114,16 @@ impl Path {
     /// Allow payload collection and wake this path's sender.
     pub fn enable(&self) {
         if !self.is_active.swap(true, Ordering::AcqRel) {
+            // A scheduling snapshot can outlive a concurrent close.
+            if self.validation.is_cancelled() {
+                self.is_active.store(false, Ordering::Release);
+                return;
+            }
             self.wake_sender();
         }
     }
 
-    /// Keep ACKs and heartbeats running without collecting payload.
+    /// Keep ACKs, validation and heartbeats running without collecting payload.
     pub fn disable(&self) {
         if self.is_active.swap(false, Ordering::AcqRel) {
             self.wake_sender();
@@ -124,6 +133,14 @@ impl Path {
 
     pub fn is_active(&self) -> bool {
         self.is_active.load(Ordering::Acquire)
+    }
+
+    /// The handshake or a matching PATH_RESPONSE proved this path usable.
+    pub(crate) fn grant(&self) {
+        if self.validation.grant().is_ok() {
+            self.proven.store(true, Ordering::Release);
+            self.wake_sender();
+        }
     }
 
     /// Account one successfully submitted datagram under the submission's CC lock.
@@ -141,14 +158,17 @@ impl Path {
                     0
                 };
             cc.on_pkt_sent(epoch, meta.pn, meta.content.is_ack_eliciting(), sent_bytes, meta.in_flight, meta.ack);
+            if meta.path_responses > 0 {
+                self.validation.on_response_sent(meta.path_responses);
+            }
             let _ = self.heartbeat.on_sent_at(meta.content, now);
         }
     }
 
     /// Permanently close this path and wake its sender, including CID and socket waits.
     pub fn close(&self) {
-        self.is_active.store(false, Ordering::Release);
         self.validation.cancel();
+        self.is_active.store(false, Ordering::Release);
         self.dcid.retire();
         self.heartbeat.stop();
         self.wake_sender();

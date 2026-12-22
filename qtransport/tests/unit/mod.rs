@@ -75,13 +75,13 @@ fn selection(paths: &Paths, path: &qtransport::path::Path) -> u8 {
     }
 }
 
-/// Borrow a CID for payload collection on an active path.
+/// A standby path can borrow its own CID for control frames after upgrade.
 fn borrow(path: &qtransport::path::Path) -> std::task::Poll<Option<qbase::cid::ConnectionId>> {
     use std::task::{Context, Poll, Waker};
     if path.validation.is_cancelled() {
         return Poll::Ready(None);
     }
-    if !path.is_active() {
+    if !path.is_active() && !path.dcid.is_allocated() {
         return Poll::Pending;
     }
     let result = path.dcid.poll_borrow(&mut Context::from_waker(Waker::noop()));

@@ -2,38 +2,220 @@ use std::{sync::Arc, time::Duration};
 
 use qbase::{
     Epoch,
+    cid::ConnectionId,
     error::ErrorKind,
-    frame::{Frame, PathChallengeFrame, io::ReceiveFrame},
+    frame::{Frame, NewConnectionIdFrame, PathChallengeFrame, io::ReceiveFrame},
+    net::{addr::EndpointAddr, route::Pathway},
     role::Role,
 };
+use qprotocol::{QuicProtocol, UdpSocket};
 
 use crate::{
     Paths,
     common::path_fixtures::{paths, paths_with_timeouts, pathway},
+    path::{Datagram, Path},
 };
 
+fn registered(paths: &Paths, route: Pathway) -> Arc<Path> {
+    crate::common::registered_path(
+        paths,
+        Path::new(
+            paths.cid_registry.remote.apply_dcid(),
+            route,
+            paths.progress.facts(),
+            paths.mpbuf_states.clone(),
+            paths.spaces.clone(),
+            paths.resenders.clone(),
+            qbase::time::heartbeat::ArcHeartbeat::new(),
+            paths.terminator.clone(),
+            paths.progress.clone(),
+        ),
+    )
+}
+
+fn issue_cid(paths: &Paths, sequence: u32) {
+    let cid = ConnectionId::from_slice(&sequence.to_be_bytes());
+    paths.cid_registry.remote.recv_frame(NewConnectionIdFrame::new(cid, sequence.into(), 0u32.into())).unwrap();
+}
+
+pub(super) fn local_socket() -> (Arc<UdpSocket>, EndpointAddr) {
+    let socket = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap());
+    let local = EndpointAddr::direct(socket.address());
+    QuicProtocol::global().register(local, &socket).unwrap();
+    (socket, local)
+}
+
 #[tokio::test(start_paused = true)]
-async fn selection_disables_other_paths_and_confirmation_enables_them_for_validation() {
+async fn schedule_ranks_ready_paths_by_remote_scope_directness_and_next_hop_family() {
+    let (paths, data) = super::send::data_spaces(Role::Server, Duration::ZERO);
+    let local = EndpointAddr::direct("10.0.0.1:30001".parse().unwrap());
+    let direct = |addr: &str| Pathway::new(local, EndpointAddr::direct(addr.parse().unwrap()));
+    let relay = EndpointAddr::mediate("[2606:4700::1]:443".parse().unwrap(), "10.0.0.2:443".parse().unwrap());
+    let (socket, bound) = local_socket();
+    QuicProtocol::global().register(local, &socket).unwrap();
+    QuicProtocol::global().register(relay, &socket).unwrap();
+    let slow =
+        registered(&paths, Pathway::new(local, EndpointAddr::mediate("8.8.8.8:443".parse().unwrap(), "10.0.0.3:443".parse().unwrap())));
+    paths.progress.on_path_selected(&paths, &slow);
+    super::install_data(&paths, &data);
+    super::confirm_handshake(&paths);
+    let preferred = [
+        direct("127.0.0.1:443"),
+        direct("[fd00::2]:443"),
+        direct("[::ffff:10.0.0.2]:443"),
+        direct("[2606:4700::2]:443"),
+        direct("8.8.8.8:443"),
+        Pathway::new(local, relay),
+        Pathway::new(relay, EndpointAddr::direct("[fd00::2]:443".parse().unwrap())),
+    ];
+    let candidates = preferred.map(|route| registered(&paths, route));
+    for path in &candidates {
+        path.validation.grant().unwrap();
+    }
+    paths.schedule();
+    assert!(slow.is_active(), "unassigned CID slots cannot take over");
+    for seq in 1..=candidates.len() {
+        issue_cid(&paths, seq as u32);
+    }
+    for best in candidates {
+        paths.schedule();
+        assert!(best.is_active(), "expected {:?}", best.pathway);
+        assert_eq!(paths.entries.lock().unwrap().values().filter(|path| path.is_active()).count(), 1);
+        paths.del_path(&best);
+    }
+    paths.schedule();
+    assert!(slow.is_active());
+    paths.retire_all();
+    for endpoint in [local, relay, bound] {
+        QuicProtocol::global().unregister(endpoint, &socket);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn schedule_scales_one_path_at_a_time_using_sendable_stream_bytes() {
+    use qtransport::CancelStream;
+    use tokio::io::AsyncWriteExt;
+
+    let (paths, data) = super::send::data_spaces(Role::Server, Duration::ZERO);
+    let (socket, local) = local_socket();
+    let [a, b, c] = [30002, 30003, 30004].map(|port| registered(&paths, Pathway::new(local, pathway(port).remote())));
+    paths.schedule();
+    assert!(a.is_active() && b.is_active() && c.is_active());
+    paths.progress.on_path_selected(&paths, &a);
+    super::install_data(&paths, &data);
+    issue_cid(&paths, 1);
+    issue_cid(&paths, 2);
+    b.validation.grant().unwrap();
+    c.validation.grant().unwrap();
+    super::confirm_handshake(&paths);
+    let window = a.cc.lock().path_stats().congestion_window;
+    let check = |expected| {
+        paths.schedule();
+        assert_eq!([&a, &b, &c].map(|path| path.is_active()), expected);
+    };
+    check([true, false, false]);
+    let streams = &data.spaces.data.streams;
+    let (_, mut small) = streams.open_uni().await.unwrap().unwrap();
+    small.write_all(&vec![0; window]).await.unwrap();
+    let (_, mut medium) = streams.open_uni().await.unwrap().unwrap();
+    medium.write_all(&vec![0; window]).await.unwrap();
+    check([true, false, false]);
+    let (_, mut large) = streams.open_uni().await.unwrap().unwrap();
+    large.write_all(&vec![0; 2 * window + 1]).await.unwrap();
+    check([true, true, false]);
+    check([true, true, true]);
+    check([true, true, true]);
+    large.cancel(0);
+    check([true, true, false]);
+    check([true, true, false]);
+    medium.cancel(0);
+    check([true, false, false]);
+    small.cancel(0);
+    paths.metrics.add_pending(5 * window);
+    check([true, false, false]);
+    paths.retire_all();
+    QuicProtocol::global().unregister(local, &socket);
+}
+
+#[tokio::test(start_paused = true)]
+async fn schedule_yields_on_pto_but_keeps_a_sender_until_its_socket_is_removed() {
+    use qcongestion::{MSS, Transport as _};
+
+    let (paths, data) = super::send::data_spaces(Role::Server, Duration::ZERO);
+    let (first, local) = local_socket();
+    let (second, other) = local_socket();
+    let a = registered(&paths, Pathway::new(local, pathway(30002).remote()));
+    paths.progress.on_path_selected(&paths, &a);
+    super::install_data(&paths, &data);
+    super::confirm_handshake(&paths);
+    let b = registered(&paths, Pathway::new(other, "8.8.8.8:443".parse().unwrap()));
+    issue_cid(&paths, 1);
+    paths.schedule();
+    a.cc.on_pkt_sent(Epoch::Data, 0, true, MSS, true, None);
+    tokio::time::advance(a.cc.pto_base(Epoch::Data)).await;
+    paths.schedule();
+    assert!(a.is_active() && !b.is_active(), "unvalidated alternative");
+    b.validation.grant().unwrap();
+    paths.schedule();
+    assert!(!a.is_active() && b.is_active());
+    assert_eq!(a.cc.lock().path_stats().bytes_in_flight, MSS);
+    b.cc.on_pkt_sent(Epoch::Data, 1, true, MSS, true, None);
+    tokio::time::advance(b.cc.pto_base(Epoch::Data)).await;
+    paths.schedule();
+    assert!(b.is_active(), "all paths are probing");
+    QuicProtocol::global().unregister(local, &first);
+    paths.schedule();
+    assert!(a.validation.is_cancelled(), "a standby sender may never poll UDP again");
+    a.enable();
+    assert!(!a.is_active(), "a stale scheduling decision cannot reopen a closed path");
+    assert!(b.is_active());
+    paths.retire_all();
+    QuicProtocol::global().unregister(other, &second);
+}
+
+#[tokio::test(start_paused = true)]
+async fn exempt_client_path_probes_once_and_needs_delivery_before_taking_over() {
+    use futures::FutureExt;
+    use qbase::{frame::AckFrame, packet::PacketContent};
+    use tokio::time::Instant;
+
+    let (paths, data) = super::send::data_spaces(Role::Client, Duration::ZERO);
+    let (socket, local) = local_socket();
+    let main = registered(&paths, Pathway::new(local, "8.8.8.8:443".parse().unwrap()));
+    paths.progress.on_path_selected(&paths, &main);
+    super::install_data(&paths, &data);
+    super::confirm_handshake(&paths);
+    let candidate = registered(&paths, Pathway::new(local, pathway(30002).remote()));
+    candidate.validation.exempt().unwrap();
+    issue_cid(&paths, 1);
+    paths.schedule();
+    assert!(main.is_active() && !candidate.is_active());
+    let mut datagrams = [Datagram::default(), Datagram::default()];
+    let mut frames = Vec::new();
+    let (count, _) = candidate.collect(&mut datagrams, &mut frames).now_or_never().unwrap().unwrap();
+    assert_eq!(count, 1);
+    let meta = datagrams[0].packets.pop().unwrap();
+    assert_eq!(meta.content, PacketContent::JustPing);
+    data.spaces.data.on_sent(meta.pn, true, Duration::from_secs(1), Duration::from_secs(3));
+    candidate.on_sent(&mut candidate.cc.lock(), [None, None, Some(meta)]);
+    candidate.refresh(&mut datagrams, &mut frames);
+    paths.schedule();
+    assert!(candidate.collect(&mut datagrams, &mut frames).now_or_never().is_none());
+    assert!(main.is_active() && !candidate.is_active());
+    let ack = AckFrame::new(meta.pn.try_into().unwrap(), 0u32.into(), 0u32.into(), vec![], None);
+    paths.on_data_ack(&main, &data.spaces.data, ack, Instant::now()).unwrap();
+    paths.schedule();
+    assert!(!main.is_active() && candidate.is_active());
+    paths.retire_all();
+    QuicProtocol::global().unregister(local, &socket);
+}
+
+#[tokio::test(start_paused = true)]
+async fn confirmation_keeps_only_the_selected_path_active_while_others_validate() {
     for role in [Role::Client, Role::Server] {
         let (paths, data) = super::send::data_spaces(role, Duration::ZERO);
-        let make_path = |port| {
-            crate::common::registered_path(
-                &paths,
-                qtransport::path::Path::new(
-                    paths.cid_registry.remote.apply_dcid(),
-                    pathway(port),
-                    paths.progress.facts(),
-                    paths.mpbuf_states.clone(),
-                    paths.spaces.clone(),
-                    paths.resenders.clone(),
-                    qbase::time::heartbeat::ArcHeartbeat::new(),
-                    paths.terminator.clone(),
-                    paths.progress.clone(),
-                ),
-            )
-        };
-        let selected = make_path(30002);
-        let other = make_path(30003);
+        let selected = registered(&paths, pathway(30002));
+        let other = registered(&paths, pathway(30003));
         assert!(selected.is_active());
         assert!(other.is_active());
         assert!(paths.progress.on_path_selected(&paths, &selected));
@@ -43,21 +225,131 @@ async fn selection_disables_other_paths_and_confirmation_enables_them_for_valida
         assert!(!later.is_active());
         super::install_data(&paths, &data);
         super::confirm_handshake(&paths);
-        for path in [&selected, &other, &later] {
-            assert!(path.is_active());
-        }
+        assert!(selected.is_active());
+        assert!(!other.is_active());
+        assert!(!later.is_active());
         assert!(selected.validation.is_validated());
-        assert!(paths.add_path(pathway(30005)).is_active());
+        assert!(!paths.add_path(pathway(30005)).is_active());
         tokio::task::yield_now().await;
         if role == Role::Server {
             assert!(!other.validation.is_validated());
             assert!(matches!(super::take_validation_frames(&other).as_slice(), [Frame::PathChallenge(_)]));
         }
-        other.disable();
+        other.enable();
         paths.progress.on_handshake_done(&paths);
-        assert!(!other.is_active(), "duplicate confirmation must preserve later path management");
+        assert!(other.is_active(), "duplicate confirmation must preserve later path management");
         paths.retire_all();
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn deactivation_returns_unsubmitted_responses_to_the_same_path_and_streams_to_the_next() {
+    use futures::FutureExt;
+    use qbase::{frame::GuaranteedFrame, packet::PacketContent};
+    use tokio::io::AsyncWriteExt;
+
+    let (socket, local) = local_socket();
+    let peer = UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap();
+    let (paths, data) = super::send::data_spaces(Role::Server, Duration::ZERO);
+    let old = registered(&paths, Pathway::new(local, EndpointAddr::direct(peer.address())));
+    paths.progress.on_path_selected(&paths, &old);
+    super::install_data(&paths, &data);
+    super::confirm_handshake(&paths);
+    issue_cid(&paths, 1);
+    let next = registered(&paths, pathway(30004));
+    next.validation.grant().unwrap();
+    let (_, mut writer) = data.spaces.data.streams.open_uni().await.unwrap().unwrap();
+    writer.write_all(b"stream").await.unwrap();
+    old.validation.recv_frame(PathChallengeFrame::from_slice(&[7; 8])).unwrap();
+    let mut batch = [Datagram::default()];
+    let mut frames = Vec::new();
+    let has_stream = |pn| data.spaces.data.sent_journal.lock_guard().frames(pn).any(|frame| matches!(frame, GuaranteedFrame::Stream(_)));
+    old.collect(&mut batch, &mut frames).await.unwrap();
+    let mixed = batch[0].packets[0];
+    assert_eq!(mixed.content, PacketContent::PathValidate);
+    assert!(has_stream(mixed.pn));
+    next.enable();
+    old.disable();
+    old.send(&mut batch, &paths.idle_timer()).await.unwrap();
+    assert!(!batch[0].packets.is_empty(), "mixed datagram was submitted");
+    old.refresh(&mut batch, &mut frames);
+
+    old.collect(&mut batch, &mut frames).now_or_never().expect("PATH_RESPONSE was lost").unwrap();
+    let response = batch[0].packets[0];
+    assert_eq!(response.content, PacketContent::PathValidate);
+    assert!(!has_stream(response.pn));
+    old.send(&mut batch, &paths.idle_timer()).await.unwrap();
+    assert!(batch[0].packets.is_empty(), "standby failed to submit PATH_RESPONSE");
+    old.refresh(&mut batch, &mut frames);
+    assert!(super::take_validation_frames(&old).is_empty());
+    next.collect(&mut batch, &mut frames).now_or_never().unwrap().unwrap();
+    assert!(has_stream(batch[0].packets[0].pn));
+    next.refresh(&mut batch, &mut frames);
+    paths.retire_all();
+    QuicProtocol::global().unregister(local, &socket);
+}
+
+#[tokio::test(start_paused = true)]
+async fn partial_submission_removes_only_the_responses_in_the_submitted_prefix() {
+    use qbase::frame::PathResponseFrame;
+
+    let (socket, local) = local_socket();
+    let peer = UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap();
+    let (paths, data) = super::send::data_spaces(Role::Server, Duration::ZERO);
+    let path = registered(&paths, Pathway::new(local, EndpointAddr::direct(peer.address())));
+    paths.progress.on_path_selected(&paths, &path);
+    super::install_data(&paths, &data);
+    super::confirm_handshake(&paths);
+    path.disable();
+    let challenge = |i| PathChallengeFrame::from_slice(&[i; 8]);
+    for i in 0..140 {
+        path.validation.recv_frame(challenge(i)).unwrap();
+    }
+    let mut batch = [Datagram::default(), Datagram::default()];
+    let mut frames = Vec::new();
+    let (count, _) = path.collect(&mut batch, &mut frames).await.unwrap();
+    assert_eq!(count, 2);
+    let submitted = batch[0].packets[0].nframes as u8;
+    path.send(&mut batch[..1], &paths.idle_timer()).await.unwrap();
+    path.validation.recv_frame(challenge(140)).unwrap();
+    path.refresh(&mut batch, &mut frames);
+    let expected: Vec<_> = (submitted..=140).map(|i| Frame::PathResponse(PathResponseFrame::from(challenge(i)))).collect();
+    assert_eq!(super::take_validation_frames(&path), expected);
+    paths.retire_all();
+    QuicProtocol::global().unregister(local, &socket);
+}
+
+#[tokio::test(start_paused = true)]
+async fn standby_answers_a_challenge_without_taking_shared_data() {
+    use futures::FutureExt;
+    use qbase::packet::PacketContent;
+    use tokio::io::AsyncWriteExt;
+
+    let (paths, data) = super::send::data_spaces(Role::Server, Duration::ZERO);
+    let selected = registered(&paths, pathway(30002));
+    paths.progress.on_path_selected(&paths, &selected);
+    super::install_data(&paths, &data);
+    super::confirm_handshake(&paths);
+    issue_cid(&paths, 1);
+    let standby = registered(&paths, pathway(30003));
+    standby.disable();
+    standby.validation.on_received(400);
+    standby.validation.recv_frame(PathChallengeFrame::from_slice(&[7; 8])).unwrap();
+    data.spaces.data.crypto.writer().write_all(b"queued").await.unwrap();
+    let (_, mut writer) = data.spaces.data.streams.open_uni().await.unwrap().unwrap();
+    writer.write_all(b"stream").await.unwrap();
+
+    let mut datagrams = [Datagram::default()];
+    let mut frames = Vec::new();
+    let collected = standby.collect(&mut datagrams, &mut frames).now_or_never();
+    assert!(matches!(collected, Some(Ok((1, _)))));
+    let meta = super::send::datagram_metadata(&datagrams[0], Epoch::Data).unwrap();
+    assert_eq!(meta.content, PacketContent::PathValidate);
+    assert!(data.spaces.data.sent_journal.lock_guard().frames(meta.pn).next().is_none());
+    assert_eq!(data.spaces.data.streams.fresh_bytes(), 6);
+    assert!(super::take_validation_frames(&standby).is_empty());
+    standby.refresh(&mut datagrams, &mut frames);
+    paths.retire_all();
 }
 
 #[tokio::test(start_paused = true)]
