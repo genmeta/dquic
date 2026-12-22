@@ -616,6 +616,14 @@ impl CongestionController {
         }
     }
 
+    fn loss_detection_due(&self) -> bool {
+        self.loss_detection_timer.is_some_and(|deadline| deadline <= Instant::now())
+    }
+
+    fn recovery_timed_out(&self) -> bool {
+        self.pto_count >= MIN_PTO_COUNT && self.pto_since.is_some_and(|since| since.elapsed() >= MIN_PTO_TIMEOUT)
+    }
+
     /// Drive recovery: retire completed handshake spaces before processing a timeout.
     fn tick(&mut self) -> io::Result<()> {
         self.retire_handshake_spaces();
@@ -630,7 +638,7 @@ impl CongestionController {
             // Rearm after credit returns, keeping an already running PTO's deadline.
             self.set_loss_detection_timer();
         }
-        if self.loss_detection_timer.is_some_and(|t| t <= Instant::now()) {
+        if self.loss_detection_due() {
             self.on_loss_detection_timeout(peer_validated);
         }
         // Requeue CRYPTO for each probe datagram, including the copy just sent
@@ -649,7 +657,7 @@ impl CongestionController {
                 tracker.resend(PacketLostTrigger::PtoExpired, &mut pns);
             }
         }
-        if self.pto_count >= MIN_PTO_COUNT && self.pto_since.is_some_and(|since| since.elapsed() >= MIN_PTO_TIMEOUT) {
+        if self.recovery_timed_out() {
             return Err(io::Error::new(io::ErrorKind::TimedOut, format!("loss recovery timed out after {} PTOs", self.pto_count)));
         }
         Ok(())
@@ -727,7 +735,8 @@ impl ArcCC {
                     ticker.tick().await;
                     let Some(cc) = weak.upgrade() else { break };
                     let mut cc = cc.lock().unwrap();
-                    if cc.pending_burst || cc.loss_detection_timer.is_some() || cc.need_ack() {
+                    // PTO backoff can push the next probe past the recovery deadline.
+                    if cc.pending_burst || cc.loss_detection_due() || cc.recovery_timed_out() || cc.need_ack() {
                         cc.wake_sender();
                     }
                 }
