@@ -1257,13 +1257,14 @@ async fn retired_path_replacement_has_its_own_sender_and_waiter() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn data_pto_appends_the_oldest_stream_to_ack_and_ping_without_declaring_loss() {
-    use qbase::frame::{MaxDataFrame, io::SendFrame};
+async fn data_pto_probes_the_oldest_retransmittable_packet_without_declaring_loss() {
+    use tokio::io::AsyncWriteExt;
 
     let [(client, ct, cp), (_server, st, _)] = pair(1);
     let mut sender = Sender::new(ct.clone(), cp.clone());
-    ct.data.reliable_frames.send_frame([StreamCtlFrame::MaxData(MaxDataFrame::new(4096u32.into()))]);
+    sender.heartbeat();
     emit(&mut sender);
+    ct.data.crypto.writer().write_all(b"crypto").await.unwrap();
     let (_, mut writer) = client.open_uni_stream().await.unwrap().unwrap();
     for body in [b"first", b"later"] {
         writer.write(Bytes::from_static(body)).unwrap();
@@ -1277,8 +1278,8 @@ async fn data_pto_appends_the_oldest_stream_to_ack_and_ping_without_declaring_lo
     assert_eq!(pn, 3);
     let frames: Vec<_> = frames.map(|frame| frame.unwrap().0).filter(|frame| !matches!(frame, Frame::Padding(_))).collect();
     assert!(
-        matches!(frames.as_slice(), [Frame::Ack(_), Frame::Ping(_), Frame::Stream(frame, body)]
-        if frame.range() == (0..5) && body.as_ref() == b"first"),
+        matches!(frames.as_slice(), [Frame::Ack(_), Frame::Ping(_), Frame::Crypto(_, crypto), Frame::Stream(frame, body)]
+        if crypto.as_ref() == b"crypto" && frame.range() == (0..5) && body.as_ref() == b"first"),
         "{frames:?}"
     );
     let after = cp.cc.lock().path_stats();
@@ -1288,6 +1289,24 @@ async fn data_pto_appends_the_oldest_stream_to_ack_and_ping_without_declaring_lo
     assert!(!sender.prepare().unwrap());
     acknowledge(&ct, ack(pn), &cp).unwrap();
     acknowledge(&ct, ack(1), &cp).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn data_pto_retransmits_handshake_done_without_stream_data() {
+    use qbase::frame::{HandshakeDoneFrame, io::SendFrame};
+
+    let [(_client, ct, _), (_server, st, sp)] = pair(1);
+    let mut sender = Sender::new(st.clone(), sp.clone());
+    st.data.reliable_frames.send_frame([HandshakeDoneFrame]);
+    emit(&mut sender);
+
+    for _ in 0..2 {
+        tokio::time::advance(sp.cc.get_pto(Epoch::Data)).await;
+        let probe = emit(&mut sender);
+        let (_, frames) = keys(&ct).open_data(parse(&probe), |pn| ct.data.rcvd_journal.decode_pn(pn), Duration::ZERO).unwrap().unwrap();
+        let frames: Vec<_> = frames.map(|frame| frame.unwrap().0).filter(|frame| !matches!(frame, Frame::Padding(_))).collect();
+        assert!(matches!(frames.as_slice(), [Frame::Ping(_), Frame::HandshakeDone(_)]), "{frames:?}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
