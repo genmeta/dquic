@@ -133,6 +133,14 @@ where
         self.0.lock().unwrap().is_allocated()
     }
 
+    /// Check availability without borrowing the CID or replacing a sender's waker.
+    pub fn is_ready(&self) -> bool {
+        match &*self.0.lock().unwrap() {
+            Dcid::Handshake(..) => true,
+            Dcid::Allocate(cell) => cell.is_ready(),
+        }
+    }
+
     pub fn poll_borrow(&self, cx: &mut Context<'_>) -> Poll<Option<ConnectionId>> {
         self.0.lock().unwrap().poll_borrow(cx)
     }

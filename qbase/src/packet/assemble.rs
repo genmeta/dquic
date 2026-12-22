@@ -19,6 +19,7 @@ pub struct Metadata {
     pub content: super::PacketContent,
     pub in_flight: bool,
     pub ack: Option<u64>,
+    pub path_responses: usize,
 }
 
 impl Metadata {
@@ -33,7 +34,7 @@ impl Metadata {
     }
 
     pub fn new(pktype: Type) -> Self {
-        Self { pn: 0, pktlen: 0, pktype, nframes: 0, content: Default::default(), in_flight: false, ack: None }
+        Self { pn: 0, pktlen: 0, pktype, nframes: 0, content: Default::default(), in_flight: false, ack: None, path_responses: 0 }
     }
 
     pub fn record(&mut self, frame: &Frame) {
@@ -43,6 +44,8 @@ impl Metadata {
         self.in_flight |= !ty.specs().contain(Spec::CongestionControlFree);
         if let Frame::Ack(frame) = frame {
             self.ack = self.ack.max(Some(frame.largest()));
+        } else if let Frame::PathResponse(_) = frame {
+            self.path_responses += 1;
         }
     }
 }

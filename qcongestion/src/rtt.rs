@@ -130,6 +130,11 @@ impl ArcRtt {
         self.0.lock().unwrap().smoothed_rtt
     }
 
+    pub(crate) fn measured_rtt(&self) -> Option<Duration> {
+        let rtt = self.0.lock().unwrap();
+        rtt.first_rtt_sample.map(|_| rtt.smoothed_rtt)
+    }
+
     pub fn rttvar(&self) -> Duration {
         self.0.lock().unwrap().rttvar
     }

@@ -30,6 +30,14 @@ struct BurstBudget {
     probes: [bool; Epoch::count()],
 }
 
+/// Read-only congestion and latency measurements for path scheduling.
+pub struct PathStats {
+    pub congestion_window: usize,
+    pub bytes_in_flight: usize,
+    pub smoothed_rtt: Option<Duration>,
+    pub data_pto_count: u32,
+}
+
 /// Imple RFC 9002 Appendix A. Loss Recovery
 /// See [Appendix A](https://datatracker.ietf.org/doc/html/rfc9002#name-loss-recovery-pseudocode)
 pub struct CongestionController {
@@ -59,6 +67,20 @@ pub struct CongestionController {
 }
 
 impl CongestionController {
+    pub fn path_stats(&self) -> PathStats {
+        PathStats {
+            congestion_window: self.algorithm.congestion_window(),
+            bytes_in_flight: self.algorithm.bytes_in_flight(),
+            smoothed_rtt: self.rtt.measured_rtt(),
+            // Discarding the Handshake space resets any handshake backoff.
+            data_pto_count: if self.discarded_epochs[Epoch::Handshake] && self.hs_facts.is_handshake_done() {
+                self.pto_count
+            } else {
+                0
+            },
+        }
+    }
+
     fn mtu(&self) -> usize {
         self.pmtu.load(Ordering::Relaxed) as usize
     }

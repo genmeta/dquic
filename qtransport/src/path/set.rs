@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeMap,
     io,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::Ordering},
     task::Waker,
     time::Duration,
 };
@@ -118,7 +118,7 @@ impl Paths {
         paths
     }
 
-    /// Enable a path and start its only sender. After handshake confirmation, also
+    /// Register a path and start its only sender. After handshake confirmation, also
     /// start validation; existing paths and validation tasks are reused.
     pub fn add_path(self: &Arc<Self>, pathway: Pathway) -> Arc<Path> {
         self.get_or_create_path(&pathway)
@@ -138,11 +138,15 @@ impl Paths {
         let ack = {
             let mut cc = via.cc.lock();
             let ack = data.recv_frame(ack)?;
-            cc.on_data_ack(&ack, now, true);
+            if cc.on_data_ack(&ack, now, true) {
+                via.proven.store(true, Ordering::Release);
+            }
             ack
         };
         for path in others {
-            path.cc.lock().on_data_ack(&ack, now, false);
+            if path.cc.lock().on_data_ack(&ack, now, false) {
+                path.proven.store(true, Ordering::Release);
+            }
         }
         Ok(())
     }
@@ -295,6 +299,7 @@ impl Paths {
         if path.validation.is_validated() || path.validation.is_cancelled() {
             return;
         }
+        path.proven.store(false, Ordering::Release);
         let response = path.validation.respond();
         let paths = self.clone();
         let path = path.clone();
@@ -311,9 +316,7 @@ impl Paths {
                     result = tokio::time::timeout(path.cc.pto_base(Epoch::Data) * 3, response.clone()) => result,
                 } {
                     Ok(Ok(Some(frame))) if frame == PathResponseFrame::from(challenge) => {
-                        if path.validation.grant().is_ok() {
-                            path.wake_sender();
-                        }
+                        path.grant();
                         break;
                     }
                     Ok(_) => break,

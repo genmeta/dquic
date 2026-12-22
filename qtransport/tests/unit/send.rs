@@ -575,7 +575,7 @@ pub(super) fn data_spaces(role: Role, defer: Duration) -> (Arc<Paths>, super::Da
             parameters.local(qbase::param::ParameterId::InitialMaxStreamsUni),
         )),
         reliable_frames.clone(),
-        Default::default(),
+        paths.metrics.clone(),
     );
     terminator.register(Arc::new(streams.clone()));
     let data = Arc::new(qtransport::space::DataSpace::new(
@@ -1602,12 +1602,13 @@ async fn deleting_a_path_recovers_its_unacknowledged_data_for_another_path() {
     use qtransport::space::Transmit as _;
 
     let (paths, data) = data_spaces(Role::Server, Duration::ZERO);
+    let (socket, local) = super::paths::local_socket();
     let make_path = |port| {
         common::registered_path(
             &paths,
             Path::new(
                 paths.cid_registry.remote.apply_dcid(),
-                common::path_fixtures::pathway(port),
+                Pathway::new(local, common::path_fixtures::pathway(port).remote()),
                 paths.progress.facts(),
                 paths.mpbuf_states.clone(),
                 paths.spaces.clone(),
@@ -1643,6 +1644,7 @@ async fn deleting_a_path_recovers_its_unacknowledged_data_for_another_path() {
     let mut cx = Context::from_waker(Waker::noop());
     assert!(poll_collect(&live, &mut datagrams, &mut frames, &mut cx).is_pending());
     assert!(paths.del_path(&failed));
+    paths.schedule();
     assert!(matches!(poll_collect(&live, &mut datagrams, &mut frames, &mut cx), Poll::Ready(Ok(1))));
     let retransmit = datagram_metadata(&datagrams[0], Epoch::Data).unwrap();
     assert_ne!(retransmit.pn, meta.pn);
@@ -1657,6 +1659,7 @@ async fn deleting_a_path_recovers_its_unacknowledged_data_for_another_path() {
     live.refresh(&mut datagrams, &mut frames);
     paths.del_path(&live);
     paths.retire_all();
+    qprotocol::QuicProtocol::global().unregister(local, &socket);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1960,6 +1963,7 @@ async fn sender_transmits_with_the_old_cid_until_its_replacement_arrives() {
     let old = ConnectionId::from_slice(b"client01");
     remote.recv_frame(NewConnectionIdFrame::new(old, 1u32.into(), 0u32.into())).unwrap();
     assert!(matches!(super::borrow(&other), Poll::Ready(Some(cid)) if cid == old));
+    other.enable();
     // Only the selected path gets CID 2. This path must keep sending with CID 1.
     remote.recv_frame(NewConnectionIdFrame::new(ConnectionId::from_slice(b"client02"), 2u32.into(), 2u32.into())).unwrap();
     mature.spaces.data.crypto.writer().write_all(b"old CID still sends").await.unwrap();

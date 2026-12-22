@@ -181,9 +181,15 @@ impl Encapsulate for DataSpace {
         let mut sources: SmallVec<[&mut dyn Package<&mut [u8]>; 12]> =
             sources.iter_mut().map(|source| &mut **source as &mut dyn Package<&mut [u8]>).collect();
         sources.push(&mut probe);
-        sources.push(&mut crypto);
-        sources.push(&mut reliable);
-        sources.push(&mut streams);
+        // Standby senders still service their own validation, ACK and PING sources.
+        let packet_content = if packet_content == PacketContent::JustPing {
+            PacketContent::PathValidate
+        } else {
+            sources.push(&mut crypto);
+            sources.push(&mut reliable);
+            sources.push(&mut streams);
+            packet_content
+        };
         let result = packet.assemble(cx, datagram, quota, packet_content, frames, &mut sources);
         drop(sources);
         match result {

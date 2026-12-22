@@ -29,6 +29,8 @@ const MIN_SEND_CREDIT: usize = 96;
 pub struct PathValidateFrames {
     challenge: Option<PathChallengeFrame>,
     responses: VecDeque<PathResponseFrame>,
+    /// Queue prefix already encoded in the current batch, pending UDP submission.
+    reserved: usize,
     waker: Option<Waker>,
 }
 
@@ -50,17 +52,17 @@ impl<B: BufMut + ?Sized> Package<B> for PathValidateFrames {
     }
 
     fn poll_dump(&mut self, cx: &mut Context<'_>, buffer: &mut PacketBuffer<'_, B>) -> Poll<usize> {
-        if self.responses.is_empty() && self.challenge.is_none() {
+        if self.reserved == self.responses.len() && self.challenge.is_none() {
             self.waker = Some(cx.waker().clone());
             return Poll::Pending;
         }
         let start = buffer.meta.nframes;
-        while let Some(frame) = self.responses.front_mut() {
+        while let Some(frame) = self.responses.get_mut(self.reserved) {
             let n = std::task::ready!(frame.poll_dump(cx, buffer));
             if n == 0 {
                 return Poll::Ready(buffer.meta.nframes - start);
             }
-            self.responses.pop_front();
+            self.reserved += 1;
         }
         if self.challenge.is_some() {
             std::task::ready!(self.challenge.poll_dump(cx, buffer));
@@ -121,6 +123,13 @@ impl Default for Validation {
 impl Validation {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn frames_mut(&mut self) -> Option<&mut PathValidateFrames> {
+        match self {
+            Self::Validating { frames, .. } | Self::Validated { frames, .. } => Some(frames),
+            Self::Cancelled { .. } => None,
+        }
     }
 
     /// Replace the callback for credit below the sending threshold on this attempt.
@@ -197,6 +206,21 @@ impl Validation {
     pub fn on_sent(&mut self, bytes: usize) {
         if let Self::Validating { sent_bytes, .. } = self {
             *sent_bytes = sent_bytes.saturating_add(bytes);
+        }
+    }
+
+    /// Retire the submitted prefix of the responses reserved by `poll_dump`.
+    pub fn on_response_sent(&mut self, count: usize) {
+        if let Some(frames) = self.frames_mut() {
+            frames.responses.drain(..count);
+            frames.reserved -= count;
+        }
+    }
+
+    /// Make the unsubmitted suffix of the current batch available again.
+    pub fn refresh(&mut self) {
+        if let Some(frames) = self.frames_mut() {
+            frames.reserved = 0;
         }
     }
 
@@ -440,6 +464,16 @@ impl ArcValidation {
         }
     }
 
+    /// Retire only the PATH_RESPONSE frames in a successfully submitted packet.
+    pub fn on_response_sent(&self, count: usize) {
+        self.0.lock().unwrap().on_response_sent(count);
+    }
+
+    /// Make the unsubmitted suffix of the current batch available again.
+    pub fn refresh(&self) {
+        self.0.lock().unwrap().refresh();
+    }
+
     pub fn exempt(&self) -> Result<(), Cancelled> {
         self.grant()
     }
@@ -512,10 +546,8 @@ impl SendFrame<PathChallengeFrame> for ArcValidation {
 impl SendFrame<PathResponseFrame> for ArcValidation {
     fn send_frame<I: IntoIterator<Item = PathResponseFrame>>(&self, iter: I) {
         let mut validation = self.0.lock().unwrap();
-        let frames = match &mut *validation {
-            Validation::Validating { frames, .. } => frames,
-            Validation::Validated { frames, .. } => frames,
-            Validation::Cancelled { .. } => return,
+        let Some(frames) = validation.frames_mut() else {
+            return;
         };
         let start = frames.responses.len();
         frames.responses.extend(iter);
