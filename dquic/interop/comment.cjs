@@ -10,7 +10,7 @@ async function findPullRequest(github, context) {
   return pulls.find((pr) => pr.state === 'open' && pr.head.sha === run.head_sha &&
     pr.base.ref === 'main' &&
     pr.base.repo.full_name === `${context.repo.owner}/${context.repo.repo}` &&
-    pr.title.toLowerCase().includes('[interop]'));
+    pr.labels.some((label) => label.name.toLowerCase() === 'interop'));
 }
 
 async function publishReport(github, context, report) {
@@ -39,7 +39,7 @@ async function prepareReport(github, context) {
   const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
     ...context.repo, run_id: context.payload.workflow_run.id, per_page: 100,
   });
-  // An ignored body edit creates a skipped run, not a new set of test results.
+  // Unrelated label changes skip every job and must preserve the previous report.
   if (jobs.every((job) => job.conclusion === 'skipped')) return;
   return {pr, jobs};
 }
