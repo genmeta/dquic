@@ -184,7 +184,7 @@ async fn handshake_ack_delay_includes_time_waiting_for_keys() {
     let mut bytes = BytesMut::new();
     let mut frames = Vec::new();
     let mut buffer = bytes::BufMut::limit(&mut bytes, 64);
-    let mut packet = PacketBuffer::new(&mut buffer, 64, &mut frames, ty, 0, 0);
+    let mut packet = PacketBuffer::new((&mut buffer, 0, 0), 64, &mut frames, ty, 0);
     assert_eq!(ack.poll_dump(&mut Context::from_waker(Waker::noop()), &mut packet), Poll::Ready(1));
     let Frame::Ack(ack) = FrameReader::new(bytes.freeze(), ty, 3).next().unwrap().unwrap().0 else {
         panic!("expected ACK")
@@ -311,7 +311,7 @@ async fn closing_receives_crypto_and_ping_and_retransmits_close_until_peer_close
             let mut writer_0 = bytes::BufMut::limit(&mut bytes, limits_length);
             (&terminator).poll_dump(
                 &mut Context::from_waker(Waker::noop()),
-                &mut PacketBuffer::new(&mut writer_0, limits_quota, &mut frames, header().initial(vec![]).get_type(), 0, 0),
+                &mut PacketBuffer::new((&mut writer_0, 0, 0), limits_quota, &mut frames, header().initial(vec![]).get_type(), 0),
             )
         };
         assert!(matches!(poll_close(), Poll::Ready(n) if n > 0));

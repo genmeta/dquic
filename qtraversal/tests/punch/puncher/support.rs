@@ -51,7 +51,7 @@ impl PunchPacketEncoder for Encoder {
         bytes[..PROBE.len()].copy_from_slice(PROBE);
         let mut output = &mut bytes[PROBE.len()..];
         let mut frames = Vec::new();
-        let mut buffer = PacketBuffer::new(&mut output, 128 - PROBE.len(), &mut frames, Type::Short(0.into()), 0, 0);
+        let mut buffer = PacketBuffer::new((&mut output, 0, 0), 128 - PROBE.len(), &mut frames, Type::Short(0.into()), 0);
         let result = frame.poll_dump(&mut Context::from_waker(Waker::noop()), &mut buffer);
         assert!(matches!(result, Poll::Ready(1)), "encode probe: {result:?}");
         let size = buffer.written() + PROBE.len();

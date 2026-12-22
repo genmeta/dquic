@@ -41,7 +41,7 @@ fn metadata_accounts_for_unrecorded_frames_and_stops_after_close() {
     let mut writer = (&mut bytes).limit(1200);
     let ty = OneRttHeader::new(Default::default(), Default::default()).get_type();
     let mut frames = Vec::new();
-    let mut buffer = PacketBuffer::new(&mut writer, 1200, &mut frames, ty, 0, 0);
+    let mut buffer = PacketBuffer::new((&mut writer, 0, 0), 1200, &mut frames, ty, 0);
     let mut cx = Context::from_waker(Waker::noop());
     let mut ack = AckFrame::new(7u32.into(), 0u32.into(), 0u32.into(), vec![], None);
     assert_eq!(ack.poll_dump(&mut cx, &mut buffer), Poll::Ready(1));
@@ -74,7 +74,7 @@ fn insufficient_payload_room_preserves_optional_source_and_records() {
     let mut source = Some((CryptoFrame::new(0u32.into(), 4u32.into()), b"data".as_slice()));
     let mut cx = Context::from_waker(Waker::noop());
     let mut writer = (&mut bytes).limit(4);
-    let mut buffer = PacketBuffer::new(&mut writer, 7, &mut frames, ty, 0, 0);
+    let mut buffer = PacketBuffer::new((&mut writer, 0, 0), 7, &mut frames, ty, 0);
     assert!(matches!(source.poll_dump(&mut cx, &mut buffer), Poll::Ready(0)));
     assert!(source.is_some());
     assert!(buffer.frames.is_empty());
@@ -82,7 +82,7 @@ fn insufficient_payload_room_preserves_optional_source_and_records() {
     assert_eq!(buffer.meta.nframes, 0);
     assert!(!buffer.meta.in_flight);
     let mut writer = (&mut bytes).limit(7);
-    let mut buffer = PacketBuffer::new(&mut writer, 7, &mut frames, ty, 0, 0);
+    let mut buffer = PacketBuffer::new((&mut writer, 0, 0), 7, &mut frames, ty, 0);
     assert!(matches!(source.poll_dump(&mut cx, &mut buffer), Poll::Ready(1)));
     assert!(source.is_none());
     assert_eq!(buffer.frames.len(), 1);
@@ -94,7 +94,7 @@ fn ack_bypasses_zero_quota_but_ping_charges_the_entire_packet() {
     let mut writer = (&mut bytes).limit(1200 - 11);
     let mut frames = Vec::new();
     let ty = OneRttHeader::new(Default::default(), Default::default()).get_type();
-    let mut buffer = PacketBuffer::new(&mut writer, 0, &mut frames, ty, 11, 16);
+    let mut buffer = PacketBuffer::new((&mut writer, 0, 11), 0, &mut frames, ty, 16);
     let mut cx = Context::from_waker(Waker::noop());
     let mut ack = AckFrame::new(0u32.into(), 0u32.into(), 0u32.into(), vec![], None);
     assert!(matches!(ack.poll_dump(&mut cx, &mut buffer), Poll::Ready(1)));
@@ -104,6 +104,6 @@ fn ack_bypasses_zero_quota_but_ping_charges_the_entire_packet() {
     assert!(buffer.frames.is_empty());
     bytes.resize(16, 0);
     let mut writer = (&mut bytes).limit(1200 - 16);
-    let mut buffer = PacketBuffer::new(&mut writer, 32, &mut frames, ty, 16, 16);
+    let mut buffer = PacketBuffer::new((&mut writer, 0, 16), 32, &mut frames, ty, 16);
     assert!(matches!(PingFrame.poll_dump(&mut cx, &mut buffer), Poll::Ready(0)));
 }

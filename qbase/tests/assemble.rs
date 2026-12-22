@@ -64,7 +64,7 @@ fn buffer_test(test: impl FnOnce(&mut PacketBuffer<'_, bytes::buf::Limit<&mut By
     let limits_length = 128;
     let ty = LongHeaderBuilder::with_cid(Default::default(), Default::default()).initial(vec![]).get_type();
     let mut writer_0 = bytes::BufMut::limit(&mut bytes, limits_length);
-    let mut buffer = PacketBuffer::new(&mut writer_0, limits_quota, &mut frames, ty, 0, 0);
+    let mut buffer = PacketBuffer::new((&mut writer_0, 0, 0), limits_quota, &mut frames, ty, 0);
     test(&mut buffer, &mut Context::from_waker(Waker::noop()));
 }
 

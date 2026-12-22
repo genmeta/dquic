@@ -160,10 +160,10 @@ async fn validation_registers_only_when_both_sources_are_empty() {
             let limits_length = 128;
             let ty = OneRttHeader::new(Default::default(), Default::default()).get_type();
             let mut writer_0 = bytes::BufMut::limit(&mut bytes, limits_length);
-            let result = path
-                .validation
-                .clone()
-                .poll_dump(&mut Context::from_waker(&waker), &mut PacketBuffer::new(&mut writer_0, limits_quota, &mut frames, ty, 0, 0));
+            let result = path.validation.clone().poll_dump(
+                &mut Context::from_waker(&waker),
+                &mut PacketBuffer::new((&mut writer_0, 0, 0), limits_quota, &mut frames, ty, 0),
+            );
             assert_eq!(result.is_pending(), !queued);
             if queued {
                 assert_eq!(result, Poll::Ready(if quota == 0 { 0 } else { 2 }));
@@ -194,9 +194,9 @@ async fn every_duplicate_challenge_is_packaged_as_a_response() {
     let limits_length = 128;
     let ty = OneRttHeader::new(Default::default(), Default::default()).get_type();
     let mut writer_1 = bytes::BufMut::limit(&mut bytes, limits_length);
-    let result = path
-        .validation
-        .clone()
-        .poll_dump(&mut Context::from_waker(Waker::noop()), &mut PacketBuffer::new(&mut writer_1, limits_quota, &mut frames, ty, 0, 0));
+    let result = path.validation.clone().poll_dump(
+        &mut Context::from_waker(Waker::noop()),
+        &mut PacketBuffer::new((&mut writer_1, 0, 0), limits_quota, &mut frames, ty, 0),
+    );
     assert_eq!(result, Poll::Ready(10));
 }

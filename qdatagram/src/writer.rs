@@ -232,7 +232,7 @@ mod tests {
                 let mut writer_0 = bytes::BufMut::limit(&mut bytes, limits_length);
                 let result = source.poll_dump(
                     &mut Context::from_waker(&waker),
-                    &mut PacketBuffer::new(&mut writer_0, limits_quota, &mut frames, ty, 0, 0),
+                    &mut PacketBuffer::new((&mut writer_0, 0, 0), limits_quota, &mut frames, ty, 0),
                 );
                 assert_eq!(result.is_pending(), !queued);
                 if queued {
@@ -350,11 +350,10 @@ mod tests {
             let mut frames = Vec::new();
             let mut writer_1 = bytes::BufMut::limit(&mut actual, limits_length);
             let mut buffer = PacketBuffer::new(
-                &mut writer_1,
+                (&mut writer_1, 0, 0),
                 limits_quota,
                 &mut frames,
                 OneRttHeader::new(Default::default(), Default::default()).get_type(),
-                0,
                 0,
             );
             assert!(

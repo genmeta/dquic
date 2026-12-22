@@ -50,8 +50,10 @@ fn ack_package_at(records: &ArcRcvdJournal, pn: u64, received: Instant) -> AckFr
     let ty = OneRttHeader::new(Default::default(), Default::default()).get_type();
     let mut writer_0 = bytes::BufMut::limit(&mut bytes, limits_length);
     assert!(matches!(
-        package
-            .poll_dump(&mut Context::from_waker(Waker::noop()), &mut PacketBuffer::new(&mut writer_0, limits_quota, &mut frames, ty, 0, 0)),
+        package.poll_dump(
+            &mut Context::from_waker(Waker::noop()),
+            &mut PacketBuffer::new((&mut writer_0, 0, 0), limits_quota, &mut frames, ty, 0)
+        ),
         Poll::Ready(1)
     ));
     let mut frames = FrameReader::new(bytes.freeze(), ty, 0);

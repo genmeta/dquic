@@ -43,11 +43,10 @@ fn packet_frames_with_capacity(
     let result = streams.poll_dump(
         &mut Context::from_waker(waker),
         &mut PacketBuffer::new(
-            &mut writer_0,
+            (&mut writer_0, 0, 0),
             limits_quota,
             &mut frames,
             OneRttHeader::new(Default::default(), Default::default()).get_type(),
-            0,
             0,
         ),
     );
@@ -483,11 +482,10 @@ async fn empty_collection_wakes_for_new_stream_and_cancels_stream_waiters() {
         source.poll_dump(
             &mut Context::from_waker(waker),
             &mut qbase::packet::PacketBuffer::new(
-                &mut writer_1,
+                (&mut writer_1, 0, 0),
                 limits_quota,
                 &mut frames,
                 OneRttHeader::new(Default::default(), Default::default()).get_type(),
-                0,
                 0,
             ),
         )
@@ -552,7 +550,9 @@ fn closed_collection_releases_cancelled_waiters() {
     use qbase::packet::{GetType, OneRttHeader, PacketBuffer};
     let ty = OneRttHeader::new(Default::default(), Default::default()).get_type();
     assert!(
-        streams.poll_dump(&mut Context::from_waker(&waker), &mut PacketBuffer::new(&mut buffer, 128, &mut frames, ty, 0, 0)).is_pending()
+        streams
+            .poll_dump(&mut Context::from_waker(&waker), &mut PacketBuffer::new((&mut buffer, 0, 0), 128, &mut frames, ty, 0))
+            .is_pending()
     );
 
     streams.on_error(&qbase::error::AppError::new(42u32.into(), "closed").into());
@@ -615,11 +615,10 @@ fn empty_stream_fin_is_effective_packet_content() {
     let mut frames = Vec::new();
     let mut writer_2 = bytes::BufMut::limit(&mut packet, limits_length);
     let mut buffer = qbase::packet::PacketBuffer::new(
-        &mut writer_2,
+        (&mut writer_2, 0, 0),
         limits_quota,
         &mut frames,
         qbase::packet::OneRttHeader::new(Default::default(), Default::default()).get_type(),
-        0,
         0,
     );
     assert!(matches!(streams.poll_dump(&mut cx, &mut buffer), Poll::Ready(n) if n > 0));

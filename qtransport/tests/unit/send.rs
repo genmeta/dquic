@@ -927,10 +927,8 @@ async fn mature_server_collects_its_three_spaces_and_one_rtt_close() {
     paths.progress.facts().on_handshake_done();
     paths.cid_registry.remote.upgrade();
     assert!(matches!(path.collect(&mut datagrams, &mut frames).now_or_never(), Some(Ok((1, _)))));
-    assert_eq!(pns_for(&datagrams, Epoch::Initial).count(), 1);
-    for slots in &mut datagrams {
-        slots.packets.retain(|meta| meta.epoch() != Epoch::Initial);
-    }
+    assert_eq!(metadata(&datagrams).map(|meta| meta.epoch()).collect::<Vec<_>>(), [Epoch::Initial, Epoch::Handshake]);
+    datagrams[0].packets.clear();
     // A path without an available CID must wait before collecting data. Retirement
     // must wake that wait even though the socket has never been polled.
     let waiting_path = crate::common::registered_path(
@@ -2066,7 +2064,7 @@ async fn deleting_a_removed_path_unregisters_its_late_waiters_and_preserves_its_
         let mut bytes = &mut storage[..];
         let mut frames = Vec::new();
         let packet_type = OneRttHeader::new(Default::default(), Default::default()).get_type();
-        let mut buffer = PacketBuffer::new(&mut bytes, 128, &mut frames, packet_type, 0, 0);
+        let mut buffer = PacketBuffer::new((&mut bytes, 0, 0), 128, &mut frames, packet_type, 0);
         let mut cx = Context::from_waker(waker);
         assert!(initial.crypto.outgoing().poll_dump(&mut cx, &mut buffer).is_pending());
         // Consume the initial CID announcements before subscribing to an empty queue.
@@ -2456,7 +2454,7 @@ async fn handshake_loss_requeues_only_the_reporting_path() {
             let mut buffer = bytes::BufMut::limit(&mut bytes, 64);
             let mut frames = Vec::new();
             let ty = LongHeaderBuilder::with_cid(Default::default(), Default::default()).initial(vec![]).get_type();
-            let mut packet = PacketBuffer::new(&mut buffer, 64, &mut frames, ty, 0, 0);
+            let mut packet = PacketBuffer::new((&mut buffer, 0, 0), 64, &mut frames, ty, 0);
             let _ = space.crypto.outgoing().poll_dump(&mut Context::from_waker(Waker::noop()), &mut packet);
             space.crypto.sender.swap_state(&mut state);
             maps.set_state(pathway, Epoch::Initial, state);
@@ -2489,7 +2487,7 @@ async fn handshake_loss_requeues_only_the_reporting_path() {
         let mut bytes = bytes::BufMut::limit(&mut bytes, 64);
         let mut frames = Vec::new();
         let ty = LongHeaderBuilder::with_cid(Default::default(), Default::default()).initial(vec![]).get_type();
-        let mut packet = PacketBuffer::new(&mut bytes, 64, &mut frames, ty, 0, 0);
+        let mut packet = PacketBuffer::new((&mut bytes, 0, 0), 64, &mut frames, ty, 0);
         assert!(space.crypto.outgoing().poll_dump(&mut Context::from_waker(Waker::noop()), &mut packet).is_pending());
         assert!(frames.is_empty());
         paths.retire_all();
@@ -2574,7 +2572,7 @@ async fn handshake_pto_retransmits_only_its_paths_crypto_before_and_after_select
                 let mut bytes = BytesMut::new();
                 let mut bytes = bytes::BufMut::limit(&mut bytes, 64);
                 let ty = LongHeaderBuilder::with_cid(Default::default(), Default::default()).initial(vec![]).get_type();
-                let mut packet = PacketBuffer::new(&mut bytes, 64, &mut frames, ty, 0, 0);
+                let mut packet = PacketBuffer::new((&mut bytes, 0, 0), 64, &mut frames, ty, 0);
                 assert!(
                     space.crypto().outgoing().poll_dump(&mut cx, &mut packet).is_pending(),
                     "another path's PTO must not rearm this copy"
@@ -2633,7 +2631,7 @@ async fn failed_burst_preparation_preserves_the_selected_paths_send_state() {
     let mut bytes = BytesMut::new();
     let mut bytes = bytes::BufMut::limit(&mut bytes, 64);
     let ty = LongHeaderBuilder::with_cid(Default::default(), Default::default()).initial(vec![]).get_type();
-    let mut packet = PacketBuffer::new(&mut bytes, 64, &mut frames, ty, 0, 0);
+    let mut packet = PacketBuffer::new((&mut bytes, 0, 0), 64, &mut frames, ty, 0);
     // Upgrade must retain the ClientHello requeued by the final PTO before the failed poll.
     assert!(matches!(space.crypto.outgoing().poll_dump(&mut cx, &mut packet), Poll::Ready(1)));
     assert!(matches!(frames.as_slice(), [GuaranteedFrame::Crypto(frame)] if frame.range() == (0..11)));

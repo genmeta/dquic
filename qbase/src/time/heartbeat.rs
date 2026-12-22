@@ -195,7 +195,7 @@ mod tests {
         let ty = OneRttHeader::new(Default::default(), Default::default()).get_type();
         let mut writer_0 = bytes::BufMut::limit(&mut bytes, limits_length);
         let result = heartbeat
-            .poll_dump(&mut Context::from_waker(waker), &mut PacketBuffer::new(&mut writer_0, limits_quota, &mut frames, ty, 0, 0));
+            .poll_dump(&mut Context::from_waker(waker), &mut PacketBuffer::new((&mut writer_0, 0, 0), limits_quota, &mut frames, ty, 0));
         if matches!(result, Poll::Ready(1)) {
             assert_eq!(&bytes[..], &[0x01]);
             assert!(frames.is_empty());

@@ -114,24 +114,24 @@ impl Spaces {
         dcid: ConnectionId,
         epoch: Epoch,
         datagram: &mut Cursor<&mut [u8]>,
-        packet_content: PacketContent,
+        content: PacketContent,
         min_size: usize,
         frames: &mut Vec<GuaranteedFrame>,
         sources: &mut [&mut dyn for<'b> Package<&'b mut [u8]>],
     ) -> (usize, SmallVec<[Metadata; 1]>) {
         match self.0.get(epoch as u64) {
             None if epoch == Epoch::Data => (0, SmallVec::new()),
-            None => self.poll_dump_at(cx, cc, dcid, epoch.next(), datagram, packet_content, min_size, frames, sources),
+            None => self.poll_dump_at(cx, cc, dcid, epoch.next(), datagram, content, min_size, frames, sources),
             Some(space) => {
                 let start = frames.len();
                 let offset = datagram.position() as usize;
-                let (packet, mut pktlen) = match space.poll_dump(cx, cc, dcid, datagram, packet_content, frames, sources) {
+                let (packet, mut pktlen) = match space.poll_dump(cx, cc, dcid, datagram, content, frames, sources) {
                     Poll::Ready(result) => result,
                     Poll::Pending => (None, 0),
                 };
                 match packet {
                     None if epoch == Epoch::Data => (0, SmallVec::new()),
-                    None => self.poll_dump_at(cx, cc, dcid, epoch.next(), datagram, packet_content, min_size, frames, sources),
+                    None => self.poll_dump_at(cx, cc, dcid, epoch.next(), datagram, content, min_size, frames, sources),
                     Some(mut packet) => {
                         // RFC 9000 §14.1 only requires servers to pad ack-eliciting Initials.
                         let min_size = if epoch == Epoch::Initial && (cc.role() == Role::Client || packet.meta.content.is_ack_eliciting()) {
@@ -143,7 +143,7 @@ impl Spaces {
                         let (n, mut packets) = if epoch == Epoch::Data {
                             (0, SmallVec::new())
                         } else {
-                            self.poll_dump_at(cx, cc, dcid, epoch.next(), datagram, packet_content, remaining, frames, sources)
+                            self.poll_dump_at(cx, cc, dcid, epoch.next(), datagram, content, remaining, frames, sources)
                         };
                         if n == 0 {
                             pktlen += packet.padding(&mut datagram.get_mut()[offset..], remaining);

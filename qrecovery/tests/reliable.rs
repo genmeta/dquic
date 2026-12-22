@@ -31,7 +31,7 @@ fn reliable_notifications_require_a_new_pending_poll() {
     let mut frames = Vec::new();
     let ty = OneRttHeader::new(Default::default(), Default::default()).get_type();
     let mut writer = bytes::BufMut::limit(&mut bytes, 4);
-    let mut buffer = PacketBuffer::new(&mut writer, 4, &mut frames, ty, 0, 0);
+    let mut buffer = PacketBuffer::new((&mut writer, 0, 0), 4, &mut frames, ty, 0);
     let mut cx = Context::from_waker(&waker);
     assert!(queue.poll_dump(&mut cx, &mut buffer).is_pending());
     queue.send_frame([HandshakeDoneFrame]);
@@ -53,7 +53,7 @@ fn empty_frame_batches_do_not_wake_registered_senders() {
     let mut frames = Vec::new();
     let ty = OneRttHeader::new(Default::default(), Default::default()).get_type();
     let mut writer = bytes::BufMut::limit(&mut bytes, 2);
-    let mut buffer = PacketBuffer::new(&mut writer, 2, &mut frames, ty, 0, 0);
+    let mut buffer = PacketBuffer::new((&mut writer, 0, 0), 2, &mut frames, ty, 0);
     assert!(queue.poll_dump(&mut cx, &mut buffer).is_pending());
 
     queue.send_frame(std::iter::empty::<HandshakeDoneFrame>());
@@ -79,7 +79,7 @@ fn only_pending_polls_register_waiters() {
         let limits_length = 1;
         let ty = OneRttHeader::new(Default::default(), Default::default()).get_type();
         let mut writer_0 = bytes::BufMut::limit(&mut bytes, limits_length);
-        let mut buffer = PacketBuffer::new(&mut writer_0, limits_quota, &mut frames, ty, 0, 0);
+        let mut buffer = PacketBuffer::new((&mut writer_0, 0, 0), limits_quota, &mut frames, ty, 0);
         let result = queue.poll_dump(&mut Context::from_waker(&waker), &mut buffer);
         assert_eq!(result, expected);
         queue.send_frame([HandshakeDoneFrame]);
@@ -99,11 +99,10 @@ fn reliable_queue_preserves_content_when_only_some_frames_fit() {
         let limits_length = 1;
         let mut writer_1 = bytes::BufMut::limit(&mut bytes, limits_length);
         let mut buffer = PacketBuffer::new(
-            &mut writer_1,
+            (&mut writer_1, 0, 0),
             limits_quota,
             &mut frames,
             OneRttHeader::new(Default::default(), Default::default()).get_type(),
-            0,
             0,
         );
         assert!(matches!(queue.poll_dump(&mut cx, &mut buffer), Poll::Ready(1)));
@@ -116,7 +115,7 @@ fn reliable_queue_preserves_content_when_only_some_frames_fit() {
     let limits_length = 1;
     let ty = OneRttHeader::new(Default::default(), Default::default()).get_type();
     let mut writer_2 = bytes::BufMut::limit(&mut bytes, limits_length);
-    let mut buffer = PacketBuffer::new(&mut writer_2, limits_quota, &mut frames, ty, 0, 0);
+    let mut buffer = PacketBuffer::new((&mut writer_2, 0, 0), limits_quota, &mut frames, ty, 0);
     assert!(queue.poll_dump(&mut cx, &mut buffer).is_pending());
     assert!(bytes.is_empty());
     assert!(frames.is_empty());
@@ -133,14 +132,14 @@ fn concrete_frame_queue_keeps_a_blocked_frame_and_reports_empty() {
     let limits_length = 1;
     {
         let mut writer_3 = bytes::BufMut::limit(&mut bytes, limits_length);
-        let mut buffer = PacketBuffer::new(&mut writer_3, limits_quota, &mut frames, ty, 0, 0);
+        let mut buffer = PacketBuffer::new((&mut writer_3, 0, 0), limits_quota, &mut frames, ty, 0);
         assert!(matches!(queue.poll_dump(&mut cx, &mut buffer), Poll::Ready(0)));
     }
     assert!(bytes.is_empty());
     assert!(frames.is_empty());
     limits_quota = 1;
     let mut writer_4 = bytes::BufMut::limit(&mut bytes, limits_length);
-    let mut buffer = PacketBuffer::new(&mut writer_4, limits_quota, &mut frames, ty, 0, 0);
+    let mut buffer = PacketBuffer::new((&mut writer_4, 0, 0), limits_quota, &mut frames, ty, 0);
     assert!(matches!(queue.poll_dump(&mut cx, &mut buffer), Poll::Ready(1)));
     assert!(queue.poll_dump(&mut cx, &mut buffer).is_pending());
     assert_eq!(buffer.meta.nframes, 1);

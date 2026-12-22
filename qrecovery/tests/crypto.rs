@@ -60,7 +60,7 @@ mod tests {
             let limits_quota = 64;
             let written = self.0.len();
             let mut frames = Vec::new();
-            let mut buffer = PacketBuffer::new(self, limits_quota, &mut frames, Type::Long(Long::V1(Ver1::INITIAL)), written, 0);
+            let mut buffer = PacketBuffer::new((self, 0, written), limits_quota, &mut frames, Type::Long(Long::V1(Ver1::INITIAL)), 0);
             match source.poll_dump(&mut Context::from_waker(Waker::noop()), &mut buffer) {
                 std::task::Poll::Ready(n) if n > 0 => Ok(n),
                 _ => Err(()),
@@ -353,7 +353,7 @@ mod tests {
                 r#type::long::{Type as Long, Ver1},
             },
         };
-        use qrecovery::crypto::CryptoStreamOutgoing;
+        use qrecovery::crypto::CryptoOutgoing;
 
         let window = if cfg!(target_os = "espidf") {
             16 * 1024
@@ -369,11 +369,11 @@ mod tests {
         let mut cx = Context::from_waker(&waker);
 
         assert!(matches!(Pin::new(&mut writer).poll_write(&mut cx, &data), Poll::Ready(Ok(n)) if n == window));
-        let next_frame = |outgoing: &mut CryptoStreamOutgoing| {
+        let next_frame = |outgoing: &mut CryptoOutgoing| {
             let mut bytes = [0; 64];
             let mut payload = bytes.as_mut_slice();
             let mut frames = Vec::new();
-            let mut buffer = PacketBuffer::new(&mut payload, 64, &mut frames, Type::Long(Long::V1(Ver1::INITIAL)), 0, 0);
+            let mut buffer = PacketBuffer::new((&mut payload, 0, 0), 64, &mut frames, Type::Long(Long::V1(Ver1::INITIAL)), 0);
             assert_eq!(outgoing.poll_dump(&mut Context::from_waker(Waker::noop()), &mut buffer), Poll::Ready(1));
             let [GuaranteedFrame::Crypto(frame)] = frames.as_slice() else {
                 panic!("expected one CRYPTO frame")
@@ -453,7 +453,7 @@ mod poll_tests {
     ) -> Vec<(u64, Bytes)> {
         let mut bytes = BytesMut::new().limit(64);
         let mut frames = Vec::new();
-        let mut buffer = PacketBuffer::new(&mut bytes, credit, &mut frames, ty, 0, 0);
+        let mut buffer = PacketBuffer::new((&mut bytes, 0, 0), credit, &mut frames, ty, 0);
         let mut cx = Context::from_waker(Waker::noop());
         let _ = buffer.assemble(&mut cx, PacketContent::EffectivePayload, &mut [&mut prefix, &mut stream.outgoing()]);
         FrameReader::new(bytes.into_inner().freeze(), ty, 3)
@@ -524,7 +524,7 @@ mod poll_tests {
             let limits_quota = 100;
             let limits_length = 100;
             let mut writer_0 = bytes::BufMut::limit(&mut bytes, limits_length);
-            let mut buffer = PacketBuffer::new(&mut writer_0, limits_quota, &mut frames, ty, 0, 0);
+            let mut buffer = PacketBuffer::new((&mut writer_0, 0, 0), limits_quota, &mut frames, ty, 0);
             if pass == 2 {
                 facts.quit_mp_replaying();
             }
