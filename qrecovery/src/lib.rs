@@ -3,7 +3,7 @@
 //! The structures in this crate dont have the ability to send or receive frames directly, but they
 //! provide interfaces to generate frames and write them into buffers, handle received frames, and
 //! handle frame acknowledgment and loss. This is what [`Incoming`], [`Outgoing`], [`DataStreams`],
-//! [`CryptoStreamIncoming`], [`CryptoStreamOutgoing`] and [`CryptoStream`] do.
+//! [`CryptoStreamIncoming`], [`CryptoOutgoing`] and [`CryptoStream`] do.
 //!
 //! The [`reliable`] module of this crate provids the records for sent and received packets, and a
 //! reliable frame queue to ensure that the frames in it will be sent to the peer and confirmed.
@@ -25,7 +25,7 @@
 //! [`Outgoing`]: crate::send::Outgoing
 //! [`DataStreams`]: crate::streams::DataStreams
 //! [`CryptoStreamIncoming`]: crate::crypto::CryptoStreamIncoming
-//! [`CryptoStreamOutgoing`]: crate::crypto::CryptoStreamOutgoing
+//! [`CryptoOutgoing`]: crate::crypto::CryptoOutgoing
 //! [`CryptoStream`]: crate::crypto::CryptoStream
 pub mod crypto;
 pub mod journal;

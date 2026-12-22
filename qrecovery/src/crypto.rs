@@ -409,7 +409,7 @@ impl CryptoStream {
         Self { sender: ArcSender::new(epoch, facts, shared_state), recver: recv::create() }
     }
 
-    /// Create a [`CryptoStreamWriter`] which belong to this crypto stream.
+    /// Create a [`CryptoWriter`] for writing TLS handshake data to this stream.
     pub fn writer(&self) -> CryptoWriter {
         CryptoWriter(self.sender.clone())
     }
@@ -419,7 +419,7 @@ impl CryptoStream {
         CryptoStreamReader(self.recver.clone())
     }
 
-    /// Create a [`CryptoStreamOutgoing`] which belong to this crypto stream.
+    /// Create a [`CryptoOutgoing`] handle for packaging CRYPTO frames from this stream.
     pub fn outgoing(&self) -> CryptoOutgoing {
         CryptoOutgoing(self.sender.clone())
     }
