@@ -12,12 +12,15 @@ use qbase::{
 use qcongestion::Transport as _;
 use qprotocol::QuicProtocol;
 use smallvec::SmallVec;
+use tokio::time::Instant;
 
 use super::{Path, Paths};
 use crate::space::{DataSpace, Recover};
 
+const BACKLOG_THRESHOLD: usize = 1 << 20;
+
 impl Paths {
-    pub(crate) fn schedule(&self) {
+    pub(crate) fn schedule(&self, backlog_since: &mut Option<Instant>) {
         if !self.progress.facts().is_handshake_done() {
             return;
         }
@@ -57,26 +60,30 @@ impl Paths {
             (path.priority(), !active, stats.smoothed_rtt.unwrap_or(Duration::MAX), path.pathway)
         });
 
+        // Count sustained application backlog even while a standby is still validating.
+        let pending = self.metrics.pending_bytes();
+        if !healthy || pending <= BACKLOG_THRESHOLD {
+            *backlog_since = None;
+        } else {
+            backlog_since.get_or_insert_with(Instant::now);
+        }
+
         let mut count = ready.len();
         if count > 1 {
             count = ready.iter().filter(|(_, _, active)| *active).count().max(1);
-            let pending = self.metrics.pending_bytes();
-            let capacity = ready[..count - 1].iter().fold(0usize, |sum, (_, stats, _)| sum.saturating_add(stats.congestion_window));
-            let expand = capacity.saturating_add(ready[count - 1].1.congestion_window).saturating_mul(2);
-            // Only inspect streams when the amount of sendable data can change the decision.
-            if healthy && (count > 1 || pending > expand) {
-                let limit = if count < ready.len() {
-                    expand
-                } else {
-                    capacity
-                };
-                let sendable = data.streams.sendable_bytes_up_to(pending.min(limit.saturating_add(1)));
+            let expand = count < ready.len() && backlog_since.is_some_and(|since| since.elapsed() >= ready[0].0.cc.pto_base(Epoch::Data));
+            if healthy && (count > 1 || expand) {
+                let capacity = ready[..count - 1]
+                    .iter()
+                    .fold(0usize, |sum, (_, stats, _)| sum.saturating_add(stats.congestion_window.saturating_sub(stats.bytes_in_flight)));
+                let sendable = data.streams.sendable_bytes_up_to(pending.min(capacity.saturating_add(1)));
                 if sendable == 0 {
                     count = 1;
-                } else if count < ready.len() && sendable > expand {
-                    count += 1;
                 } else if sendable <= capacity {
                     count -= 1;
+                } else if expand {
+                    count += 1;
+                    *backlog_since = Some(Instant::now());
                 }
             }
         }

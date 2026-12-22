@@ -74,18 +74,18 @@ async fn schedule_ranks_ready_paths_by_remote_scope_directness_and_next_hop_fami
     for path in &candidates {
         path.validation.grant().unwrap();
     }
-    paths.schedule();
+    paths.schedule(&mut None);
     assert!(slow.is_active(), "unassigned CID slots cannot take over");
     for seq in 1..=candidates.len() {
         issue_cid(&paths, seq as u32);
     }
     for best in candidates {
-        paths.schedule();
+        paths.schedule(&mut None);
         assert!(best.is_active(), "expected {:?}", best.pathway);
         assert_eq!(paths.entries.lock().unwrap().values().filter(|path| path.is_active()).count(), 1);
         paths.del_path(&best);
     }
-    paths.schedule();
+    paths.schedule(&mut None);
     assert!(slow.is_active());
     paths.retire_all();
     for endpoint in [local, relay, bound] {
@@ -94,14 +94,15 @@ async fn schedule_ranks_ready_paths_by_remote_scope_directness_and_next_hop_fami
 }
 
 #[tokio::test(start_paused = true)]
-async fn schedule_scales_one_path_at_a_time_using_sendable_stream_bytes() {
+async fn schedule_adds_one_path_per_base_pto_of_sustained_backlog() {
+    use qcongestion::{MSS, Transport as _};
     use qtransport::CancelStream;
-    use tokio::io::AsyncWriteExt;
+    use tokio::{io::AsyncWriteExt, time::advance};
 
     let (paths, data) = super::send::data_spaces(Role::Server, Duration::ZERO);
     let (socket, local) = local_socket();
     let [a, b, c] = [30002, 30003, 30004].map(|port| registered(&paths, Pathway::new(local, pathway(port).remote())));
-    paths.schedule();
+    paths.schedule(&mut None);
     assert!(a.is_active() && b.is_active() && c.is_active());
     paths.progress.on_path_selected(&paths, &a);
     super::install_data(&paths, &data);
@@ -110,30 +111,60 @@ async fn schedule_scales_one_path_at_a_time_using_sendable_stream_bytes() {
     b.validation.grant().unwrap();
     c.validation.grant().unwrap();
     super::confirm_handshake(&paths);
+    let pto = a.cc.pto_base(Epoch::Data);
     let window = a.cc.lock().path_stats().congestion_window;
-    let check = |expected| {
-        paths.schedule();
+    let mut backlog_since = None;
+    let mut check = |expected| {
+        paths.schedule(&mut backlog_since);
         assert_eq!([&a, &b, &c].map(|path| path.is_active()), expected);
     };
     check([true, false, false]);
     let streams = &data.spaces.data.streams;
+    let (_, mut burst) = streams.open_uni().await.unwrap().unwrap();
+    burst.write_all(&vec![0; 64 * 1024]).await.unwrap();
+    check([true, false, false]);
+    advance(pto).await;
+    check([true, false, false]);
+    burst.cancel(0);
+
     let (_, mut small) = streams.open_uni().await.unwrap().unwrap();
     small.write_all(&vec![0; window]).await.unwrap();
     let (_, mut medium) = streams.open_uni().await.unwrap().unwrap();
     medium.write_all(&vec![0; window]).await.unwrap();
     check([true, false, false]);
     let (_, mut large) = streams.open_uni().await.unwrap().unwrap();
-    large.write_all(&vec![0; 2 * window + 1]).await.unwrap();
+    large.write_all(&vec![0; (1 << 20) - 2 * window]).await.unwrap();
+    check([true, false, false]);
+    advance(pto).await;
+    check([true, false, false]);
+
+    let (_, mut extra) = streams.open_uni().await.unwrap().unwrap();
+    extra.write_all(&[1]).await.unwrap();
+    check([true, false, false]);
+    advance(pto / 2).await;
+    extra.cancel(0);
+    check([true, false, false]);
+    large.write_all(&[1]).await.unwrap();
+    check([true, false, false]);
+    advance(pto - Duration::from_millis(1)).await;
+    check([true, false, false]);
+    advance(Duration::from_millis(1)).await;
     check([true, true, false]);
+    check([true, true, false]);
+    advance(pto).await;
     check([true, true, true]);
     check([true, true, true]);
     large.cancel(0);
-    check([true, true, false]);
-    check([true, true, false]);
+    // A and B have two windows of work left, but B's window is partly occupied.
+    b.cc.on_pkt_sent(Epoch::Data, 0, true, MSS, true, None);
+    check([true, true, true]);
     medium.cancel(0);
+    check([true, true, false]);
     check([true, false, false]);
     small.cancel(0);
-    paths.metrics.add_pending(5 * window);
+    paths.metrics.add_pending((1 << 20) + 1);
+    check([true, false, false]);
+    advance(pto).await;
     check([true, false, false]);
     paths.retire_all();
     QuicProtocol::global().unregister(local, &socket);
@@ -152,21 +183,21 @@ async fn schedule_yields_on_pto_but_keeps_a_sender_until_its_socket_is_removed()
     super::confirm_handshake(&paths);
     let b = registered(&paths, Pathway::new(other, "8.8.8.8:443".parse().unwrap()));
     issue_cid(&paths, 1);
-    paths.schedule();
+    paths.schedule(&mut None);
     a.cc.on_pkt_sent(Epoch::Data, 0, true, MSS, true, None);
     tokio::time::advance(a.cc.pto_base(Epoch::Data)).await;
-    paths.schedule();
+    paths.schedule(&mut None);
     assert!(a.is_active() && !b.is_active(), "unvalidated alternative");
     b.validation.grant().unwrap();
-    paths.schedule();
+    paths.schedule(&mut None);
     assert!(!a.is_active() && b.is_active());
     assert_eq!(a.cc.lock().path_stats().bytes_in_flight, MSS);
     b.cc.on_pkt_sent(Epoch::Data, 1, true, MSS, true, None);
     tokio::time::advance(b.cc.pto_base(Epoch::Data)).await;
-    paths.schedule();
+    paths.schedule(&mut None);
     assert!(b.is_active(), "all paths are probing");
     QuicProtocol::global().unregister(local, &first);
-    paths.schedule();
+    paths.schedule(&mut None);
     assert!(a.validation.is_cancelled(), "a standby sender may never poll UDP again");
     a.enable();
     assert!(!a.is_active(), "a stale scheduling decision cannot reopen a closed path");
@@ -190,7 +221,7 @@ async fn exempt_client_path_probes_once_and_needs_delivery_before_taking_over() 
     let candidate = registered(&paths, Pathway::new(local, pathway(30002).remote()));
     candidate.validation.exempt().unwrap();
     issue_cid(&paths, 1);
-    paths.schedule();
+    paths.schedule(&mut None);
     assert!(main.is_active() && !candidate.is_active());
     let mut datagrams = [Datagram::default(), Datagram::default()];
     let mut frames = Vec::new();
@@ -201,12 +232,12 @@ async fn exempt_client_path_probes_once_and_needs_delivery_before_taking_over() 
     data.spaces.data.on_sent(meta.pn, true, Duration::from_secs(3));
     candidate.on_sent(&mut candidate.cc.lock(), [None, None, Some(meta)]);
     candidate.refresh(&mut datagrams, &mut frames);
-    paths.schedule();
+    paths.schedule(&mut None);
     assert!(candidate.collect(&mut datagrams, &mut frames).now_or_never().is_none());
     assert!(main.is_active() && !candidate.is_active());
     let ack = AckFrame::new(meta.pn.try_into().unwrap(), 0u32.into(), 0u32.into(), vec![], None);
     paths.on_data_ack(&main, &data.spaces.data, ack, Instant::now()).unwrap();
-    paths.schedule();
+    paths.schedule(&mut None);
     assert!(!main.is_active() && candidate.is_active());
     paths.retire_all();
     QuicProtocol::global().unregister(local, &socket);
