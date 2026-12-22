@@ -7,7 +7,7 @@ use qbase::{
     error::ErrorKind,
     frame::{AckFrame, io::WriteFrame},
     net::route::Link,
-    packet::{DataHeader, Packet, PacketReader},
+    packet::{DataHeader, Packet, PacketContent, PacketReader},
     token::{ArcTokenRegistry, handy::NoopTokenRegistry},
 };
 use qcongestion::{MSS, Transport as _};
@@ -73,7 +73,7 @@ fn record_sent(data: &DataSpace, path: &Path) -> u64 {
     let pn = data.next_pn().0;
     let mut cc = path.cc.lock();
     data.on_sent(pn, true, Duration::from_secs(3));
-    cc.on_pkt_sent(Epoch::Data, pn, true, MSS, true, None);
+    cc.on_pkt_sent(Epoch::Data, pn, PacketContent::EffectivePayload, MSS, true, None);
     pn
 }
 
@@ -118,7 +118,7 @@ async fn data_ack_distinguishes_a_replacement_at_the_same_address() {
     assert_eq!(replacement.cc.pto_base(Epoch::Data), base);
     tokio::time::advance(base).await;
     replacement.cc.do_tick().unwrap();
-    assert_eq!(replacement.cc.need_send_ack_eliciting(Epoch::Data), 0);
+    assert_eq!(replacement.cc.need_probe(Epoch::Data), 0);
     paths.retire_all();
 }
 
@@ -137,7 +137,7 @@ async fn invalid_data_ack_cannot_credit_any_path() {
     tokio::time::advance(a.cc.get_pto(Epoch::Data)).await;
     for path in [&a, &b] {
         path.cc.do_tick().unwrap();
-        assert_eq!(path.cc.need_send_ack_eliciting(Epoch::Data), 1);
+        assert_eq!(path.cc.need_probe(Epoch::Data), 1);
     }
     paths.retire_all();
 }
@@ -164,14 +164,14 @@ async fn cross_path_data_ack_waits_for_the_sending_paths_commit() {
             std::thread::yield_now();
         }
         data.on_sent(pending, true, Duration::from_secs(3));
-        cc.on_pkt_sent(Epoch::Data, pending, true, MSS, true, None);
+        cc.on_pkt_sent(Epoch::Data, pending, PacketContent::EffectivePayload, MSS, true, None);
         drop(cc);
         worker.join().unwrap().unwrap();
     });
     assert!(data.sent_journal.lock_guard().packet(pending).is_none());
     tokio::time::advance(a.cc.get_pto(Epoch::Data)).await;
     a.cc.do_tick().unwrap();
-    assert_eq!(a.cc.need_send_ack_eliciting(Epoch::Data), 0);
+    assert_eq!(a.cc.need_probe(Epoch::Data), 0);
     paths.retire_all();
 }
 
@@ -200,7 +200,7 @@ async fn data_ack_reaches_every_sending_path_but_samples_only_the_return_path() 
     tokio::time::advance(base).await;
     for path in [&a, &b, &c] {
         path.cc.do_tick().unwrap();
-        assert_eq!(path.cc.need_send_ack_eliciting(Epoch::Data), 0, "spurious PTO on {:?}", path.pathway);
+        assert_eq!(path.cc.need_probe(Epoch::Data), 0, "spurious PTO on {:?}", path.pathway);
     }
     paths.retire_all();
 }

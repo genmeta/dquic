@@ -584,8 +584,8 @@ async fn datagram_windows_bound_payload_and_cc_keeps_ack_progress() {
         assert_eq!(sender.spaces.data.streams.fresh_bytes(), fresh);
     }
 
-    cc.on_pkt_sent(Epoch::Data, 0, true, cc.send_quota(), true, None);
-    assert_eq!(cc.send_quota(), 0);
+    cc.on_pkt_sent(Epoch::Data, 0, PacketContent::EffectivePayload, cc.burst_budget(), true, None);
+    assert_eq!(cc.burst_budget(), 0);
     let fresh = sender.spaces.data.streams.fresh_bytes();
     let mut ack = Some(AckFrame::new(0u32.into(), 0u32.into(), 0u32.into(), vec![], None));
     let (size, packets) = spaces.poll_dump(

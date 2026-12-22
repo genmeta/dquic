@@ -134,7 +134,7 @@ async fn initial_receiver_picks_up_peer_ack_delay_exponent_between_packets() {
         space.sent_journal.on_sealed(pn, None, 1200, Metadata::new(header().get_type()), []);
         space.on_sent(pn, true, Duration::from_secs(3));
         for p in [&path, &reference] {
-            p.cc.on_pkt_sent(Epoch::Initial, pn, true, 1200, true, None);
+            p.cc.on_pkt_sent(Epoch::Initial, pn, PacketContent::EffectivePayload, 1200, true, None);
         }
         tokio::time::advance(Duration::from_millis(elapsed_ms)).await;
         let ack = |delay: u32| AckFrame::new(pn.try_into().unwrap(), delay.into(), 0u32.into(), vec![], None);

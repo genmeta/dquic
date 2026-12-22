@@ -78,7 +78,7 @@ impl ArcSpaces {
         sources: &mut [&mut dyn for<'b> Package<&'b mut [u8]>],
     ) -> (usize, SmallVec<[Metadata; 1]>) {
         let spaces = self.0.read().unwrap();
-        let quota = cc.send_quota();
+        let quota = cc.burst_budget();
         // A sub-MTU remainder must not truncate a probe deferred from an earlier datagram.
         let length = if quota == 0 || (quota < MSS && cc.has_probe_quota()) {
             bytes.len()

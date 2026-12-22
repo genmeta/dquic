@@ -15,7 +15,7 @@ use qbase::{
     frame::{PathChallengeFrame, io::ReceiveFrame},
     handshake::HandshakeFacts,
     net::{addr::EndpointAddr, route::Pathway},
-    packet::{GetType, OneRttHeader, Package, PacketBuffer},
+    packet::{GetType, OneRttHeader, Package, PacketBuffer, PacketContent},
     role::Role,
     time::heartbeat::ArcHeartbeat,
     util::{ArcIndexDeque, IndexDeque},
@@ -77,15 +77,15 @@ async fn handshake_events_stop_early_epoch_pto() {
     path.validation.exempt().unwrap();
     handshake.install_handshake_key();
     for epoch in [Epoch::Initial, Epoch::Handshake] {
-        path.cc.on_pkt_sent(epoch, 0, true, 1200, true, None);
+        path.cc.on_pkt_sent(epoch, 0, PacketContent::EffectivePayload, 1200, true, None);
     }
     handshake.on_handshake_sent();
     handshake.on_handshake_done();
     for _ in 0..8 {
         tokio::time::advance(Duration::from_secs(1)).await;
         path.cc.do_tick().unwrap();
-        assert_eq!(path.cc.need_send_ack_eliciting(Epoch::Initial), 0);
-        assert_eq!(path.cc.need_send_ack_eliciting(Epoch::Handshake), 0);
+        assert_eq!(path.cc.need_probe(Epoch::Initial), 0);
+        assert_eq!(path.cc.need_probe(Epoch::Handshake), 0);
     }
 }
 
@@ -109,7 +109,7 @@ async fn repeatedly_polling_unlimited_credit_does_not_postpone_handshake_pto() {
         assert!(matches!(path.validation.poll_credit(&mut Context::from_waker(Waker::noop())), Poll::Ready(Ok(None))));
         path.cc.do_tick().unwrap();
     }
-    assert!(path.cc.need_send_ack_eliciting(Epoch::Initial) > 0);
+    assert!(path.cc.need_probe(Epoch::Initial) > 0);
 }
 
 #[tokio::test(start_paused = true)]

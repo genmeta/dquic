@@ -14,7 +14,7 @@ use qbase::{
     error::{ErrorKind, QuicError},
     frame::{Frame, FrameReader, GuaranteedFrame},
     net::{addr::EndpointAddr, route::Pathway},
-    packet::{DataHeader, LongHeaderBuilder, Packet as ParsedPacket, PacketReader, assemble::Metadata, long},
+    packet::{DataHeader, LongHeaderBuilder, Packet as ParsedPacket, PacketContent, PacketReader, assemble::Metadata, long},
     param::ParameterId,
     role::Role,
     time::heartbeat::ArcHeartbeat,
@@ -31,10 +31,7 @@ use crate::{
 
 #[tokio::test(start_paused = true)]
 async fn inactive_paths_keep_acks_and_heartbeats_without_consuming_payload() {
-    use qbase::{
-        frame::{MaxDataFrame, PathChallengeFrame, io::SendFrame},
-        packet::PacketContent,
-    };
+    use qbase::frame::{MaxDataFrame, PathChallengeFrame, io::SendFrame};
 
     for epoch in Epoch::EPOCHS {
         let (paths, data) = data_spaces(Role::Server, Duration::from_secs(60));
@@ -68,7 +65,7 @@ async fn inactive_paths_keep_acks_and_heartbeats_without_consuming_payload() {
         path.validation.challenge(PathChallengeFrame::from_slice(&[7; 8])).unwrap();
         for pn in [41, 42] {
             space.rcvd_journal().on_rcvd_pn(pn, true, Duration::from_secs(1));
-            path.cc.on_pkt_rcvd_at(epoch, pn, true, tokio::time::Instant::now());
+            path.cc.on_pkt_rcvd_at(epoch, pn, PacketContent::EffectivePayload, tokio::time::Instant::now());
         }
         let mut datagrams = [Datagram::default()];
         let mut frames = Vec::new();
@@ -82,7 +79,7 @@ async fn inactive_paths_keep_acks_and_heartbeats_without_consuming_payload() {
         assert_eq!(data.spaces.data.streams.fresh_bytes(), b"queued stream".len());
         datagrams[0].packets.retain(|meta| meta.epoch() != epoch);
         space.on_sent(meta.pn, false, Duration::from_secs(3));
-        path.cc.on_pkt_sent(epoch, meta.pn, false, meta.pktlen, false, Some(42));
+        path.cc.on_pkt_sent(epoch, meta.pn, meta.content, meta.pktlen, false, Some(42));
         path.refresh(&mut datagrams, &mut frames);
         path.heartbeat.on_rcvd_at(PacketContent::EffectivePayload, tokio::time::Instant::now()).unwrap();
         tokio::time::advance(Duration::from_secs(20)).await;
@@ -191,7 +188,7 @@ async fn retired_initial_is_discarded_before_polling_an_expired_pto() {
     );
     path.validation.exempt().unwrap();
     paths.progress.on_path_selected(&paths, &path);
-    path.cc.on_pkt_sent(Epoch::Initial, 0, true, 1200, true, None);
+    path.cc.on_pkt_sent(Epoch::Initial, 0, PacketContent::EffectivePayload, 1200, true, None);
     tokio::time::advance(Duration::from_secs(10)).await;
     paths.progress.on_handshake_sent();
     assert_eq!(crate::common::space_epochs(&paths.spaces)[0], Epoch::Handshake);
@@ -199,12 +196,12 @@ async fn retired_initial_is_discarded_before_polling_an_expired_pto() {
     let mut datagrams = std::array::from_fn::<_, 8, _>(|_| Datagram::default());
     let mut frames = Vec::new();
     assert!(poll_collect(&path, &mut datagrams, &mut frames, &mut Context::from_waker(Waker::noop())).is_pending());
-    assert_eq!(path.cc.need_send_ack_eliciting(Epoch::Initial), 0);
+    assert_eq!(path.cc.need_probe(Epoch::Initial), 0);
     // While waiting for HANDSHAKE_DONE, an anti-deadlock probe must use live Handshake keys.
     tokio::time::advance(path.cc.pto_base(Epoch::Handshake)).await;
     path.cc.do_tick().unwrap();
-    assert_eq!(path.cc.need_send_ack_eliciting(Epoch::Initial), 0);
-    assert_eq!(path.cc.need_send_ack_eliciting(Epoch::Handshake), 1);
+    assert_eq!(path.cc.need_probe(Epoch::Initial), 0);
+    assert_eq!(path.cc.need_probe(Epoch::Handshake), 1);
     assert!(matches!(poll_collect(&path, &mut datagrams, &mut frames, &mut Context::from_waker(Waker::noop())), Poll::Ready(Ok(1))));
     assert_eq!(pns_for(&datagrams, Epoch::Handshake).count(), 1);
 }
@@ -252,8 +249,8 @@ async fn collector_mixes_spaces_and_selected_crypto_advances() {
     path.validation.exempt().unwrap();
     paths.progress.on_path_selected(&paths, &path);
 
-    path.cc.on_pkt_rcvd_at(Epoch::Initial, 3, true, tokio::time::Instant::now());
-    path.cc.on_pkt_rcvd_at(Epoch::Handshake, 7, true, tokio::time::Instant::now());
+    path.cc.on_pkt_rcvd_at(Epoch::Initial, 3, PacketContent::EffectivePayload, tokio::time::Instant::now());
+    path.cc.on_pkt_rcvd_at(Epoch::Handshake, 7, PacketContent::EffectivePayload, tokio::time::Instant::now());
     let mut datagrams = std::array::from_fn::<_, 8, _>(|_| Datagram::default());
     let mut frames = Vec::new();
     let (count, _) = path.collect(&mut datagrams, &mut frames).now_or_never().unwrap().unwrap();
@@ -737,7 +734,7 @@ async fn existing_path_recovers_newly_installed_spaces() {
             assert_eq!(pns_for(&datagrams, epoch).count(), 1);
             let (index, pn) = pns_for(&datagrams, epoch).next().unwrap();
             journal.on_sent(pn, true, Duration::from_secs(3));
-            path.cc.on_pkt_sent(epoch, pn, true, datagrams[index].bytes.len(), true, None);
+            path.cc.on_pkt_sent(epoch, pn, PacketContent::EffectivePayload, datagrams[index].bytes.len(), true, None);
             sent.push(pn);
             for entries in &mut datagrams {
                 entries.packets.clear();
@@ -991,8 +988,6 @@ async fn mature_server_collects_its_three_spaces_and_one_rtt_close() {
 async fn heartbeat_wakes_the_collector_and_supplies_ping_only_after_confirmation() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use qbase::packet::PacketContent;
-
     struct Counter(AtomicUsize);
     impl std::task::Wake for Counter {
         fn wake(self: Arc<Self>) {
@@ -1193,9 +1188,9 @@ async fn amplification_rearms_pto_when_credit_returns() {
         }
         path.validation.on_received(400);
         path.validation.on_sent(1200);
-        let quota = path.cc.send_quota();
-        path.cc.on_pkt_sent(epoch, 0, true, quota, true, None);
-        assert_eq!(path.cc.send_quota(), 0);
+        let quota = path.cc.burst_budget();
+        path.cc.on_pkt_sent(epoch, 0, PacketContent::EffectivePayload, quota, true, None);
+        assert_eq!(path.cc.burst_budget(), 0);
         if epoch == Epoch::Data {
             let (_, mut writer) = mature.spaces.data.streams.open_uni().await.unwrap().unwrap();
             writer.write_all(&[7; 4000]).await.unwrap();
@@ -1216,7 +1211,7 @@ async fn amplification_rearms_pto_when_credit_returns() {
         path.validation.on_received(1);
         assert_eq!(counter.0.load(Ordering::Relaxed), before);
         assert!(poll_collect(&path, &mut datagrams, &mut frames, &mut cx).is_pending());
-        assert_eq!(path.cc.need_send_ack_eliciting(epoch), 0);
+        assert_eq!(path.cc.need_probe(epoch), 0);
         assert_eq!(path.cc.get_pto(epoch), base);
 
         // Handshake and 1-RTT probes fit well below 1200 bytes.
@@ -1229,7 +1224,7 @@ async fn amplification_rearms_pto_when_credit_returns() {
         assert!(counter.0.load(Ordering::Relaxed) > before);
         if epoch == Epoch::Initial && !validated {
             assert!(poll_collect(&path, &mut datagrams, &mut frames, &mut cx).is_pending());
-            assert_eq!(path.cc.need_send_ack_eliciting(epoch), 1);
+            assert_eq!(path.cc.need_probe(epoch), 1);
             path.validation.on_received(357);
         }
         assert!(
@@ -1238,7 +1233,7 @@ async fn amplification_rearms_pto_when_credit_returns() {
         );
         let meta = datagram_metadata(&datagrams[0], epoch).unwrap();
         assert!(meta.content.is_ack_eliciting());
-        assert_eq!(path.cc.need_send_ack_eliciting(epoch), 1);
+        assert_eq!(path.cc.need_probe(epoch), 1);
         assert!(path.cc.get_pto(epoch) > base);
         if epoch == Epoch::Initial {
             assert_eq!(datagrams[0].bytes.len(), 1200);
@@ -1277,9 +1272,9 @@ async fn ack_only_submission_leaves_credit_below_threshold_and_blocks_pto_withou
     );
     paths.progress.on_path_selected(&paths, &path);
     path.validation.on_received(43);
-    path.cc.on_pkt_sent(Epoch::Handshake, 0, true, 1200, true, None);
+    path.cc.on_pkt_sent(Epoch::Handshake, 0, PacketContent::EffectivePayload, 1200, true, None);
     mature.spaces.handshake.rcvd_journal.on_rcvd_pn(42, true, path.cc.pto_base(Epoch::Handshake));
-    path.cc.on_pkt_rcvd_at(Epoch::Handshake, 42, true, tokio::time::Instant::now());
+    path.cc.on_pkt_rcvd_at(Epoch::Handshake, 42, PacketContent::EffectivePayload, tokio::time::Instant::now());
     let base = path.cc.get_pto(Epoch::Handshake);
     let mut datagrams = [Datagram::default()];
     let mut frames = Vec::new();
@@ -1294,11 +1289,11 @@ async fn ack_only_submission_leaves_credit_below_threshold_and_blocks_pto_withou
     tokio::time::advance(base * 2).await;
     // No subsequent budget poll: submission must already have told CC it is blocked.
     path.cc.do_tick().unwrap();
-    assert_eq!(path.cc.need_send_ack_eliciting(Epoch::Handshake), 0);
+    assert_eq!(path.cc.need_probe(Epoch::Handshake), 0);
     assert_eq!(path.cc.get_pto(Epoch::Handshake), base);
     path.validation.grant().unwrap();
     assert!(matches!(poll_collect(&path, &mut datagrams, &mut frames, &mut Context::from_waker(Waker::noop())), Poll::Ready(Ok(1))));
-    assert_eq!(path.cc.need_send_ack_eliciting(Epoch::Handshake), 1);
+    assert_eq!(path.cc.need_probe(Epoch::Handshake), 1);
     path.refresh(&mut datagrams, &mut frames);
     paths.del_path(&path);
     path.close();
@@ -1397,7 +1392,7 @@ async fn idle_and_amplification_blocked_collectors_wait_without_periodic_wakes()
             ),
         );
         if blocked {
-            path.cc.on_pkt_sent(Epoch::Initial, 0, true, 12000, true, None);
+            path.cc.on_pkt_sent(Epoch::Initial, 0, PacketContent::EffectivePayload, 12000, true, None);
         } else {
             path.validation.exempt().unwrap();
         }
@@ -1453,14 +1448,14 @@ async fn sending_uses_its_budget_across_multiple_collections() {
         ),
     );
     path.validation.exempt().unwrap();
-    let quota = path.cc.send_quota();
+    let quota = path.cc.burst_budget();
     let mut sender = std::pin::pin!(paths.send_via(&path));
     // The first poll can wait for UDP writability before submitting anything.
     tokio::time::timeout(
         Duration::from_secs(1),
         std::future::poll_fn(|cx| {
             assert!(sender.as_mut().poll(cx).is_pending());
-            if quota - path.cc.send_quota() > 8 * 1200 {
+            if quota - path.cc.burst_budget() > 8 * 1200 {
                 Poll::Ready(())
             } else {
                 Poll::Pending
@@ -1508,7 +1503,7 @@ async fn termination_discards_collected_packets_after_space_retirement() {
         ),
     );
     path.validation.exempt().unwrap();
-    let quota = path.cc.send_quota();
+    let quota = path.cc.burst_budget();
     let mut datagrams = [Datagram::default()];
     let mut frames = Vec::new();
     let (count, _) = path.collect(&mut datagrams, &mut frames).await.unwrap();
@@ -1529,7 +1524,7 @@ async fn termination_discards_collected_packets_after_space_retirement() {
     assert!(datagrams[0].packets.is_empty());
     assert!(frames.is_empty());
     assert!(space.sent_journal.lock_guard().packet(pn).is_some(), "refresh must skip the retired journal");
-    assert_eq!(path.cc.send_quota(), quota);
+    assert_eq!(path.cc.burst_budget(), quota);
     paths.del_path(&path);
     paths.retire_all();
 }
@@ -1570,9 +1565,9 @@ async fn collection_bounds_each_datagram_and_charges_envelopes_once() {
                 path.validation.on_received(budget / 3);
             } else {
                 path.validation.exempt().unwrap();
-                let used = path.cc.send_quota() - budget;
-                path.cc.on_pkt_sent(Epoch::Data, 999, true, used, true, None);
-                assert_eq!(path.cc.send_quota(), budget);
+                let used = path.cc.burst_budget() - budget;
+                path.cc.on_pkt_sent(Epoch::Data, 999, PacketContent::EffectivePayload, used, true, None);
+                assert_eq!(path.cc.burst_budget(), budget);
             }
             let mut datagrams = std::array::from_fn::<_, 8, _>(|_| Datagram::default());
             let mut frames = Vec::new();
@@ -1637,7 +1632,7 @@ async fn deleting_a_path_recovers_its_unacknowledged_data_for_another_path() {
     failed.collect(&mut datagrams, &mut frames).await.unwrap();
     let meta = datagram_metadata(&datagrams[0], Epoch::Data).unwrap();
     data.spaces.data.on_sent(meta.pn, meta.in_flight, Duration::from_secs(3));
-    failed.cc.on_pkt_sent(Epoch::Data, meta.pn, meta.content.is_ack_eliciting(), meta.pktlen, meta.in_flight, meta.ack);
+    failed.cc.on_pkt_sent(Epoch::Data, meta.pn, meta.content, meta.pktlen, meta.in_flight, meta.ack);
     // These packets have been submitted: refresh must not recover them.
     datagrams[0].packets.clear();
     failed.refresh(&mut datagrams, &mut frames);
@@ -1689,7 +1684,7 @@ async fn collection_reports_unanswered_probes_as_an_io_timeout() {
     );
     path.validation.exempt().unwrap();
     let sent_at = tokio::time::Instant::now();
-    path.cc.on_pkt_sent(Epoch::Initial, 0, true, 1200, true, None);
+    path.cc.on_pkt_sent(Epoch::Initial, 0, PacketContent::EffectivePayload, 1200, true, None);
     for _ in 1..10 {
         let deadline = sent_at + path.cc.get_pto(Epoch::Initial);
         tokio::time::advance(deadline.saturating_duration_since(tokio::time::Instant::now())).await;
@@ -2003,7 +1998,7 @@ async fn blocked_ack_does_not_wake_itself_and_cancelled_collect_keeps_subscripti
         EndpointAddr::direct("127.0.0.1:31001".parse().unwrap()),
         EndpointAddr::direct("127.0.0.1:31002".parse().unwrap()),
     ));
-    path.cc.on_pkt_rcvd_at(Epoch::Initial, 0, true, tokio::time::Instant::now());
+    path.cc.on_pkt_rcvd_at(Epoch::Initial, 0, PacketContent::EffectivePayload, tokio::time::Instant::now());
     let initial = common::initial_space(&paths.spaces);
     initial.rcvd_journal.on_rcvd_pn(0, true, Duration::from_secs(1));
     let mut datagrams = [Datagram::default()];

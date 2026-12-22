@@ -5,6 +5,7 @@ use qbase::{
     Epoch,
     frame::{AckFrame, GuaranteedFrame, PathChallengeFrame, io::ReceiveFrame},
     net::route::Pathway,
+    packet::PacketContent,
     role::Role,
 };
 use qcongestion::{MSS, Transport as _};
@@ -114,7 +115,7 @@ async fn full_journal_allows_a_probe_without_taking_stream_data() {
     records.cancel(reserved, drop);
     let (_, mut writer) = data.spaces.data.streams.open_uni().await.unwrap().unwrap();
     writer.write_all(b"pending").await.unwrap();
-    a.cc.on_pkt_sent(Epoch::Data, 0, true, MSS, true, None);
+    a.cc.on_pkt_sent(Epoch::Data, 0, PacketContent::EffectivePayload, MSS, true, None);
     advance(a.cc.pto_base(Epoch::Data)).await;
     data.paths.schedule(&mut None);
     let probe = submit(&data, &a).expect("a full journal blocked PTO");
@@ -151,7 +152,7 @@ async fn first_pto_hands_off_two_payload_packets_once_and_second_hands_off_the_r
         paths.schedule(&mut None);
         assert!(submit(&data, &b).is_none());
     }
-    assert_eq!(a.cc.need_send_ack_eliciting(Epoch::Data), 1);
+    assert_eq!(a.cc.need_probe(Epoch::Data), 1);
     advance(a.cc.pto_base(Epoch::Data)).await;
     paths.schedule(&mut None);
     stream(&data, &b, 32..80);
@@ -215,7 +216,7 @@ async fn handoff_waits_for_a_full_datagram_window_and_can_use_a_third_path() {
     let window = b.cc.lock().path_stats().congestion_window;
     let pn = data.spaces.data.sent_journal.next_pn().unwrap().0;
     data.spaces.data.on_sent(pn, true, Duration::from_secs(3));
-    b.cc.on_pkt_sent(Epoch::Data, pn, true, window - MSS + 1, true, None);
+    b.cc.on_pkt_sent(Epoch::Data, pn, PacketContent::EffectivePayload, window - MSS + 1, true, None);
     paths.schedule(&mut None);
     assert!(!a.is_active() && b.is_active());
     let c = registered(paths, Pathway::new(a.pathway.local(), "10.0.0.3:443".parse().unwrap()));
