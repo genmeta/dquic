@@ -15,9 +15,6 @@
 
 **English** | [简体中文](README_CN.md)
 
-DQuic 0.10.0 uses the crates.io `qrustls` package through `qtls` for its
-custom TLS backend. All workspace crates are configured for publication through
-CI. See [the changelog](CHANGELOG.md) for API migration notes and
 [the release guide](RELEASING.md) for crate versions and the publication procedure.
 
 **Is the Internet really interconnected?** At the data-link layer, many paths exist between any two endpoints; at the transport layer, it is not quite so — not all such paths are traversable, leaving the Internet only partially interconnected.

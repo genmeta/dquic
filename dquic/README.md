@@ -34,16 +34,24 @@ an anonymous endpoint logs a warning and returns `Ok(())` without registering a 
 The `listen` callback receives `Accepted` only after a successful handshake. Handshake
 failures are logged and cleaned up internally; `listen` itself still returns local
 configuration errors.
-Endpoints use `ClientParameters::default()` and `ServerParameters::default()`:
-100 streams per direction, 1 MiB connection/stream windows, 10 active connection IDs,
-and client/server idle timeouts of 20/30 seconds. `new()` creates empty parameter sets
+Both `ClientParameters::default()` and `ServerParameters::default()` advertise
+a 60-second idle timeout. Outside ESP-IDF, the defaults allow 100 streams per
+direction, 1 MiB connection and stream windows, and 10 active connection IDs.
+`new()` creates empty parameter sets
 with protocol defaults for missing fields. ALPN defaults to `h3`. Configure transport parameters with
 `set_parameters(role, id, value)`. `Connected` and `Accepted` report the actual
 handshake identities. Dropping a pending connect future closes its unclaimed
 connection and stops discovery through the normal lifecycle.
 
-Before connecting or listening, configure trust with `qtls::RootCerts` and create
-permanent sockets through `Dock::socket(addr)`. To enable STUN discovery, call
+Use `Endpoint::leaf_cert()` to inspect the local leaf certificate, `usage()`
+for its extended key usages and `subject_id()` for the DHTTP sequence and ID.
+If the subject key identifier is missing or malformed, `subject_id()` returns
+zero and an empty ID.
+
+Before connecting or listening, install trust roots with `RootCerts::set`.
+`RootCerts::certificates()` returns a snapshot of the installed certificates.
+Create permanent sockets through `Dock::global().use_socket(addr)`.
+To enable STUN discovery, call
 `Dock::global().bootstrap4(nodes)` and/or `bootstrap6(nodes)` before creating sockets.
 The iterators yield `SocketAddrV4` and `SocketAddrV6` respectively; all addresses are stored in separate family arrays.
 Dock publishes local endpoints and, when nodes are configured, discovers STUN
@@ -54,6 +62,17 @@ Each backend implements both `qdns::Resolve` and `qdns::Publish`, combined by
 `qdns::Service`. `SystemDNS` resolves through the system and has no-op publication.
 `NameService::get()` returns a snapshot supporting both lookup and publication.
 Omit bootstrap when STUN discovery is not needed.
+
+Check endpoint validity separately from public routing. A private address
+with a nonzero port can be valid on a local network.
+
+```rust
+use dquic::qbase::net::addr::{EndpointAddr, Routable};
+
+let peer = EndpointAddr::direct("192.168.1.2:443".parse().unwrap());
+assert!(peer.is_valid());
+assert!(!peer.is_globally_routable());
+```
 
 See the [connection API documentation](../qconnection/README.md) and the
 [runnable traversal examples](../qconnection/examples/traversal/README.md)

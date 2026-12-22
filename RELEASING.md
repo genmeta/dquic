@@ -5,31 +5,32 @@ Releases use `.github/workflows/publish-crates.yml`. Pull requests, pushes to
 Pushing a `v*` release tag performs the actual crates.io upload and creates the
 GitHub Release. Do not publish this workspace from a local machine.
 
-## Versions for v0.10.0
+## Versions for v0.11.0
 
 The tag workflow skips `qmacro 0.6.0` and publishes the remaining crates in
-the order below. Use the workspace tag `v0.10.0` for this release, including
+the order below. Use the workspace tag `v0.11.0` for this release, including
 `qudp`.
 
 | Crate | Previous published version | Prepared version |
 | --- | --- | --- |
-| qtls | 0.2.1 | 0.3.0 |
-| qbase | 0.8.1 | 0.9.0 |
-| qdatagram | 0.8.0 | 0.9.0 |
-| qevent | 0.8.0 | 0.9.0 |
-| qdns | 0.9.1 | 0.10.0 |
-| qudp | 0.9.3 | 0.10.0 |
-| qprotocol | 0.8.0 | 0.9.0 |
-| qcongestion | 0.8.1 | 0.9.0 |
-| qrecovery | 0.8.0 | 0.9.0 |
-| qtraversal | 0.9.1 | 0.10.0 |
-| qtransport | 0.3.1 | 0.4.0 |
-| qconnection | 0.11.0 | 0.12.0 |
-| dquic | 0.9.2 | 0.10.0 |
+| qtls | 0.3.0 | 0.3.1 |
+| qbase | 0.9.0 | 0.10.0 |
+| qdatagram | 0.9.0 | 0.10.0 |
+| qevent | 0.9.0 | 0.10.0 |
+| qdns | 0.10.0 | 0.11.0 |
+| qudp | 0.10.0 | 0.11.0 |
+| qprotocol | 0.9.0 | 0.10.0 |
+| qcongestion | 0.9.0 | 0.10.0 |
+| qrecovery | 0.9.0 | 0.10.0 |
+| qtraversal | 0.10.0 | 0.11.0 |
+| qtransport | 0.4.0 | 0.5.0 |
+| qconnection | 0.12.0 | 0.13.0 |
+| dquic | 0.10.0 | 0.11.0 |
 
-`qbase 0.9` changes the frame reader and timer APIs. Its dependents move to
-new minor versions together to keep shared types compatible. `qtls 0.3`
-introduces the ESP-IDF provider and its native `esp-idf-sys 0.39` dependency.
+`qbase 0.10` renames `EndpointAddr::is_usable` to `is_valid` and moves
+`is_globally_routable` to the `Routable` trait. Its dependents move to new
+minor versions together to keep shared types compatible. `qtls 0.3.1` adds
+`RootCerts::certificates()` and remains compatible with `qtls 0.3.0`.
 
 Dry runs stage the full root workspace with
 `cargo publish --dry-run --locked --workspace` so dependencies of both changed
@@ -55,9 +56,11 @@ crate and publish its dependents.
 
 1. Commit the reviewed release changes and open a pull request. Confirm the
    existing Rust checks and the `Publish crates.io` dry run pass in CI.
+   To run the QUIC interop matrix before merging, add the `interop` label
+   to the pull request.
 2. Confirm the CI authentication above is ready, then merge the release commit
    into `main` and wait for its checks to pass.
-3. Extract the 0.10.0 changelog entry as the annotated tag message, then tag that
+3. Extract the 0.11.0 changelog entry as the annotated tag message, then tag that
    checked commit and push the tag. The workflow uses this message for the
    GitHub Release notes:
 
@@ -66,13 +69,13 @@ crate and publish its dependents.
    from pathlib import Path
 
    changelog = Path("CHANGELOG.md").read_text()
-   entry = changelog.split("## [0.10.0]", 1)[1].split("\n## [", 1)[0]
-   Path("/tmp/dquic-0.10.0-release-notes.md").write_text(
-       "Release dquic 0.10.0\n\n" + entry.split("\n", 1)[1].strip() + "\n"
+   entry = changelog.split("## [0.11.0]", 1)[1].split("\n## [", 1)[0]
+   Path("/tmp/dquic-0.11.0-release-notes.md").write_text(
+       "Release dquic 0.11.0\n\n" + entry.split("\n", 1)[1].strip() + "\n"
    )
    PY
-   git tag -a v0.10.0 -F /tmp/dquic-0.10.0-release-notes.md
-   git push origin v0.10.0
+   git tag -a v0.11.0 -F /tmp/dquic-0.11.0-release-notes.md
+   git push origin v0.11.0
    ```
 
 4. Follow the `Publish crates.io` workflow through upload and GitHub Release

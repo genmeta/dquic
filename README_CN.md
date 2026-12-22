@@ -75,10 +75,6 @@ DQuic 在 [Using QUIC to traverse NATs](https://datatracker.ietf.org/doc/html/dr
 
 ## 快速开始
 
-DQuic 0.10.0 通过 `qtls` 使用 crates.io 上的 `qrustls` 包作为定制 TLS 后端。
-所有工作区 crate 均已配置为通过 CI 发布。API 迁移说明见
-[更新日志](CHANGELOG.md)，各 crate 版本及发布流程见[发版指南](RELEASING.md)。
-
 `dquic` crate 统一导出 `qconnection` API 及相关类型，可通过
 `dquic::QuicEndpoint` 建连或监听：
 
