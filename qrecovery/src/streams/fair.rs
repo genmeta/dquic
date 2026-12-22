@@ -81,8 +81,8 @@ where
     }
 
     pub(crate) fn poll_dump<B: BufMut + ?Sized>(&self, cx: &mut Context<'_>, buffer: &mut PacketBuffer<'_, B>) -> Poll<usize> {
-        buffer.for_frame(qbase::frame::FrameType::Stream(Offset::Zero, Len::Explicit, Fin::No));
-        let requested = self.fresh_bytes_up_to(buffer.remaining_mut());
+        let stream = FrameType::Stream(Offset::Zero, Len::Explicit, Fin::No);
+        let requested = self.fresh_bytes_up_to(buffer.estimate(stream));
         // Zero credit registers for MAX_DATA and still allows retransmissions and empty FINs.
         let mut credit = std::task::ready!(self.flow_ctrl.sender.poll_credit(cx, requested));
         let available = credit.available();
@@ -96,8 +96,7 @@ where
         let start = buffer.meta.nframes;
         let result = loop {
             // A full packet or a lengthless STREAM cannot accept another frame.
-            buffer.for_frame(FrameType::Stream(Offset::Zero, Len::Explicit, Fin::No));
-            if buffer.remaining_mut() < 2 {
+            if buffer.estimate(stream) < 2 {
                 break Poll::Ready(buffer.meta.nframes - start);
             }
             match output.poll_dump(cx, buffer, &mut remaining) {

@@ -1,10 +1,17 @@
 //! Polling frame sources and packet-wide send limits.
 use std::task::{Context, Poll};
 
-use bytes::{BufMut, buf::UninitSlice};
+use bytes::{
+    BufMut,
+    buf::{Limit, UninitSlice},
+};
 
 use crate::{
-    frame::{ContainSpec, EncodeSize, Frame, FrameFeature, FrameType, GetFrameType, Len, Spec, io::WriteFrame, *},
+    frame::{
+        ContainSpec, EncodeSize, Frame, FrameFeature, FrameType, GetFrameType, Len, Spec,
+        io::{WriteDataFrame, WriteFrame},
+        *,
+    },
     packet::{PacketContent, Type},
 };
 
@@ -12,7 +19,7 @@ use crate::{
 #[derive(Debug, Clone, Copy)]
 pub struct Metadata {
     pub pn: u64,
-    /// Final packet length including padding and the authentication tag; set after sealing.
+    /// Bytes written in this packet, including padding. Sealing adds the authentication tag.
     pub pktlen: usize,
     pub pktype: Type,
     pub nframes: usize,
@@ -50,16 +57,16 @@ impl Metadata {
     }
 }
 
+/// A packet writer. `BufMut::remaining_mut` reserves the tag only.
+/// Use [`Self::estimate`] for the budget of a particular frame.
 pub struct PacketBuffer<'a, B: ?Sized> {
     buffer: &'a mut B,
-    offset: usize,
-    nwrote: usize,
-    end: usize,
     credit: usize,
+    tag_len: usize,
+    written: bool,
+    finished: bool,
     pub frames: &'a mut Vec<GuaranteedFrame>,
     pub meta: Metadata,
-    tag_len: usize,
-    finished: bool,
 }
 
 pub trait Package<B: BufMut + ?Sized> {
@@ -84,13 +91,8 @@ pub trait Package<B: BufMut + ?Sized> {
 
 pub trait Assemble {
     type Buffer: BufMut + ?Sized;
-    /// Poll sources up to `packet_content`; metadata records only the frames actually written.
-    fn assemble(
-        &mut self,
-        cx: &mut Context<'_>,
-        packet_content: PacketContent,
-        sources: &mut [&mut dyn Package<Self::Buffer>],
-    ) -> Poll<usize>;
+    /// Poll sources up to `content`; metadata records only the frames actually written.
+    fn assemble(&mut self, cx: &mut Context<'_>, content: PacketContent, sources: &mut [&mut dyn Package<Self::Buffer>]) -> Poll<usize>;
 }
 
 impl<B: BufMut + ?Sized> Assemble for PacketBuffer<'_, B> {
@@ -122,22 +124,22 @@ impl<B: BufMut + ?Sized> Assemble for PacketBuffer<'_, B> {
 }
 
 impl<'a, B: BufMut + ?Sized> PacketBuffer<'a, B> {
-    /// `buffer` starts at the next write position. The packet starts at `offset`
-    /// in the datagram and already contains `nwrote` bytes.
+    /// `buffer` starts at the next write position in the packet described by `meta`.
+    /// `written` indicates whether the datagram already contains a preceding packet.
     pub fn new(
-        (buffer, offset, nwrote): (&'a mut B, usize, usize),
+        buffer: &'a mut B,
+        written: bool,
         credit: usize,
         frames: &'a mut Vec<GuaranteedFrame>,
-        pkt_typ: Type,
+        meta: Metadata,
         tag_len: usize,
     ) -> Self {
-        let end = nwrote.saturating_add(buffer.remaining_mut()).saturating_sub(tag_len);
-        Self { buffer, offset, credit, frames, tag_len, nwrote, end, meta: Metadata::new(pkt_typ), finished: false }
+        Self { buffer, credit, tag_len, written, finished: false, frames, meta }
     }
 
-    /// Bytes occupied by earlier QUIC packets in this UDP datagram.
-    pub fn offset(&self) -> usize {
-        self.offset
+    /// Whether this packet follows another packet in the same UDP datagram.
+    pub fn was_written(&self) -> bool {
+        self.written
     }
 
     /// Encode a header and PN without retaining the header.
@@ -161,19 +163,17 @@ impl<'a, B: BufMut + ?Sized> PacketBuffer<'a, B> {
         true
     }
 
-    /// Restrict a candidate frame by its packet's budget.
-    pub fn for_frame(&mut self, frame_type: FrameType) {
-        if !frame_type.belongs_to(self.meta.pktype) || self.finished {
-            self.end = self.nwrote;
-            return;
+    /// Bytes available for this frame, accounting for the whole packet's congestion budget.
+    pub fn estimate(&self, frame_type: FrameType) -> usize {
+        if self.finished || !frame_type.belongs_to(self.meta.pktype) {
+            return 0;
         }
-        let limit = self.nwrote.saturating_add(self.buffer.remaining_mut());
-        let limit = if self.meta.in_flight || !frame_type.specs().contain(Spec::CongestionControlFree) {
-            limit.min(self.credit)
+        let remaining = self.remaining_mut();
+        if self.meta.in_flight || !frame_type.specs().contain(Spec::CongestionControlFree) {
+            remaining.min(self.credit.saturating_sub(self.meta.pktlen).saturating_sub(self.tag_len))
         } else {
-            limit
-        };
-        self.end = limit.saturating_sub(self.tag_len);
+            remaining
+        }
     }
 
     /// Account for a written frame, retaining only descriptors that need recovery.
@@ -197,19 +197,11 @@ impl<'a, B: BufMut + ?Sized> PacketBuffer<'a, B> {
     pub fn is_finished(&self) -> bool {
         self.finished
     }
-
-    pub fn written(&self) -> usize {
-        self.nwrote
-    }
-
-    pub fn can_fit(&self, size: usize) -> bool {
-        size <= self.remaining_mut()
-    }
 }
 
 unsafe impl<B: BufMut + ?Sized> BufMut for PacketBuffer<'_, B> {
     fn remaining_mut(&self) -> usize {
-        self.end.saturating_sub(self.nwrote).min(self.buffer.remaining_mut())
+        self.buffer.remaining_mut().saturating_sub(self.tag_len)
     }
 
     unsafe fn advance_mut(&mut self, count: usize) {
@@ -217,7 +209,7 @@ unsafe impl<B: BufMut + ?Sized> BufMut for PacketBuffer<'_, B> {
         unsafe {
             self.buffer.advance_mut(count);
         }
-        self.nwrote += count;
+        self.meta.pktlen += count;
     }
 
     fn chunk_mut(&mut self) -> &mut UninitSlice {
@@ -309,11 +301,10 @@ macro_rules! frame_packages {
                 self.frame_type().belongs_to(packet_type)
             }
             fn poll_dump(&mut self, _: &mut Context<'_>, buffer: &mut PacketBuffer<'_, B>) -> Poll<usize> {
-                if !self.frame_type().belongs_to(buffer.meta.pktype) { return Poll::Ready(0); }
-                buffer.for_frame(self.frame_type());
-                if !buffer.can_fit(self.encoding_size()) { return Poll::Ready(0); }
+                let capacity = buffer.estimate(self.frame_type());
+                if self.encoding_size() > capacity { return Poll::Ready(0); }
                 let frame: Frame = self.clone().into();
-                buffer.put_frame(&frame);
+                buffer.limit(capacity).put_frame(&frame);
                 buffer.record(frame);
                 Poll::Ready(1)
             }
@@ -343,16 +334,15 @@ frame_packages!(
 
 macro_rules! data_packages {
     ($($ty:ident => $variant:ident),* $(,)?) => {$ (
-        impl<B: BufMut + ?Sized, D: crate::util::Buffer + Clone> Package<B> for ($ty, D)
-        where for<'a, 'b> &'a mut PacketBuffer<'b, B>: crate::util::WriteData<D> {
+        impl<B: BufMut + ?Sized, D: crate::util::Buffer> Package<B> for ($ty, D)
+        where for<'a, 'b> Limit<&'a mut PacketBuffer<'b, B>>: WriteDataFrame<$ty, D> {
             fn belongs_to(&self, packet_type: Type) -> bool {
                 self.0.frame_type().belongs_to(packet_type)
             }
             fn poll_dump(&mut self, _: &mut Context<'_>, buffer: &mut PacketBuffer<'_, B>) -> Poll<usize> {
-                if !self.0.frame_type().belongs_to(buffer.meta.pktype) { return Poll::Ready(0); }
-                buffer.for_frame(self.0.frame_type());
-                if !buffer.can_fit(self.0.encoding_size().saturating_add(self.1.len())) { return Poll::Ready(0); }
-                buffer.put_frame(&Frame::$variant(self.0, self.1.clone()));
+                let capacity = buffer.estimate(self.0.frame_type());
+                if self.0.encoding_size().saturating_add(self.1.len()) > capacity { return Poll::Ready(0); }
+                buffer.limit(capacity).put_data_frame(&self.0, &self.1);
                 buffer.record(Frame::$variant(self.0, ()));
                 Poll::Ready(1)
             }

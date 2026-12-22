@@ -6,7 +6,7 @@ use std::{
 use bytes::{Bytes, BytesMut};
 use qbase::{
     frame::{GuaranteedFrame, MaxStreamDataFrame, StreamCtlFrame, io::SendFrame},
-    packet::{GetType, OneRttHeader, Package, PacketBuffer},
+    packet::{GetType, OneRttHeader, Package, PacketBuffer, assemble::Metadata},
     param::{ArcParameters, ClientParameters, ServerParameters},
     role::Role,
     sid::{Dir, StreamId, handy::DemandConcurrency},
@@ -44,7 +44,7 @@ fn send(streams: &mut ArcDataStreams<Broker>) -> Vec<GuaranteedFrame> {
     let mut writer_0 = bytes::BufMut::limit(&mut bytes, limits_length);
     let _ = streams.poll_dump(
         &mut Context::from_waker(Waker::noop()),
-        &mut PacketBuffer::new((&mut writer_0, 0, 0), limits_quota, &mut frames, ty, 0),
+        &mut PacketBuffer::new(&mut writer_0, false, limits_quota, &mut frames, Metadata::new(ty), 0),
     );
     frames
 }

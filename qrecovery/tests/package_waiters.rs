@@ -11,7 +11,7 @@ use bytes::BytesMut;
 use qbase::{
     frame::io::SendFrame,
     handshake::HandshakeFacts,
-    packet::{GetType, OneRttHeader, Package, PacketBuffer},
+    packet::{GetType, OneRttHeader, Package, PacketBuffer, assemble::Metadata},
     param::{ArcParameters, ClientParameters, ServerParameters},
     role::Role,
     sid::handy::DemandConcurrency,
@@ -43,7 +43,10 @@ fn poll(source: &mut impl for<'b> Package<bytes::buf::Limit<&'b mut BytesMut>>, 
     let limits_length = (128).min(quota);
     let ty = OneRttHeader::new(Default::default(), Default::default()).get_type();
     let mut writer_0 = bytes::BufMut::limit(&mut bytes, limits_length);
-    source.poll_dump(&mut Context::from_waker(waker), &mut PacketBuffer::new((&mut writer_0, 0, 0), limits_quota, &mut frames, ty, 0))
+    source.poll_dump(
+        &mut Context::from_waker(waker),
+        &mut PacketBuffer::new(&mut writer_0, false, limits_quota, &mut frames, Metadata::new(ty), 0),
+    )
 }
 
 #[tokio::test]

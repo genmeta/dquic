@@ -208,7 +208,7 @@ mod tests {
             task::{Context, Wake, Waker},
         };
 
-        use qbase::packet::{GetType, OneRttHeader, Package, PacketBuffer};
+        use qbase::packet::{GetType, OneRttHeader, Package, PacketBuffer, assemble::Metadata};
         struct Counter(AtomicUsize);
         impl Wake for Counter {
             fn wake(self: Arc<Self>) {
@@ -232,7 +232,7 @@ mod tests {
                 let mut writer_0 = bytes::BufMut::limit(&mut bytes, limits_length);
                 let result = source.poll_dump(
                     &mut Context::from_waker(&waker),
-                    &mut PacketBuffer::new((&mut writer_0, 0, 0), limits_quota, &mut frames, ty, 0),
+                    &mut PacketBuffer::new(&mut writer_0, false, limits_quota, &mut frames, Metadata::new(ty), 0),
                 );
                 assert_eq!(result.is_pending(), !queued);
                 if queued {
@@ -335,30 +335,32 @@ mod tests {
     fn package_preserves_datagram_length_and_padding_strategy() {
         use std::task::{Context, Poll, Waker};
 
-        use qbase::packet::{GetType, OneRttHeader, PacketBuffer};
+        use qbase::packet::{GetType, OneRttHeader, PacketBuffer, assemble::Metadata};
         for (length, capacity) in [(11, 12), (64, 66), (64, 100)] {
             let data = Bytes::from(vec![b'a'; length]);
             let expected = DatagramOutgoing::new();
             expected.new_writer(1024).unwrap().send_bytes(data.clone()).unwrap();
             let mut bytes = vec![0; capacity];
-            let (_, written) = expected.try_read_datagram(&mut bytes).unwrap();
+            let (frame, written) = expected.try_read_datagram(&mut bytes).unwrap();
             let mut source = DatagramOutgoing::new();
             source.new_writer(1024).unwrap().send_bytes(data).unwrap();
             let mut actual = Vec::new();
             let limits_quota = capacity;
-            let limits_length = capacity;
+            let limits_length = 128;
             let mut frames = Vec::new();
             let mut writer_1 = bytes::BufMut::limit(&mut actual, limits_length);
             let mut buffer = PacketBuffer::new(
-                (&mut writer_1, 0, 0),
+                &mut writer_1,
+                false,
                 limits_quota,
                 &mut frames,
-                OneRttHeader::new(Default::default(), Default::default()).get_type(),
+                Metadata::new(OneRttHeader::new(Default::default(), Default::default()).get_type()),
                 0,
             );
             assert!(
                 matches!(qbase::packet::Package::poll_dump(&mut source, &mut Context::from_waker(Waker::noop()), &mut buffer), Poll::Ready(n) if n == buffer.meta.nframes && n > 0)
             );
+            assert_eq!(buffer.is_finished(), !frame.encode_len());
             assert_eq!(actual, bytes[..written]);
         }
     }
@@ -394,15 +396,15 @@ impl<B: BufMut + ?Sized> qbase::packet::Package<B> for DatagramOutgoing {
             return Poll::Pending;
         };
         let before = buffer.meta.nframes;
-        buffer.for_frame(qbase::frame::FrameType::Datagram(1));
+        let capacity = buffer.estimate(qbase::frame::FrameType::Datagram(1));
         let length = VarInt::try_from(data.len()).unwrap();
         let mut frame = DatagramFrame::new(true, length);
-        if !buffer.can_fit(frame.encoding_size() + data.len()) {
+        if frame.encoding_size() + data.len() > capacity {
             frame = DatagramFrame::new(false, length);
-            if !buffer.can_fit(frame.encoding_size() + data.len()) {
+            if frame.encoding_size() + data.len() > capacity {
                 return Poll::Ready(0);
             }
-            let padding = buffer.remaining_mut() - frame.encoding_size() - data.len();
+            let padding = capacity - frame.encoding_size() - data.len();
             if padding > 0 {
                 buffer.put_bytes(0, padding);
                 buffer.record(qbase::frame::Frame::Padding(qbase::frame::PaddingFrame));

@@ -230,13 +230,9 @@ impl<B: BufMut + ?Sized> Package<B> for AckPackege {
 
     fn poll_dump(&mut self, cx: &mut Context<'_>, buffer: &mut PacketBuffer<'_, B>) -> Poll<usize> {
         use std::task::Poll;
-        buffer.for_frame(FrameType::Ack(Ecn::None));
+        let capacity = buffer.estimate(FrameType::Ack(Ecn::None));
         let journal = self.journal.inner.read().unwrap();
-        let ack = match self
-            .need_ack
-            .ok_or(Poll::Pending)
-            .and_then(|(largest, time)| journal.gen_ack_frame_util(largest, time, buffer.remaining_mut()))
-        {
+        let ack = match self.need_ack.ok_or(Poll::Pending).and_then(|(largest, time)| journal.gen_ack_frame_util(largest, time, capacity)) {
             Ok(ack) => ack,
             Err(Poll::Ready(())) => return Poll::Ready(0),
             Err(Poll::Pending) => {

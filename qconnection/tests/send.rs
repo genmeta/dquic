@@ -159,8 +159,22 @@ fn probe_packet_uses_an_explicit_quota_and_a_bounded_window() {
         );
         if pn == 0 {
             assert!(matches!(result, Poll::Ready((n, _)) if n > 0));
+            let first = packet.len();
+            assert_eq!(packet.meta.pktlen + 16, first);
+            let result = packet.assemble(
+                &mut Context::from_waker(Waker::noop()),
+                &mut Cursor::new(bytes.as_mut_slice()),
+                first + 1,
+                PacketContent::JustPing,
+                &mut frames,
+                &mut [&mut PingFrame, &mut PingFrame],
+            );
+            assert!(matches!(result, Poll::Ready((n, _)) if n == first + 1));
+            assert_eq!(packet.meta.pktlen + 16, first + 1);
             packet.padding(&mut bytes, 1160 - packet.len());
+            assert_eq!(packet.meta.pktlen, 1160 - 16);
             packet.seal(&mut bytes);
+            assert_eq!(packet.meta.pktlen, 1160);
             assert_eq!(packet.len(), 1160);
         } else {
             assert_eq!(result, Poll::Ready((0, 0)));

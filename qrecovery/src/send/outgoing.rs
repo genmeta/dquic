@@ -37,8 +37,7 @@ impl<TX: Clone> Outgoing<TX> {
             return Poll::Pending;
         };
         wakers.remove(cx.waker());
-        buffer.for_frame(FrameType::Stream(Offset::Zero, Len::Explicit, Fin::No));
-        let capacity = buffer.remaining_mut();
+        let capacity = buffer.estimate(FrameType::Stream(Offset::Zero, Len::Explicit, Fin::No));
         let flow_limit = *credit;
         let allowance = *budget;
         let predicate = |offset| StreamFrame::estimate_max_capacity(capacity, sid, offset).map(|n| n.min(allowance));

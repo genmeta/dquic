@@ -41,7 +41,7 @@ fn metadata_accounts_for_unrecorded_frames_and_stops_after_close() {
     let mut writer = (&mut bytes).limit(1200);
     let ty = OneRttHeader::new(Default::default(), Default::default()).get_type();
     let mut frames = Vec::new();
-    let mut buffer = PacketBuffer::new((&mut writer, 0, 0), 1200, &mut frames, ty, 0);
+    let mut buffer = PacketBuffer::new(&mut writer, false, 1200, &mut frames, Metadata::new(ty), 0);
     let mut cx = Context::from_waker(Waker::noop());
     let mut ack = AckFrame::new(7u32.into(), 0u32.into(), 0u32.into(), vec![], None);
     assert_eq!(ack.poll_dump(&mut cx, &mut buffer), Poll::Ready(1));
@@ -59,9 +59,11 @@ fn metadata_accounts_for_unrecorded_frames_and_stops_after_close() {
     assert_eq!(buffer.meta.content, qbase::packet::PacketContent::EffectivePayload);
     let mut close = ConnectionCloseFrame::new_app(0u32.into(), "closed");
     assert_eq!(close.poll_dump(&mut cx, &mut buffer), Poll::Ready(1));
-    let written = buffer.written();
+    let pktlen = buffer.meta.pktlen;
+    assert!(buffer.remaining_mut() > 0);
+    assert_eq!(buffer.estimate(FrameType::Ping), 0);
     assert_eq!(PingFrame.poll_dump(&mut cx, &mut buffer), Poll::Ready(0));
-    assert_eq!(buffer.written(), written);
+    assert_eq!(buffer.meta.pktlen, pktlen);
     assert_eq!(buffer.meta.nframes, 5);
     assert_eq!(buffer.frames.len(), 1);
 }
@@ -74,15 +76,15 @@ fn insufficient_payload_room_preserves_optional_source_and_records() {
     let mut source = Some((CryptoFrame::new(0u32.into(), 4u32.into()), b"data".as_slice()));
     let mut cx = Context::from_waker(Waker::noop());
     let mut writer = (&mut bytes).limit(4);
-    let mut buffer = PacketBuffer::new((&mut writer, 0, 0), 7, &mut frames, ty, 0);
+    let mut buffer = PacketBuffer::new(&mut writer, false, 7, &mut frames, Metadata::new(ty), 0);
     assert!(matches!(source.poll_dump(&mut cx, &mut buffer), Poll::Ready(0)));
     assert!(source.is_some());
     assert!(buffer.frames.is_empty());
-    assert_eq!(buffer.written(), 0);
+    assert_eq!(buffer.meta.pktlen, 0);
     assert_eq!(buffer.meta.nframes, 0);
     assert!(!buffer.meta.in_flight);
     let mut writer = (&mut bytes).limit(7);
-    let mut buffer = PacketBuffer::new((&mut writer, 0, 0), 7, &mut frames, ty, 0);
+    let mut buffer = PacketBuffer::new(&mut writer, false, 7, &mut frames, Metadata::new(ty), 0);
     assert!(matches!(source.poll_dump(&mut cx, &mut buffer), Poll::Ready(1)));
     assert!(source.is_none());
     assert_eq!(buffer.frames.len(), 1);
@@ -94,16 +96,34 @@ fn ack_bypasses_zero_quota_but_ping_charges_the_entire_packet() {
     let mut writer = (&mut bytes).limit(1200 - 11);
     let mut frames = Vec::new();
     let ty = OneRttHeader::new(Default::default(), Default::default()).get_type();
-    let mut buffer = PacketBuffer::new((&mut writer, 0, 11), 0, &mut frames, ty, 16);
+    let mut buffer = PacketBuffer::new(&mut writer, false, 0, &mut frames, Metadata { pktlen: 11, ..Metadata::new(ty) }, 16);
     let mut cx = Context::from_waker(Waker::noop());
     let mut ack = AckFrame::new(0u32.into(), 0u32.into(), 0u32.into(), vec![], None);
+    assert_eq!(PingFrame.poll_dump(&mut cx, &mut buffer), Poll::Ready(0));
+    assert_eq!(buffer.remaining_mut(), 1200 - 11 - 16);
     assert!(matches!(ack.poll_dump(&mut cx, &mut buffer), Poll::Ready(1)));
+    assert_eq!(buffer.meta.pktlen, 11 + ack.encoding_size());
     assert!(matches!(PingFrame.poll_dump(&mut cx, &mut buffer), Poll::Ready(0)));
     assert_eq!(buffer.meta.content, qbase::packet::PacketContent::NonAckEliciting);
     assert!(!buffer.meta.in_flight);
     assert!(buffer.frames.is_empty());
     bytes.resize(16, 0);
     let mut writer = (&mut bytes).limit(1200 - 16);
-    let mut buffer = PacketBuffer::new((&mut writer, 0, 16), 32, &mut frames, ty, 16);
+    let mut buffer = PacketBuffer::new(&mut writer, false, 32, &mut frames, Metadata { pktlen: 16, ..Metadata::new(ty) }, 16);
     assert!(matches!(PingFrame.poll_dump(&mut cx, &mut buffer), Poll::Ready(0)));
+}
+
+#[test]
+fn ack_shares_the_packet_budget_after_ping() {
+    let mut bytes = [0u8; 64];
+    let mut frames = Vec::new();
+    let ty = OneRttHeader::new(Default::default(), Default::default()).get_type();
+    let mut writer = &mut bytes[11..];
+    let mut buffer = PacketBuffer::new(&mut writer, false, 28, &mut frames, Metadata { pktlen: 11, ..Metadata::new(ty) }, 16);
+    let ack = FrameType::Ack(Ecn::None);
+    assert_eq!(buffer.estimate(FrameType::Ping), 1);
+    assert_eq!(buffer.estimate(ack), 64 - 11 - 16);
+    assert_eq!(PingFrame.poll_dump(&mut Context::from_waker(Waker::noop()), &mut buffer), Poll::Ready(1));
+    assert_eq!(buffer.estimate(ack), 0);
+    assert_eq!(buffer.remaining_mut(), 64 - 12 - 16);
 }

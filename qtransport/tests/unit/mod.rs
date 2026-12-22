@@ -15,7 +15,7 @@ fn take_validation_frames(path: &qtransport::path::Path) -> Vec<qbase::frame::Fr
     use bytes::BytesMut;
     use qbase::{
         frame::FrameReader,
-        packet::{GetType, OneRttHeader, Package, PacketBuffer},
+        packet::{GetType, OneRttHeader, Package, PacketBuffer, assemble::Metadata},
     };
 
     let mut bytes = BytesMut::new();
@@ -26,7 +26,7 @@ fn take_validation_frames(path: &qtransport::path::Path) -> Vec<qbase::frame::Fr
     let mut writer_0 = bytes::BufMut::limit(&mut bytes, limits_length);
     let _ = path.validation.clone().poll_dump(
         &mut Context::from_waker(Waker::noop()),
-        &mut PacketBuffer::new((&mut writer_0, 0, 0), limits_quota, &mut frames, ty, 0),
+        &mut PacketBuffer::new(&mut writer_0, false, limits_quota, &mut frames, Metadata::new(ty), 0),
     );
     FrameReader::new(bytes.freeze(), ty, 3).map(|frame| frame.unwrap().0).collect()
 }

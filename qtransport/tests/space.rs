@@ -632,7 +632,7 @@ async fn data_trait_unregister_removes_all_source_waiters() {
     use bytes::BytesMut;
     use qbase::{
         frame::MaxDataFrame,
-        packet::{GetType, OneRttHeader, Package, PacketBuffer},
+        packet::{GetType, OneRttHeader, Package, PacketBuffer, assemble::Metadata},
     };
 
     #[derive(Default)]
@@ -665,7 +665,7 @@ async fn data_trait_unregister_removes_all_source_waiters() {
                 source
                     .poll_dump(
                         &mut Context::from_waker(&waker),
-                        &mut PacketBuffer::new((&mut writer_0, 0, 0), limits_quota, &mut Vec::new(), ty, 0),
+                        &mut PacketBuffer::new(&mut writer_0, false, limits_quota, &mut Vec::new(), Metadata::new(ty), 0),
                     )
                     .is_pending()
             );

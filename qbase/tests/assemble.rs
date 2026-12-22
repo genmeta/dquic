@@ -7,7 +7,7 @@ use bytes::BytesMut;
 use qbase::{
     error::ErrorKind,
     frame::{AckFrame, ConnectionCloseFrame, CryptoFrame, PathChallengeFrame, PingFrame},
-    packet::{Assemble, GetType, LongHeaderBuilder, Package, PacketBuffer, PacketContent, Type},
+    packet::{Assemble, GetType, LongHeaderBuilder, Package, PacketBuffer, PacketContent, Type, assemble::Metadata},
 };
 
 enum Output {
@@ -64,7 +64,7 @@ fn buffer_test(test: impl FnOnce(&mut PacketBuffer<'_, bytes::buf::Limit<&mut By
     let limits_length = 128;
     let ty = LongHeaderBuilder::with_cid(Default::default(), Default::default()).initial(vec![]).get_type();
     let mut writer_0 = bytes::BufMut::limit(&mut bytes, limits_length);
-    let mut buffer = PacketBuffer::new((&mut writer_0, 0, 0), limits_quota, &mut frames, ty, 0);
+    let mut buffer = PacketBuffer::new(&mut writer_0, false, limits_quota, &mut frames, Metadata::new(ty), 0);
     test(&mut buffer, &mut Context::from_waker(Waker::noop()));
 }
 
@@ -114,9 +114,9 @@ fn close_prevents_lower_priority_sources_and_later_assembly() {
         let mut ping = Source { id: 1, priority: 0, allowed: true, output: Output::Ping, calls: &calls };
         let mut close = Source { id: 2, priority: 10, allowed: true, output: Output::Close, calls: &calls };
         assert_eq!(buffer.assemble(cx, PacketContent::EffectivePayload, &mut [&mut ping, &mut close]), Poll::Ready(1));
-        let written = buffer.written();
+        let pktlen = buffer.meta.pktlen;
         assert_eq!(buffer.assemble(cx, PacketContent::EffectivePayload, &mut [&mut ping]), Poll::Ready(0));
-        assert_eq!(buffer.written(), written);
+        assert_eq!(buffer.meta.pktlen, pktlen);
         assert_eq!(*calls.borrow(), [2]);
     });
 }
@@ -132,7 +132,7 @@ fn closed_source_preserves_earlier_writes_and_allows_later_sources() {
         assert_eq!(buffer.assemble(cx, PacketContent::EffectivePayload, &mut [&mut ping, &mut closed, &mut last]), Poll::Ready(2),);
         assert_eq!(*calls.borrow(), [1, 2, 3]);
         assert_eq!(buffer.meta.nframes, 2);
-        assert_eq!(buffer.written(), 2);
+        assert_eq!(buffer.meta.pktlen, 2);
     });
 }
 
@@ -143,7 +143,7 @@ fn initial_filters_data_only_frames_without_consuming_them() {
         let mut ping = PingFrame;
         assert_eq!(buffer.assemble(cx, PacketContent::PathValidate, &mut [&mut validation, &mut ping]), Poll::Ready(1));
         assert!(validation.is_some());
-        assert_eq!(buffer.written(), 1);
+        assert_eq!(buffer.meta.pktlen, 1);
     });
 }
 
