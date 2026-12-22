@@ -199,26 +199,37 @@ impl CongestionController {
     ///   SetLossDetectionTimer()
     /// ```
     pub fn on_ack_rcvd(&mut self, epoch: Epoch, ack_frame: &AckFrame, now: Instant) {
-        if self.discarded_epochs[epoch] {
-            return;
-        }
-        self.packet_spaces[epoch].update_largest_acked_packet(ack_frame.largest());
+        self.process_ack(epoch, ack_frame, now, true);
+    }
 
-        match self.packet_spaces[epoch].on_ack_rcvd(ack_frame, &mut self.algorithm) {
-            None => return,
-            Some(newly_acked_packets) => {
-                if epoch == Epoch::Handshake {
-                    self.hs_facts.on_handshake_acked();
-                }
-                let (largest_pn, largest_time_sent) = newly_acked_packets.largest;
-                if largest_pn == ack_frame.largest() && newly_acked_packets.include_ack_eliciting {
-                    self.rtt.update(now - largest_time_sent, Duration::from_micros(ack_frame.delay()), self.hs_facts.is_handshake_done());
-                }
-                // Process ECN information if present.
-                if ack_frame.ecn().is_some() {
-                    self.process_ecn(ack_frame, &largest_time_sent, epoch)
-                }
-            }
+    /// Apply an ACK to this path's Data records. Returns whether a new ack-eliciting packet was acknowledged.
+    pub fn on_data_ack(&mut self, ack: &AckFrame, now: Instant, received_here: bool) -> bool {
+        self.process_ack(Epoch::Data, ack, now, received_here)
+    }
+
+    fn process_ack(&mut self, epoch: Epoch, ack_frame: &AckFrame, now: Instant, received_here: bool) -> bool {
+        if self.discarded_epochs[epoch] {
+            return false;
+        }
+        let space = &mut self.packet_spaces[epoch];
+        if epoch != Epoch::Data {
+            space.update_largest_acked_packet(ack_frame.largest());
+        }
+        let Some(acked) = space.on_ack_rcvd(ack_frame, &mut self.algorithm) else {
+            return false;
+        };
+        let (largest_pn, largest_time_sent) = acked.largest;
+        if epoch == Epoch::Data {
+            // Data packet numbers are shared. Another path's progress cannot establish a loss here.
+            space.update_largest_acked_packet(largest_pn);
+        } else if epoch == Epoch::Handshake {
+            self.hs_facts.on_handshake_acked();
+        }
+        if received_here && largest_pn == ack_frame.largest() && acked.include_ack_eliciting {
+            self.rtt.update(now - largest_time_sent, Duration::from_micros(ack_frame.delay()), self.hs_facts.is_handshake_done());
+        }
+        if received_here && ack_frame.ecn().is_some() {
+            self.process_ecn(ack_frame, &largest_time_sent, epoch);
         }
 
         self.detect_lost_packets(epoch);
@@ -228,6 +239,7 @@ impl CongestionController {
             self.pto_since = None;
         }
         self.set_loss_detection_timer();
+        acked.include_ack_eliciting
     }
 
     fn detect_lost_packets(&mut self, epoch: Epoch) {
@@ -844,6 +856,59 @@ mod tests {
     fn controller() -> CongestionController {
         let feedback: Arc<dyn Resend> = Arc::new(NoopFeedback);
         controller_with_feedback(feedback)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn data_loss_threshold_uses_only_the_largest_ack_on_this_path() {
+        let mut cc = controller();
+        for pn in [100, 102] {
+            cc.on_packet_sent(pn, Epoch::Data, true, true, MSS);
+        }
+        tokio::time::advance(Duration::from_millis(50)).await;
+        // The peer acknowledges 100, 101 and 103. Only 100 belongs to this path.
+        let ack = AckFrame::new(103u32.into(), 0u32.into(), 0u32.into(), vec![(0u32.into(), 1u32.into())], None);
+        cc.on_ack_rcvd(Epoch::Data, &ack, Instant::now());
+        assert_eq!(cc.algorithm.bytes_in_flight(), MSS);
+        assert_eq!(cc.packet_spaces[Epoch::Data].largest_acked_packet, Some(100));
+        assert!(cc.packet_spaces[Epoch::Data].loss_time.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn foreign_ack_does_not_advance_loss_detection_or_reset_pto() {
+        let mut cc = controller();
+        cc.tick().unwrap();
+        cc.on_packet_sent(1, Epoch::Data, true, true, MSS);
+        tokio::time::advance(cc.get_pto(Epoch::Data)).await;
+        cc.tick().unwrap();
+        assert_eq!(cc.pto_count, 1);
+        let deadline = cc.loss_detection_timer;
+        let ack = AckFrame::new(2u32.into(), 0u32.into(), 0u32.into(), vec![], None);
+        cc.on_ack_rcvd(Epoch::Data, &ack, Instant::now());
+        assert_eq!(cc.packet_spaces[Epoch::Data].largest_acked_packet, None);
+        assert_eq!(cc.pto_count, 1);
+        assert_eq!(cc.loss_detection_timer, deadline);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cross_path_ack_releases_credit_without_rtt_or_ecn_feedback() {
+        use qbase::frame::EcnCounts;
+
+        let mut cc = controller();
+        cc.tick().unwrap();
+        cc.on_packet_sent(0, Epoch::Data, true, true, MSS);
+        let base = cc.get_pto(Epoch::Data);
+        tokio::time::advance(base).await;
+        cc.tick().unwrap();
+        assert_eq!(cc.pto_count, 1);
+        let ecn = EcnCounts::new(0u32.into(), 0u32.into(), 1u32.into());
+        let ack = AckFrame::new(0u32.into(), 0u32.into(), 0u32.into(), vec![], Some(ecn));
+        assert!(cc.on_data_ack(&ack, Instant::now(), false));
+        assert_eq!(cc.algorithm.bytes_in_flight(), 0);
+        assert_eq!(cc.algorithm.congestion_window(), INIT_CWND + MSS);
+        assert_eq!(cc.pto_count, 0);
+        assert_eq!(cc.get_pto(Epoch::Data), base);
+        assert!(!cc.on_data_ack(&ack, Instant::now(), true));
+        assert_eq!(cc.algorithm.congestion_window(), INIT_CWND + MSS);
     }
 
     #[tokio::test(start_paused = true)]

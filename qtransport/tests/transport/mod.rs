@@ -1458,8 +1458,7 @@ async fn path_validation_replies_on_ingress_and_allows_data_within_credit() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn shared_ack_only_updates_the_receiving_paths_congestion_control() {
-    use qcongestion::Transport as _;
+async fn shared_ack_credits_each_sender_once_and_samples_only_the_return_path() {
     let [(_client, transport, first), _] = pair(1);
     let second = path(&transport, 1);
     let mut first_sender = Sender::new(transport.clone(), first.clone());
@@ -1471,13 +1470,20 @@ async fn shared_ack_only_updates_the_receiving_paths_congestion_control() {
     let first_pto = first.cc.pto_base(Epoch::Data);
     let second_pto = second.cc.pto_base(Epoch::Data);
     tokio::time::advance(Duration::from_millis(5)).await;
-    let ack = AckFrame::new(1u32.into(), 0u32.into(), 1u32.into(), vec![], None);
-    acknowledge(&transport, ack, &second).unwrap();
+    let ack = transport.data.recv_frame(AckFrame::new(1u32.into(), 0u32.into(), 1u32.into(), vec![], None)).unwrap();
+    let now = tokio::time::Instant::now();
+    for (path, received_here) in [(&second, true), (&first, false)] {
+        let mut cc = path.cc.lock();
+        assert!(cc.on_data_ack(&ack, now, received_here));
+        assert!(!cc.on_data_ack(&ack, now, received_here));
+    }
     assert_eq!(first.cc.pto_base(Epoch::Data), first_pto);
     assert_ne!(second.cc.pto_base(Epoch::Data), second_pto);
     tokio::time::advance(first.cc.get_pto(Epoch::Data)).await;
-    first.cc.do_tick().unwrap();
-    assert!(first.cc.need_send_ack_eliciting(Epoch::Data) > 0);
+    for path in [first, second] {
+        path.cc.do_tick().unwrap();
+        assert_eq!(path.cc.need_send_ack_eliciting(Epoch::Data), 0);
+    }
 }
 
 #[tokio::test]
