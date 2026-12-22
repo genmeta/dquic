@@ -1,4 +1,53 @@
+use std::{future::poll_fn, task::Poll};
+
 use crate::*;
+
+async fn wait_for_initial_probe(cc: &ArcCC) -> std::io::Result<usize> {
+    let mut polls = 0;
+    poll_fn(|cx| {
+        polls += 1;
+        cc.prepare_burst_budget(cx)?;
+        if cc.need_probe(Epoch::Initial) == 0 {
+            Poll::Pending
+        } else {
+            cc.cancel();
+            Poll::Ready(Ok(polls))
+        }
+    })
+    .await
+}
+
+#[tokio::test(start_paused = true)]
+async fn pending_pto_wakes_the_sender_only_when_due() {
+    let handshake = Arc::new(HandshakeFacts::with_role(Role::Server));
+    let cc = controller_with(handshake, trackers(Arc::new(NoopFeedback)));
+    let started = Instant::now();
+    cc.on_pkt_sent(Epoch::Initial, 0, PacketContent::EffectivePayload, MSS, true, None);
+    let pto = cc.get_pto(Epoch::Initial);
+    let polls = tokio::time::timeout(2 * pto, wait_for_initial_probe(&cc)).await.unwrap().unwrap();
+    assert_eq!(polls, 2, "only registration and PTO expiry should poll the sender");
+    assert!((pto..=pto + Duration::from_millis(10)).contains(&started.elapsed()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn recovery_timeout_wakes_the_sender_before_the_next_pto() {
+    let handshake = Arc::new(HandshakeFacts::with_role(Role::Client));
+    let cc = controller_with(handshake, trackers(Arc::new(NoopFeedback)));
+    let started = Instant::now();
+    // Initial ACKs keep the window open without resetting the client's PTO backoff.
+    for pn in 0.. {
+        cc.on_pkt_sent(Epoch::Initial, pn, PacketContent::EffectivePayload, MSS, true, None);
+        tokio::time::advance(Duration::from_millis(9)).await;
+        cc.on_ack_rcvd(Epoch::Initial, &ack(pn));
+        let result = tokio::time::timeout_at(started + Duration::from_secs(60), wait_for_initial_probe(&cc)).await.unwrap();
+        if let Err(error) = result {
+            assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+            break;
+        }
+    }
+    let elapsed = started.elapsed();
+    assert!((Duration::from_secs(30)..=Duration::from_millis(30_010)).contains(&elapsed), "recovery timed out at {elapsed:?}");
+}
 
 #[tokio::test(start_paused = true)]
 async fn initial_acks_do_not_extend_the_minimum_pto_timeout() {
