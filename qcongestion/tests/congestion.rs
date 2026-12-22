@@ -478,15 +478,15 @@ async fn one_way_receive_traffic_cannot_starve_pto() {
     cc.do_tick().unwrap();
     let sent_at = Instant::now();
     cc.on_pkt_sent(Epoch::Data, 0, true, MSS, true, None);
-    for pn in 1..=7 {
+    for pn in 1..10 {
         cc.on_pkt_rcvd_at(Epoch::Data, pn, true, Instant::now());
         let deadline = sent_at + cc.get_pto(Epoch::Data);
         tokio::time::advance(deadline.saturating_duration_since(Instant::now())).await;
         cc.do_tick().unwrap();
         assert_eq!(cc.need_send_ack_eliciting(Epoch::Data), pn as usize);
     }
-    tokio::time::advance(sent_at + Duration::from_secs(16) - Instant::now()).await;
-    cc.on_pkt_rcvd_at(Epoch::Data, 8, true, Instant::now());
+    tokio::time::advance(sent_at + cc.get_pto(Epoch::Data) - Instant::now()).await;
+    cc.on_pkt_rcvd_at(Epoch::Data, 10, true, Instant::now());
     assert_eq!(cc.do_tick().unwrap_err().kind(), std::io::ErrorKind::TimedOut);
 }
 
@@ -503,7 +503,7 @@ async fn ack_ranges_keep_healthy_path_alive_while_other_path_times_out() {
     healthy.on_pkt_sent(Epoch::Data, 10, true, MSS, true, None);
     healthy.on_ack_rcvd(Epoch::Data, &AckFrame::new(10u32.into(), 0u32.into(), 0u32.into(), vec![(0u32.into(), 0u32.into())], None));
 
-    for timeout_count in 1..=7 {
+    for timeout_count in 1..10 {
         let pn = 10 + timeout_count * 2;
         healthy.on_pkt_sent(Epoch::Data, pn, true, MSS, true, None);
         healthy.on_ack_rcvd(Epoch::Data, &ack(pn));
@@ -514,8 +514,8 @@ async fn ack_ranges_keep_healthy_path_alive_while_other_path_times_out() {
         assert_eq!(healthy.get_pto(Epoch::Data), healthy.pto_base(Epoch::Data));
         black_holed.do_tick().unwrap();
     }
-    assert_eq!(black_holed.need_send_ack_eliciting(Epoch::Data), 7);
-    tokio::time::advance(sent_at + Duration::from_secs(16) - Instant::now()).await;
+    assert_eq!(black_holed.need_send_ack_eliciting(Epoch::Data), 9);
+    tokio::time::advance(sent_at + black_holed.get_pto(Epoch::Data) - Instant::now()).await;
     healthy.do_tick().unwrap();
     assert_eq!(black_holed.do_tick().unwrap_err().kind(), std::io::ErrorKind::TimedOut);
     healthy.on_path_lost();

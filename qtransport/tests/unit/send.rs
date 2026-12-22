@@ -1690,12 +1690,12 @@ async fn collection_reports_unanswered_probes_as_an_io_timeout() {
     path.validation.exempt().unwrap();
     let sent_at = tokio::time::Instant::now();
     path.cc.on_pkt_sent(Epoch::Initial, 0, true, 1200, true, None);
-    for _ in 0..6 {
+    for _ in 1..10 {
         let deadline = sent_at + path.cc.get_pto(Epoch::Initial);
         tokio::time::advance(deadline.saturating_duration_since(tokio::time::Instant::now())).await;
         path.cc.do_tick().unwrap();
     }
-    let deadline = (sent_at + path.cc.get_pto(Epoch::Initial)).max(sent_at + Duration::from_secs(16));
+    let deadline = sent_at + path.cc.get_pto(Epoch::Initial);
     tokio::time::advance(deadline.saturating_duration_since(tokio::time::Instant::now())).await;
     let mut datagrams = [Datagram::default()];
     let mut frames = Vec::new();
@@ -2624,14 +2624,13 @@ async fn failed_burst_preparation_preserves_the_selected_paths_send_state() {
     assert!(matches!(poll_collect(&path, &mut datagrams, &mut frames, &mut cx), Poll::Ready(Ok(1))));
     submit_initial(&path, &space, &mut datagrams);
     path.refresh(&mut datagrams, &mut frames);
-    for _ in 0..6 {
+    for _ in 1..10 {
         tokio::time::advance(path.cc.get_pto(Epoch::Initial)).await;
         assert!(matches!(poll_collect(&path, &mut datagrams, &mut frames, &mut cx), Poll::Ready(Ok(1))));
         submit_initial(&path, &space, &mut datagrams);
         path.refresh(&mut datagrams, &mut frames);
     }
-    // Recovery requires both seven PTOs and its minimum sixteen-second window.
-    tokio::time::advance(path.cc.get_pto(Epoch::Initial).max(Duration::from_secs(16))).await;
+    tokio::time::advance(path.cc.get_pto(Epoch::Initial)).await;
     let result = poll_collect(&path, &mut datagrams, &mut frames, &mut cx);
     assert!(matches!(&result, Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::TimedOut), "{result:?}");
     assert!(datagrams[0].packets.is_empty());
