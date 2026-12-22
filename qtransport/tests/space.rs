@@ -100,6 +100,81 @@ async fn retiring_early_spaces_preserves_data_and_is_idempotent() {
     assert!(spaces.get(Epoch::Data).is_none());
 }
 
+fn initial_with_pending_ack(role: Role) -> (Arc<InitialSpace>, ArcCC) {
+    let facts = Arc::new(HandshakeFacts::with_role(role));
+    facts.quit_mp_replaying();
+    let side = match role {
+        Role::Client => tls_backend::Side::Client,
+        Role::Server => tls_backend::Side::Server,
+    };
+    let initial =
+        Arc::new(InitialSpace::new(Default::default(), ArcKeys::new(initial_keys(side)), None, facts.clone(), Default::default()));
+    let validation = ArcValidation::new();
+    validation.on_received(MSS);
+    let cc = ArcCC::new(Algorithm::NewReno, Duration::ZERO, Default::default(), facts, validation, Arc::new(AtomicU16::new(MSS as u16)));
+    initial.rcvd_journal.on_rcvd_pn(13, true, cc.get_pto(Epoch::Initial));
+    cc.on_pkt_rcvd_at(Epoch::Initial, 13, PacketContent::JustPing, tokio::time::Instant::now());
+    (initial, cc)
+}
+
+fn assemble_initial_ack(initial: Arc<InitialSpace>, cc: &ArcCC, capacity: usize) -> qbase::packet::assemble::Metadata {
+    let mut cx = Context::from_waker(Waker::noop());
+    cc.prepare_burst_budget(&mut cx).unwrap();
+    assert_eq!(cc.need_probe(Epoch::Initial), 0);
+    let mut ack = (Epoch::Initial, initial.rcvd_journal.ack_package(cc.need_ack(Epoch::Initial)));
+    let spaces = ArcSpaces::default();
+    spaces.add(initial);
+    let mut bytes = [0; MSS];
+    let (size, packets) = spaces.poll_dump(
+        &mut cx,
+        &mut cc.lock(),
+        0,
+        Default::default(),
+        &mut bytes[..capacity],
+        PacketContent::PathValidate,
+        &mut Vec::new(),
+        &mut [&mut ack],
+    );
+    assert_eq!(packets.len(), 1);
+    assert_eq!(packets[0].pktlen, size);
+    assert_eq!(packets[0].ack, Some(13));
+    packets[0]
+}
+
+#[tokio::test(start_paused = true)]
+async fn initial_ack_only_requires_padding_on_the_client() {
+    for role in [Role::Client, Role::Server] {
+        let (initial, cc) = initial_with_pending_ack(role);
+        let budget = cc.burst_budget();
+        let packet = assemble_initial_ack(initial, &cc, MSS);
+        assert!(!packet.content.is_ack_eliciting());
+        assert_eq!(packet.in_flight, role == Role::Client);
+        assert_eq!(packet.pktlen == MSS, role == Role::Client);
+        let charged = if role == Role::Client { MSS } else { 0 };
+        assert_eq!(cc.burst_budget(), budget - charged);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn server_initial_ack_does_not_wait_for_crypto_credit() {
+    for (full_window, capacity) in [(true, MSS), (false, 128), (false, MSS)] {
+        let (initial, cc) = initial_with_pending_ack(Role::Server);
+        initial.crypto.writer().write_all(b"ServerHello").await.unwrap();
+        let sent = if full_window { cc.burst_budget() } else { MSS };
+        cc.on_pkt_sent(Epoch::Initial, record(&initial), PacketContent::EffectivePayload, sent, true, None);
+        assert_eq!(cc.burst_budget() == 0, full_window);
+        let packet = assemble_initial_ack(initial, &cc, capacity);
+        if full_window || capacity < MSS {
+            assert!(packet.pktlen < MSS);
+            assert_eq!(packet.nframes, 1);
+            assert!(!packet.in_flight);
+        } else {
+            assert_eq!(packet.pktlen, MSS);
+            assert!(packet.content.is_effective_payload());
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn handshake_probe_includes_server_hello_lost_before_pto() {
     use qbase::util::IndexDeque;

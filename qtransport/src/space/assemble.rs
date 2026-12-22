@@ -15,12 +15,13 @@ use qbase::{
         PacketContent,
         assemble::{Metadata, Package},
     },
+    role::Role,
     util::IndexDeque,
 };
 use qcongestion::{CongestionController, MSS};
 use smallvec::SmallVec;
 
-use super::Encapsulate;
+use super::{Encapsulate, MIN_INITIAL_DATAGRAM_SIZE};
 
 struct Spaces(IndexDeque<Arc<dyn Encapsulate>, 2>);
 
@@ -87,7 +88,7 @@ impl ArcSpaces {
             bytes.len().min(quota.saturating_sub(overhead).max(cc.probe_quota(Epoch::Initial)))
         };
         let mut datagram = Cursor::new(&mut bytes[..length]);
-        let result = spaces.poll_dump_at(cx, cc, dcid, Epoch::Initial, &mut datagram, packet_content, None, frames, sources);
+        let result = spaces.poll_dump_at(cx, cc, dcid, Epoch::Initial, &mut datagram, packet_content, 0, frames, sources);
         let in_flight: usize = result.1.iter().filter(|meta| meta.in_flight).map(|meta| meta.pktlen).sum();
         if in_flight > 0 {
             cc.on_pkt_sealed(in_flight + overhead);
@@ -114,7 +115,7 @@ impl Spaces {
         epoch: Epoch,
         datagram: &mut Cursor<&mut [u8]>,
         packet_content: PacketContent,
-        min_size: Option<usize>,
+        min_size: usize,
         frames: &mut Vec<GuaranteedFrame>,
         sources: &mut [&mut dyn for<'b> Package<&'b mut [u8]>],
     ) -> (usize, SmallVec<[Metadata; 1]>) {
@@ -128,19 +129,24 @@ impl Spaces {
                     Poll::Ready(result) => result,
                     Poll::Pending => (None, 0),
                 };
-                let min_size = Self::adjust_min_size(min_size, epoch, pktlen);
                 match packet {
                     None if epoch == Epoch::Data => (0, SmallVec::new()),
                     None => self.poll_dump_at(cx, cc, dcid, epoch.next(), datagram, packet_content, min_size, frames, sources),
                     Some(mut packet) => {
+                        // RFC 9000 §14.1 only requires servers to pad ack-eliciting Initials.
+                        let min_size = if epoch == Epoch::Initial && (cc.role() == Role::Client || packet.meta.content.is_ack_eliciting()) {
+                            MIN_INITIAL_DATAGRAM_SIZE
+                        } else {
+                            min_size
+                        };
+                        let remaining = min_size.saturating_sub(pktlen);
                         let (n, mut packets) = if epoch == Epoch::Data {
                             (0, SmallVec::new())
                         } else {
-                            self.poll_dump_at(cx, cc, dcid, epoch.next(), datagram, packet_content, min_size, frames, sources)
+                            self.poll_dump_at(cx, cc, dcid, epoch.next(), datagram, packet_content, remaining, frames, sources)
                         };
                         if n == 0 {
-                            let padlen = min_size.unwrap_or(0);
-                            pktlen += packet.padding(&mut datagram.get_mut()[offset..], padlen);
+                            pktlen += packet.padding(&mut datagram.get_mut()[offset..], remaining);
                             datagram.set_position((offset + pktlen) as u64);
                         }
                         let generation = packet.seal(&mut datagram.get_mut()[offset..offset + pktlen]);
@@ -154,9 +160,5 @@ impl Spaces {
                 }
             }
         }
-    }
-
-    fn adjust_min_size(min_size: Option<usize>, epoch: Epoch, pktlen: usize) -> Option<usize> {
-        (epoch == Epoch::Initial && pktlen > 0).then_some(1200).or(min_size).map(|size| size.saturating_sub(pktlen))
     }
 }

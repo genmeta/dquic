@@ -21,6 +21,7 @@ use qbase::{
         PacketContent, PacketNumber,
         assemble::{Metadata, Package},
     },
+    role::Role,
 };
 use qcongestion::CongestionController;
 use qevent::quic::recovery::PacketLostTrigger;
@@ -44,6 +45,8 @@ pub use handshake::HandshakeSpace;
 pub use initial::InitialSpace;
 
 pub use crate::keys::Keys;
+
+const MIN_INITIAL_DATAGRAM_SIZE: usize = 1200;
 
 #[derive(Clone)]
 pub struct Space<K> {
@@ -284,9 +287,13 @@ pub trait Encapsulate: Transmit {
     ) -> Poll<(Option<Packet>, usize)> {
         let probe_quota = cc.probe_quota(self.epoch());
         let mut probe = (probe_quota > 0).then_some(PingFrame);
-        let quota = cc.burst_budget().max(probe_quota);
-        if self.epoch() == Epoch::Initial && (datagram.get_ref().len() < 1200 || quota < 1200) {
-            return Poll::Ready((None, 0));
+        let mut quota = cc.burst_budget().max(probe_quota);
+        if self.epoch() == Epoch::Initial && quota.min(datagram.get_ref().len()) < MIN_INITIAL_DATAGRAM_SIZE {
+            if cc.role() == Role::Client {
+                return Poll::Ready((None, 0));
+            }
+            // A server can still ACK, but PING or CRYPTO would require a full datagram.
+            quota = 0;
         }
         let Some(mut packet) = self.packet(dcid) else {
             return Poll::Ready((None, 0));
