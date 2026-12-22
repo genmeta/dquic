@@ -16,6 +16,8 @@ use crate::{
     path::{Datagram, Path},
 };
 
+mod handoff;
+
 fn registered(paths: &Paths, route: Pathway) -> Arc<Path> {
     crate::common::registered_path(
         paths,

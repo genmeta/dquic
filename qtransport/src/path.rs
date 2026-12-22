@@ -2,7 +2,7 @@
 use std::{
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU16, Ordering},
+        atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering},
     },
     task::Waker,
     time::Duration,
@@ -49,6 +49,8 @@ pub struct Path {
     is_active: AtomicBool,
     /// Client-side amplification exemption alone does not prove delivery.
     proven: AtomicBool,
+    /// Last Data PTO handed off since this path made delivery progress.
+    last_handoff_pto: AtomicU32,
 }
 
 impl Path {
@@ -96,6 +98,7 @@ impl Path {
             progress,
             is_active: AtomicBool::new(is_active),
             proven: AtomicBool::new(false),
+            last_handoff_pto: AtomicU32::new(0),
         }
     }
 

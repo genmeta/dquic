@@ -123,7 +123,7 @@ impl SentJournal {
         self.reclaim();
     }
 
-    fn resend(&mut self, pn: u64, mut on_frame: impl FnMut(&GuaranteedFrame)) {
+    fn resend(&mut self, pn: u64, mut on_frame: impl FnMut(&GuaranteedFrame)) -> bool {
         if let Some(record) = self.packets.get_mut(&pn)
             && let SentPacketState::Flighting { retrans_at, expire_after } = record.state
         {
@@ -133,7 +133,9 @@ impl SentJournal {
             for index in record.frame_range.clone() {
                 on_frame(self.frames[index].as_ref().unwrap());
             }
+            return !record.frame_range.is_empty();
         }
+        false
     }
 
     /// Remove a terminal packet and its current deadline together.
@@ -255,11 +257,14 @@ impl ArcSentJournal {
 
     /// Report loss directly to frame owners while retaining the original for late ACKs.
     /// Like acknowledge, callbacks must not call back into CC or this journal.
-    pub fn resend(&self, pns: &mut dyn Iterator<Item = u64>, mut on_frame: impl FnMut(&GuaranteedFrame)) {
-        let mut records = self.0.lock().unwrap();
-        for pn in pns {
-            records.resend(pn, &mut on_frame);
-        }
+    pub fn resend(&self, pns: &mut dyn Iterator<Item = u64>, on_frame: impl FnMut(&GuaranteedFrame)) {
+        self.resend_up_to(pns, usize::MAX, on_frame);
+    }
+
+    /// Count only packets that actually notify frame owners, preserving submission order.
+    pub fn resend_up_to(&self, pns: &mut dyn Iterator<Item = u64>, limit: usize, mut on_frame: impl FnMut(&GuaranteedFrame)) -> usize {
+        let mut records = self.lock_guard();
+        pns.filter(|&pn| records.resend(pn, &mut on_frame)).take(limit).count()
     }
 
     /// Process due deadlines and immediately notify frame owners of loss.

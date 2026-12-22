@@ -41,8 +41,15 @@ impl Paths {
         }
         // A PTO suspends shared payload only while a healthy alternative exists.
         let healthy = ready.iter().any(|(_, stats, _)| stats.data_pto_count == 0);
+        let mut handoffs = SmallVec::<[_; 4]>::new();
         if healthy {
-            ready.retain(|(_, stats, _)| stats.data_pto_count == 0);
+            ready.retain(|(path, stats, _)| {
+                let pto = stats.data_pto_count;
+                if pto > 0 && path.last_handoff_pto.load(Ordering::Relaxed) != pto {
+                    handoffs.push((*path, pto));
+                }
+                pto == 0
+            });
         } else if ready.iter().any(|(_, _, active)| *active) {
             ready.retain(|(_, _, active)| *active);
         }
@@ -74,6 +81,18 @@ impl Paths {
             }
         }
 
+        // A backup may have room even when all normally selected paths are full.
+        if !handoffs.is_empty() {
+            match ready.iter().position(|(_, stats, _)| stats.congestion_window.saturating_sub(stats.bytes_in_flight) >= stats.mtu) {
+                Some(index) if index >= count => {
+                    ready.swap(count, index);
+                    count += 1;
+                }
+                None => handoffs.clear(),
+                _ => {}
+            }
+        }
+
         // Enable replacements first. Never wake a sender under the path table lock.
         let selected = &ready[..count];
         for &(path, _, active) in selected {
@@ -92,10 +111,27 @@ impl Paths {
                 path.disable();
             }
         }
+        for (path, pto) in handoffs {
+            path.handoff(&data, pto, if pto == 1 { 2 } else { usize::MAX });
+        }
     }
 }
 
 impl Path {
+    fn handoff(&self, data: &DataSpace, expected_pto: u32, limit: usize) -> usize {
+        let cc = self.cc.lock();
+        if self.is_active()
+            || self.validation.is_cancelled()
+            || cc.path_stats().data_pto_count != expected_pto
+            || self.last_handoff_pto.load(Ordering::Relaxed) == expected_pto
+        {
+            return 0;
+        }
+        // Only the journal requeues frames. CC keeps the originals in flight.
+        self.last_handoff_pto.store(expected_pto, Ordering::Relaxed);
+        data.resend_up_to(&mut cc.in_flight_data(), limit)
+    }
+
     fn priority(&self) -> (u8, bool, bool) {
         let remote = self.pathway.remote();
         let relay = self.pathway.local().kind() == Kind::Mediate || remote.kind() == Kind::Mediate;
