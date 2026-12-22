@@ -8,7 +8,7 @@ use qbase::{
     error::{ErrorKind, QuicError},
     frame::{Frame, FrameReader},
     net::{addr::EndpointAddr, route::Pathway},
-    packet::{DataHeader, Packet as ParsedPacket, PacketReader, long},
+    packet::{DataHeader, Packet as ParsedPacket, PacketContent, PacketReader, long},
     role::Role,
 };
 use qcongestion::Transport as _;
@@ -119,7 +119,7 @@ async fn only_an_ack_eliciting_send_starts_the_connection_idle_timer() {
     paths.progress.on_initial_received(crate::common::cid_value(&paths.cid_registry.remote.apply_dcid()));
     paths.progress.on_path_selected(&paths, &path);
     space.rcvd_journal.on_rcvd_pn(0, true, Duration::from_secs(1));
-    path.cc.on_pkt_rcvd_at(Epoch::Initial, 0, true, Instant::now());
+    path.cc.on_pkt_rcvd_at(Epoch::Initial, 0, PacketContent::EffectivePayload, Instant::now());
     let mut buffers = [BytesMut::zeroed(1500)];
     let mut lines = [Line::new(Link::new(local.addr(), peer.address()), 64, None, 1500)];
     tokio::time::timeout(Duration::from_secs(1), peer.receive(&mut buffers, &mut lines)).await.unwrap().unwrap();

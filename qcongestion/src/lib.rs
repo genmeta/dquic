@@ -1,6 +1,6 @@
 use std::{io, task::Context};
 
-use qbase::{Epoch, frame::AckFrame};
+use qbase::{Epoch, frame::AckFrame, packet::PacketContent};
 use qevent::quic::recovery::PacketLostTrigger;
 use tokio::time::{Duration, Instant};
 
@@ -33,22 +33,22 @@ pub trait Transport {
 
     /// Returns the prepared assembly budget, or computes live credit outside assembly.
     /// A prepared budget retains its remainder even when it is smaller than one MTU.
-    fn send_quota(&self) -> usize;
-
-    /// Records the sending of a packet, which may affect congestion control state.
-    /// # Parameters
-    /// - `pn`: The packet number of the sent packet.
-    /// - `is_ack_eliciting`: A boolean indicating whether the packet is ack-eliciting.
-    /// - `sent_bytes`: The number of bytes sent in this packet.
-    /// - `in_flight`: A boolean indicating whether the packet is considered in-flight.
-    /// - `ack`: An optional `u64` representing the largest acknowledged packet number if an AckFrame was included.
-    fn on_pkt_sent(&self, epoch: Epoch, pn: u64, is_ack_eliciting: bool, sent_bytes: usize, in_flight: bool, ack: Option<u64>);
+    fn burst_budget(&self) -> usize;
 
     /// Discard the assembly budget after submission or cancellation.
     fn refresh_budget(&self);
 
-    /// Schedule an ACK using the packet's arrival time, even if decryption was delayed.
-    fn on_pkt_rcvd_at(&self, epoch: Epoch, pn: u64, is_ack_eliciting: bool, rcvd_at: Instant);
+    /// Records the sending of a packet, which may affect congestion control state.
+    /// # Parameters
+    /// - `pn`: The packet number of the sent packet.
+    /// - `content`: The packet's frame classification, used to determine whether it elicits an ACK.
+    /// - `sent_bytes`: The number of bytes sent in this packet.
+    /// - `in_flight`: A boolean indicating whether the packet is considered in-flight.
+    /// - `ack`: An optional `u64` representing the largest acknowledged packet number if an AckFrame was included.
+    fn on_pkt_sent(&self, epoch: Epoch, pn: u64, content: PacketContent, sent_bytes: usize, in_flight: bool, ack: Option<u64>);
+
+    /// Schedule an ACK for ack-eliciting packets using the arrival time, even if decryption was delayed.
+    fn on_pkt_rcvd_at(&self, epoch: Epoch, pn: u64, content: PacketContent, rcvd_at: Instant);
 
     /// Checks if an AckFrame should be sent in the next packet for the given epoch.
     /// # Returns
@@ -56,7 +56,7 @@ pub trait Transport {
     fn need_ack(&self, space: Epoch) -> Option<(u64, Instant)>;
 
     /// Checks if an ack-eliciting packet should be sent for the given epoch.
-    fn need_send_ack_eliciting(&self, space: Epoch) -> usize;
+    fn need_probe(&self, space: Epoch) -> usize;
 
     /// Updates the congestion control state upon receiving an AckFrame.
     fn on_ack_rcvd(&self, space: Epoch, ack_frame: &AckFrame);

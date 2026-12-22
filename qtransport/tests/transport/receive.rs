@@ -69,7 +69,7 @@ pub(super) async fn receive_packets<H, M>(
                 }
                 let pto = path.cc.get_pto(epoch);
                 journal.on_rcvd_pn(pn, content.is_ack_eliciting(), pto);
-                path.cc.on_pkt_rcvd_at(epoch, pn, content.is_ack_eliciting(), rcvd_at);
+                path.cc.on_pkt_rcvd_at(epoch, pn, content, rcvd_at);
                 path.wake_sender();
             }
             Ok(())

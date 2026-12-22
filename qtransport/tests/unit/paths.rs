@@ -6,6 +6,7 @@ use qbase::{
     error::ErrorKind,
     frame::{Frame, NewConnectionIdFrame, PathChallengeFrame, io::ReceiveFrame},
     net::{addr::EndpointAddr, route::Pathway},
+    packet::PacketContent,
     role::Role,
 };
 use qprotocol::{QuicProtocol, UdpSocket};
@@ -156,7 +157,7 @@ async fn schedule_adds_one_path_per_base_pto_of_sustained_backlog() {
     check([true, true, true]);
     large.cancel(0);
     // A and B have two windows of work left, but B's window is partly occupied.
-    b.cc.on_pkt_sent(Epoch::Data, 0, true, MSS, true, None);
+    b.cc.on_pkt_sent(Epoch::Data, 0, PacketContent::EffectivePayload, MSS, true, None);
     check([true, true, true]);
     medium.cancel(0);
     check([true, true, false]);
@@ -184,7 +185,7 @@ async fn schedule_yields_on_pto_but_keeps_a_sender_until_its_socket_is_removed()
     let b = registered(&paths, Pathway::new(other, "8.8.8.8:443".parse().unwrap()));
     issue_cid(&paths, 1);
     paths.schedule(&mut None);
-    a.cc.on_pkt_sent(Epoch::Data, 0, true, MSS, true, None);
+    a.cc.on_pkt_sent(Epoch::Data, 0, PacketContent::EffectivePayload, MSS, true, None);
     tokio::time::advance(a.cc.pto_base(Epoch::Data)).await;
     paths.schedule(&mut None);
     assert!(a.is_active() && !b.is_active(), "unvalidated alternative");
@@ -192,7 +193,7 @@ async fn schedule_yields_on_pto_but_keeps_a_sender_until_its_socket_is_removed()
     paths.schedule(&mut None);
     assert!(!a.is_active() && b.is_active());
     assert_eq!(a.cc.lock().path_stats().bytes_in_flight, MSS);
-    b.cc.on_pkt_sent(Epoch::Data, 1, true, MSS, true, None);
+    b.cc.on_pkt_sent(Epoch::Data, 1, PacketContent::EffectivePayload, MSS, true, None);
     tokio::time::advance(b.cc.pto_base(Epoch::Data)).await;
     paths.schedule(&mut None);
     assert!(b.is_active(), "all paths are probing");
@@ -209,7 +210,7 @@ async fn schedule_yields_on_pto_but_keeps_a_sender_until_its_socket_is_removed()
 #[tokio::test(start_paused = true)]
 async fn exempt_client_path_probes_once_and_needs_delivery_before_taking_over() {
     use futures::FutureExt;
-    use qbase::{frame::AckFrame, packet::PacketContent};
+    use qbase::frame::AckFrame;
     use tokio::time::Instant;
 
     let (paths, data) = super::send::data_spaces(Role::Client, Duration::ZERO);
@@ -278,7 +279,7 @@ async fn confirmation_keeps_only_the_selected_path_active_while_others_validate(
 #[tokio::test(start_paused = true)]
 async fn deactivation_returns_unsubmitted_responses_to_the_same_path_and_streams_to_the_next() {
     use futures::FutureExt;
-    use qbase::{frame::GuaranteedFrame, packet::PacketContent};
+    use qbase::frame::GuaranteedFrame;
     use tokio::io::AsyncWriteExt;
 
     let (socket, local) = local_socket();
@@ -355,7 +356,6 @@ async fn partial_submission_removes_only_the_responses_in_the_submitted_prefix()
 #[tokio::test(start_paused = true)]
 async fn standby_answers_a_challenge_without_taking_shared_data() {
     use futures::FutureExt;
-    use qbase::packet::PacketContent;
     use tokio::io::AsyncWriteExt;
 
     let (paths, data) = super::send::data_spaces(Role::Server, Duration::ZERO);
@@ -391,8 +391,8 @@ async fn existing_and_new_paths_observe_shared_handshake_progress_on_tick() {
 
     let paths = paths(Role::Client);
     let first = paths.add_path(pathway(30002));
-    first.cc.on_pkt_rcvd_at(Epoch::Initial, 0, true, tokio::time::Instant::now());
-    first.cc.on_pkt_rcvd_at(Epoch::Handshake, 0, true, tokio::time::Instant::now());
+    first.cc.on_pkt_rcvd_at(Epoch::Initial, 0, PacketContent::EffectivePayload, tokio::time::Instant::now());
+    first.cc.on_pkt_rcvd_at(Epoch::Handshake, 0, PacketContent::EffectivePayload, tokio::time::Instant::now());
     assert!(first.cc.need_ack(Epoch::Initial).is_some());
     assert!(first.cc.need_ack(Epoch::Handshake).is_some());
 
@@ -402,8 +402,8 @@ async fn existing_and_new_paths_observe_shared_handshake_progress_on_tick() {
     assert!(first.cc.need_ack(Epoch::Handshake).is_some());
     let second = paths.add_path(pathway(30003));
     second.cc.do_tick().unwrap();
-    second.cc.on_pkt_rcvd_at(Epoch::Initial, 0, true, tokio::time::Instant::now());
-    second.cc.on_pkt_rcvd_at(Epoch::Handshake, 0, true, tokio::time::Instant::now());
+    second.cc.on_pkt_rcvd_at(Epoch::Initial, 0, PacketContent::EffectivePayload, tokio::time::Instant::now());
+    second.cc.on_pkt_rcvd_at(Epoch::Handshake, 0, PacketContent::EffectivePayload, tokio::time::Instant::now());
     assert!(second.cc.need_ack(Epoch::Initial).is_none());
     assert!(second.cc.need_ack(Epoch::Handshake).is_some());
 
@@ -416,7 +416,7 @@ async fn existing_and_new_paths_observe_shared_handshake_progress_on_tick() {
     let third = paths.add_path(pathway(30004));
     third.cc.do_tick().unwrap();
     for epoch in [Epoch::Initial, Epoch::Handshake] {
-        third.cc.on_pkt_rcvd_at(epoch, 0, true, tokio::time::Instant::now());
+        third.cc.on_pkt_rcvd_at(epoch, 0, PacketContent::EffectivePayload, tokio::time::Instant::now());
         assert!(third.cc.need_ack(epoch).is_none());
     }
     paths.retire_all();
@@ -424,7 +424,6 @@ async fn existing_and_new_paths_observe_shared_handshake_progress_on_tick() {
 
 #[tokio::test(start_paused = true)]
 async fn clean_stops_idle_expiry_and_releases_paths_spaces_and_recovery() {
-    use qbase::packet::PacketContent;
     use qcongestion::Transport as _;
     use tokio::time::Instant;
 
@@ -435,7 +434,7 @@ async fn clean_stops_idle_expiry_and_releases_paths_spaces_and_recovery() {
     let response = first.validation.respond();
     for path in [&first, &second] {
         for epoch in [Epoch::Initial, Epoch::Handshake] {
-            path.cc.on_pkt_sent(epoch, 0, true, 1200, true, None);
+            path.cc.on_pkt_sent(epoch, 0, PacketContent::EffectivePayload, 1200, true, None);
         }
     }
     paths.clean();
@@ -454,8 +453,8 @@ async fn clean_stops_idle_expiry_and_releases_paths_spaces_and_recovery() {
         assert!(matches!(super::borrow(path), std::task::Poll::Ready(None)));
         assert!(path.heartbeat.on_rcvd_at(PacketContent::EffectivePayload, Instant::now()).is_err());
         path.cc.do_tick().unwrap();
-        assert_eq!(path.cc.need_send_ack_eliciting(Epoch::Initial), 0);
-        assert_eq!(path.cc.need_send_ack_eliciting(Epoch::Handshake), 0);
+        assert_eq!(path.cc.need_probe(Epoch::Initial), 0);
+        assert_eq!(path.cc.need_probe(Epoch::Handshake), 0);
     }
     paths.terminator.terminate();
     crate::common::wait_for_sender_exit(&first).await;

@@ -437,7 +437,7 @@ async fn address_validation_uses_available_budget_without_forcing_padding() {
         spaces.add(transport.data.clone());
         let mut cx = Context::from_waker(std::task::Waker::noop());
         path.cc.prepare_burst_budget(&mut cx).unwrap();
-        path.cc.on_pkt_sealed(path.cc.send_quota() - quota);
+        path.cc.on_pkt_sealed(path.cc.burst_budget() - quota);
         let mut source = (Epoch::Data, Some(PathChallengeFrame::from_slice(&[7; 8])));
         let mut borrowed = &mut source;
         let mut recorded = Vec::new();
@@ -1322,7 +1322,7 @@ async fn data_pto_preserves_empty_fin_across_cancelled_submission() {
     tokio::time::advance(cp.cc.pto_base(Epoch::Data)).await;
     assert!(sender.prepare().unwrap());
     drop(sender);
-    assert_eq!(cp.cc.need_send_ack_eliciting(Epoch::Data), 1);
+    assert_eq!(cp.cc.need_probe(Epoch::Data), 1);
     let probe = emit(&mut Sender::new(ct.clone(), cp.clone()));
     let pn = receive(&st, &sp, &probe).unwrap();
     let (_, mut reader) = server.accept_uni_stream().now_or_never().expect("probe must carry FIN").unwrap();
@@ -1566,7 +1566,7 @@ async fn shared_ack_credits_each_sender_once_and_samples_only_the_return_path() 
     tokio::time::advance(first.cc.get_pto(Epoch::Data)).await;
     for path in [first, second] {
         path.cc.do_tick().unwrap();
-        assert_eq!(path.cc.need_send_ack_eliciting(Epoch::Data), 0);
+        assert_eq!(path.cc.need_probe(Epoch::Data), 0);
     }
 }
 

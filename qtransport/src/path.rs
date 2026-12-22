@@ -160,7 +160,7 @@ impl Path {
                 } else {
                     0
                 };
-            cc.on_pkt_sent(epoch, meta.pn, meta.content.is_ack_eliciting(), sent_bytes, meta.in_flight, meta.ack);
+            cc.on_pkt_sent(epoch, meta.pn, meta.content, sent_bytes, meta.in_flight, meta.ack);
             if meta.path_responses > 0 {
                 self.validation.on_response_sent(meta.path_responses);
             }

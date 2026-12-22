@@ -133,12 +133,12 @@ async fn handshake_probe_includes_server_hello_lost_before_pto() {
         initial.crypto.writer().write_all(b"ServerHello").await.unwrap();
         handshake.crypto.writer().write_all(b"handshake").await.unwrap();
         let hello = record(&initial);
-        cc.on_pkt_sent(Epoch::Initial, hello, true, 140, true, None);
-        cc.on_pkt_sent(Epoch::Handshake, record(&handshake), true, 1060, true, None);
+        cc.on_pkt_sent(Epoch::Initial, hello, PacketContent::EffectivePayload, 140, true, None);
+        cc.on_pkt_sent(Epoch::Handshake, record(&handshake), PacketContent::EffectivePayload, 1060, true, None);
         // Acknowledging a later padded Initial can declare ServerHello lost before the PTO.
         let (padded, _) = initial.next_pn();
         initial.on_sent(padded, true, Duration::from_secs(3));
-        cc.on_pkt_sent(Epoch::Initial, padded, false, 1200, true, Some(0));
+        cc.on_pkt_sent(Epoch::Initial, padded, PacketContent::NonAckEliciting, 1200, true, Some(0));
         tokio::time::advance(cc.get_pto(Epoch::Initial) / 2).await;
         let ack = |pn: u64| AckFrame::new(pn.try_into().unwrap(), 0u32.into(), 0u32.into(), vec![], None);
         assert!(!initial.recv_frame(ack(padded)).unwrap().1);
@@ -150,13 +150,13 @@ async fn handshake_probe_includes_server_hello_lost_before_pto() {
 
         tokio::time::advance(cc.get_pto(Epoch::Handshake)).await;
         let mut cx = Context::from_waker(Waker::noop());
-        let quota = cc.send_quota();
+        let quota = cc.burst_budget();
         assert!(quota >= MSS);
         cc.prepare_burst_budget(&mut cx).unwrap();
-        assert_eq!(cc.send_quota(), quota);
+        assert_eq!(cc.burst_budget(), quota);
         assert_eq!(cc.lock().probe_quota(Epoch::Initial), 0, "ServerHello uses ordinary credit");
-        assert_eq!(cc.need_send_ack_eliciting(Epoch::Initial), 0);
-        assert_eq!(cc.need_send_ack_eliciting(Epoch::Handshake), 1);
+        assert_eq!(cc.need_probe(Epoch::Initial), 0);
+        assert_eq!(cc.need_probe(Epoch::Handshake), 1);
         let mut assemble = || {
             spaces.poll_dump(
                 &mut cx,
@@ -180,14 +180,14 @@ async fn handshake_probe_includes_server_hello_lost_before_pto() {
             assert!(packets[0].pktlen < 1200);
             assert_eq!(size, 1200);
         }
-        assert_eq!(cc.send_quota(), quota - size);
+        assert_eq!(cc.burst_budget(), quota - size);
         handshake.crypto.writer().write_all(b"more").await.unwrap();
         let (next_size, next) = assemble();
         assert_eq!(next.len(), 1);
         assert!(next[0].content.is_effective_payload());
-        assert_eq!(cc.send_quota(), quota - size - next_size);
+        assert_eq!(cc.burst_budget(), quota - size - next_size);
         assert_eq!(assemble().0, 0, "the next datagram must not repeat the probe PING");
-        assert_eq!(cc.need_send_ack_eliciting(Epoch::Handshake), 1, "only submission consumes the probe");
+        assert_eq!(cc.need_probe(Epoch::Handshake), 1, "only submission consumes the probe");
     }
 }
 
@@ -222,8 +222,8 @@ async fn full_initial_datagram_leaves_the_handshake_probe_for_the_next_datagram(
         );
         path.validation.exempt().unwrap();
         let cc = &path.cc;
-        cc.on_pkt_sent(Epoch::Initial, 0, true, cc.send_quota() - quota - MSS, true, None);
-        cc.on_pkt_sent(Epoch::Handshake, 0, true, MSS, true, None);
+        cc.on_pkt_sent(Epoch::Initial, 0, PacketContent::EffectivePayload, cc.burst_budget() - quota - MSS, true, None);
+        cc.on_pkt_sent(Epoch::Handshake, 0, PacketContent::EffectivePayload, MSS, true, None);
         tokio::time::advance(cc.get_pto(Epoch::Initial)).await;
         let mut datagrams = std::array::from_fn::<_, 3, _>(|_| Datagram::default());
         let mut frames = Vec::new();
@@ -232,7 +232,7 @@ async fn full_initial_datagram_leaves_the_handshake_probe_for_the_next_datagram(
             assert_eq!(count, 2, "ordinary credit {quota}");
             for epoch in [Epoch::Initial, Epoch::Handshake] {
                 assert_eq!(cc.lock().probe_quota(epoch), 0);
-                assert_eq!(cc.need_send_ack_eliciting(epoch), 1);
+                assert_eq!(cc.need_probe(epoch), 1);
             }
             // Cancel before submission. Both probes must be available again.
             path.refresh(&mut datagrams, &mut frames);
@@ -248,11 +248,11 @@ async fn only_an_initial_probe_can_exceed_ordinary_credit_for_initial_padding() 
         validation.exempt().unwrap();
         let cc =
             ArcCC::new(Algorithm::NewReno, Duration::ZERO, Default::default(), facts, validation, Arc::new(AtomicU16::new(MSS as u16)));
-        cc.on_pkt_sent(epoch, 0, true, cc.send_quota() - MSS, true, None);
+        cc.on_pkt_sent(epoch, 0, PacketContent::EffectivePayload, cc.burst_budget() - MSS, true, None);
         tokio::time::advance(cc.get_pto(epoch)).await;
         let mut cx = Context::from_waker(Waker::noop());
         cc.prepare_burst_budget(&mut cx).unwrap();
-        assert_eq!(cc.send_quota(), MSS);
+        assert_eq!(cc.burst_budget(), MSS);
         let overhead = 24;
         let (size, packets) = spaces.poll_dump(
             &mut cx,
@@ -270,7 +270,7 @@ async fn only_an_initial_probe_can_exceed_ordinary_credit_for_initial_padding() 
         if epoch == Epoch::Initial {
             assert_eq!(size, MSS);
         }
-        assert_eq!(cc.send_quota(), MSS.saturating_sub(size + overhead));
+        assert_eq!(cc.burst_budget(), MSS.saturating_sub(size + overhead));
     }
 }
 

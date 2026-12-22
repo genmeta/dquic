@@ -7,7 +7,9 @@ use std::{
     task::{Context, Waker},
 };
 
-use qbase::{Epoch, frame::AckFrame, handshake::HandshakeFacts, net::validate::ArcValidation, role::Role, util::ArcIndexDeque};
+use qbase::{
+    Epoch, frame::AckFrame, handshake::HandshakeFacts, net::validate::ArcValidation, packet::PacketContent, role::Role, util::ArcIndexDeque,
+};
 use qevent::quic::recovery::PacketLostTrigger;
 use tokio::time::{Duration, Instant};
 
@@ -60,7 +62,7 @@ pub struct CongestionController {
     burst_budget: Option<BurstBudget>,
     // Shared connection spaces, indexed by epoch even after early spaces retire.
     resenders: ArcIndexDeque<Arc<dyn Resend>, 2>,
-    need_send_ack_eliciting_packets: [usize; Epoch::count()],
+    need_probe: [usize; Epoch::count()],
     hs_facts: Arc<HandshakeFacts>,
     pmtu: Arc<AtomicU16>,
     validation: ArcValidation,
@@ -128,7 +130,7 @@ impl CongestionController {
             pending_burst: false,
             burst_budget: None,
             resenders,
-            need_send_ack_eliciting_packets: [0; Epoch::count()],
+            need_probe: [0; Epoch::count()],
             hs_facts,
             pmtu,
             validation,
@@ -164,7 +166,7 @@ impl CongestionController {
         if in_flight {
             if ack_eliciting {
                 self.packet_spaces[epoch].time_of_last_ack_eliciting_packet = Some(now);
-                self.need_send_ack_eliciting_packets[epoch] = self.need_send_ack_eliciting_packets[epoch].saturating_sub(1);
+                self.need_probe[epoch] = self.need_probe[epoch].saturating_sub(1);
             }
             self.algorithm.on_packet_sent_cc(&sent);
         }
@@ -181,9 +183,9 @@ impl CongestionController {
     }
 
     /// Record a submitted packet and the ACK carried by it under the same guard.
-    pub fn on_pkt_sent(&mut self, epoch: Epoch, pn: u64, is_ack_eliciting: bool, sent_bytes: usize, in_flight: bool, ack: Option<u64>) {
+    pub fn on_pkt_sent(&mut self, epoch: Epoch, pn: u64, content: PacketContent, sent_bytes: usize, in_flight: bool, ack: Option<u64>) {
         self.burst_budget = None;
-        self.on_packet_sent(pn, epoch, is_ack_eliciting, in_flight, sent_bytes);
+        self.on_packet_sent(pn, epoch, content.is_ack_eliciting(), in_flight, sent_bytes);
         if let Some(largest_acked) = ack {
             self.packet_spaces[epoch].rcvd_packets.on_ack_sent(pn, largest_acked);
         }
@@ -392,7 +394,7 @@ impl CongestionController {
                 self.send_ack_eliciting_packet(Epoch::Handshake, 1);
             } else {
                 // After a lost probe, use both datagrams for the remaining space.
-                let repeat = self.pto_count > 0 && self.need_send_ack_eliciting(epoch) == 0;
+                let repeat = self.pto_count > 0 && self.need_probe(epoch) == 0;
                 self.send_ack_eliciting_packet(epoch, if repeat { 2 } else { 1 });
             }
         }
@@ -499,7 +501,7 @@ impl CongestionController {
     }
 
     fn send_ack_eliciting_packet(&mut self, epoch: Epoch, count: usize) {
-        self.need_send_ack_eliciting_packets[epoch] += count;
+        self.need_probe[epoch] += count;
         self.wake_sender();
     }
 
@@ -526,7 +528,7 @@ impl CongestionController {
     }
 
     /// Ordinary burst credit from the congestion window and pacer.
-    pub fn send_quota(&mut self) -> usize {
+    pub fn burst_budget(&mut self) -> usize {
         match &self.burst_budget {
             Some(budget) => budget.quota,
             None => self.available_quota(),
@@ -554,8 +556,8 @@ impl CongestionController {
     }
 
     /// Number of ack-eliciting probes still owed in this space.
-    pub fn need_send_ack_eliciting(&self, epoch: Epoch) -> usize {
-        self.need_send_ack_eliciting_packets[epoch]
+    pub fn need_probe(&self, epoch: Epoch) -> usize {
+        self.need_probe[epoch]
     }
 
     /// Charge in-flight bytes to this burst before submission.
@@ -570,7 +572,7 @@ impl CongestionController {
         // Tick runs inside the sender's poll; it must not notify a previous registration.
         self.tx_waker = None;
         self.tick()?;
-        let probes = self.need_send_ack_eliciting_packets.map(|count| count > 0);
+        let probes = self.need_probe.map(|count| count > 0);
         self.burst_budget = Some(BurstBudget { quota: self.available_quota(), probes });
         // ACK/recovery timers also need this waiter when quota is already available.
         // The path cancels it if the complete collect poll returns Ready.
@@ -593,7 +595,7 @@ impl CongestionController {
             return;
         }
         _ = self.packet_spaces[epoch].discard(&mut self.algorithm);
-        self.need_send_ack_eliciting_packets[epoch] = 0;
+        self.need_probe[epoch] = 0;
         self.on_probe_sealed(epoch);
         self.loss_detection_timer = None;
         self.pto_count = 0;
@@ -630,7 +632,7 @@ impl CongestionController {
         // Requeue CRYPTO for each probe datagram, including the copy just sent
         // by the first probe. The original packets stay in flight in CC.
         for epoch in [Epoch::Initial, Epoch::Handshake] {
-            if self.need_send_ack_eliciting(epoch) == 0 {
+            if self.need_probe(epoch) == 0 {
                 continue;
             }
             let tracker = self.resenders.read_guard().get(epoch as u64).cloned();
@@ -797,8 +799,8 @@ impl super::Transport for ArcCC {
         Ok(())
     }
 
-    fn send_quota(&self) -> usize {
-        self.lock().send_quota()
+    fn burst_budget(&self) -> usize {
+        self.lock().burst_budget()
     }
 
     fn need_ack(&self, epoch: Epoch) -> Option<(u64, Instant)> {
@@ -806,8 +808,8 @@ impl super::Transport for ArcCC {
         guard.packet_spaces[epoch].rcvd_packets.need_ack()
     }
 
-    fn on_pkt_sent(&self, epoch: Epoch, pn: u64, is_ack_eliciting: bool, sent_bytes: usize, in_flight: bool, ack: Option<u64>) {
-        self.lock().on_pkt_sent(epoch, pn, is_ack_eliciting, sent_bytes, in_flight, ack);
+    fn on_pkt_sent(&self, epoch: Epoch, pn: u64, content: PacketContent, sent_bytes: usize, in_flight: bool, ack: Option<u64>) {
+        self.lock().on_pkt_sent(epoch, pn, content, sent_bytes, in_flight, ack);
     }
 
     fn on_ack_rcvd(&self, epoch: Epoch, ack_frame: &AckFrame) {
@@ -816,8 +818,8 @@ impl super::Transport for ArcCC {
         guard.on_ack_rcvd(epoch, ack_frame, now);
     }
 
-    fn on_pkt_rcvd_at(&self, epoch: Epoch, pn: u64, is_ack_eliciting: bool, rcvd_at: Instant) {
-        if !is_ack_eliciting {
+    fn on_pkt_rcvd_at(&self, epoch: Epoch, pn: u64, content: PacketContent, rcvd_at: Instant) {
+        if !content.is_ack_eliciting() {
             return;
         }
         let mut guard = self.lock();
@@ -836,8 +838,8 @@ impl super::Transport for ArcCC {
         guard.discard_epoch(epoch);
     }
 
-    fn need_send_ack_eliciting(&self, epoch: Epoch) -> usize {
-        self.lock().need_send_ack_eliciting(epoch)
+    fn need_probe(&self, epoch: Epoch) -> usize {
+        self.lock().need_probe(epoch)
     }
 }
 
@@ -918,8 +920,8 @@ mod tests {
     async fn padding_ack_does_not_end_a_data_pto_round() {
         let mut cc = controller();
         cc.tick().unwrap();
-        cc.on_packet_sent(0, Epoch::Data, false, true, MSS);
-        cc.on_packet_sent(1, Epoch::Data, true, true, MSS);
+        cc.on_pkt_sent(Epoch::Data, 0, PacketContent::NonAckEliciting, MSS, true, Some(0));
+        cc.on_pkt_sent(Epoch::Data, 1, PacketContent::JustPing, MSS, true, None);
         tokio::time::advance(cc.get_pto(Epoch::Data)).await;
         cc.tick().unwrap();
         let ack = AckFrame::new(0u32.into(), 0u32.into(), 0u32.into(), vec![], None);
@@ -998,25 +1000,25 @@ mod tests {
             cc.hs_facts = Arc::new(HandshakeFacts::with_role(Role::Server));
             let mut cx = Context::from_waker(Waker::noop());
             cc.prepare_burst_budget(&mut cx).unwrap();
-            let quota = cc.send_quota();
+            let quota = cc.burst_budget();
             assert!(quota >= MSS);
             assert_eq!(Epoch::EPOCHS.map(|epoch| cc.probe_quota(epoch)), [0; 3]);
 
             cc.send_ack_eliciting_packet(target, 2);
             cc.prepare_burst_budget(&mut cx).unwrap();
-            assert_eq!(cc.send_quota(), quota);
+            assert_eq!(cc.burst_budget(), quota);
             for epoch in Epoch::EPOCHS {
                 assert_eq!(cc.probe_quota(epoch), if epoch == target { MSS } else { 0 });
             }
             cc.on_pkt_sealed(40);
-            assert_eq!(cc.send_quota(), quota - 40);
+            assert_eq!(cc.burst_budget(), quota - 40);
             assert_eq!(cc.probe_quota(target), MSS, "padding alone cannot satisfy a probe");
             cc.on_probe_sealed(target);
             assert_eq!(Epoch::EPOCHS.map(|epoch| cc.probe_quota(epoch)), [0; 3]);
-            assert_eq!(cc.need_send_ack_eliciting(target), 2);
-            cc.on_pkt_sent(target, 0, true, MSS, true, None);
+            assert_eq!(cc.need_probe(target), 2);
+            cc.on_pkt_sent(target, 0, PacketContent::JustPing, MSS, true, None);
             cc.prepare_burst_budget(&mut cx).unwrap();
-            assert_eq!(cc.need_send_ack_eliciting(target), 1);
+            assert_eq!(cc.need_probe(target), 1);
             assert_eq!(cc.probe_quota(target), MSS);
         }
     }
@@ -1035,7 +1037,7 @@ mod tests {
             Arc::new(AtomicU16::new(MSS as u16)),
         );
         let weak = Arc::downgrade(&cc.0);
-        cc.on_pkt_sent(Epoch::Data, 0, true, MSS, true, None);
+        cc.on_pkt_sent(Epoch::Data, 0, PacketContent::EffectivePayload, MSS, true, None);
         assert!(cc.lock().loss_detection_timer.is_none());
         validation.on_received(400);
         let deadline = cc.lock().loss_detection_timer.unwrap();
