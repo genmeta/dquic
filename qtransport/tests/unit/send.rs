@@ -1644,7 +1644,7 @@ async fn deleting_a_path_recovers_its_unacknowledged_data_for_another_path() {
     let mut cx = Context::from_waker(Waker::noop());
     assert!(poll_collect(&live, &mut datagrams, &mut frames, &mut cx).is_pending());
     assert!(paths.del_path(&failed));
-    paths.schedule();
+    paths.schedule(&mut None);
     assert!(matches!(poll_collect(&live, &mut datagrams, &mut frames, &mut cx), Poll::Ready(Ok(1))));
     let retransmit = datagram_metadata(&datagrams[0], Epoch::Data).unwrap();
     assert_ne!(retransmit.pn, meta.pn);

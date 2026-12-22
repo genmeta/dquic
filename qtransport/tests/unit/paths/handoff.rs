@@ -31,7 +31,7 @@ fn pair() -> (Arc<UdpSocket>, DataFixture, [Arc<Path>; 2]) {
     let b = registered(&paths, Pathway::new(local, "10.0.0.2:443".parse().unwrap()));
     issue_cid(&paths, 1);
     take_reliable(&data);
-    paths.schedule();
+    paths.schedule(&mut None);
     (socket, data, [a, b])
 }
 
@@ -116,7 +116,7 @@ async fn full_journal_allows_a_probe_without_taking_stream_data() {
     writer.write_all(b"pending").await.unwrap();
     a.cc.on_pkt_sent(Epoch::Data, 0, true, MSS, true, None);
     advance(a.cc.pto_base(Epoch::Data)).await;
-    data.paths.schedule();
+    data.paths.schedule(&mut None);
     let probe = submit(&data, &a).expect("a full journal blocked PTO");
     assert_eq!(records.lock_guard().frames(probe).count(), 0);
     assert_eq!(data.spaces.data.streams.fresh_bytes(), 7);
@@ -143,17 +143,17 @@ async fn first_pto_hands_off_two_payload_packets_once_and_second_hands_off_the_r
     }
     let before = a.cc.lock().path_stats();
     advance(a.cc.pto_base(Epoch::Data)).await;
-    paths.schedule();
+    paths.schedule(&mut None);
     assert!(!a.is_active() && b.is_active());
     let copy = stream(&data, &b, 0..32);
     acknowledge(&data, &b, copy);
     for _ in 0..3 {
-        paths.schedule();
+        paths.schedule(&mut None);
         assert!(submit(&data, &b).is_none());
     }
     assert_eq!(a.cc.need_send_ack_eliciting(Epoch::Data), 1);
     advance(a.cc.pto_base(Epoch::Data)).await;
-    paths.schedule();
+    paths.schedule(&mut None);
     stream(&data, &b, 32..80);
     let after = a.cc.lock().path_stats();
     assert_eq!(after.data_pto_count, 2);
@@ -176,10 +176,10 @@ async fn cross_path_ack_restarts_handoff_and_removal_only_returns_the_remainder(
         original.push(stream(&data, &a, i * 16..i * 16 + 16));
     }
     advance(a.cc.pto_base(Epoch::Data)).await;
-    paths.schedule();
+    paths.schedule(&mut None);
     assert!(a.is_active(), "B has no validation yet");
     b.validation.grant().unwrap();
-    paths.schedule();
+    paths.schedule(&mut None);
     // Send A's own PTO probe so the remaining flight has a fresh PTO deadline.
     let probe = submit(&data, &a).unwrap();
     assert_eq!(data.spaces.data.sent_journal.lock_guard().frames(probe).count(), 0);
@@ -188,13 +188,13 @@ async fn cross_path_ack_restarts_handoff_and_removal_only_returns_the_remainder(
     acknowledge(&data, &b, original[0]);
     assert_eq!(a.cc.lock().path_stats().data_pto_count, 0);
     assert_eq!(paths.metrics.acked_bytes(), 32);
-    paths.schedule();
+    paths.schedule(&mut None);
     assert!(a.is_active());
     advance(a.cc.pto_base(Epoch::Data)).await;
-    paths.schedule();
+    paths.schedule(&mut None);
     stream(&data, &b, 32..64);
     acknowledge(&data, &b, original[0]); // A duplicate cannot start a new round.
-    paths.schedule();
+    paths.schedule(&mut None);
     assert!(submit(&data, &b).is_none());
     assert!(paths.del_path(&a));
     stream(&data, &b, 64..80);
@@ -216,7 +216,7 @@ async fn handoff_waits_for_a_full_datagram_window_and_can_use_a_third_path() {
     let pn = data.spaces.data.sent_journal.next_pn().unwrap().0;
     data.spaces.data.on_sent(pn, true, Duration::from_secs(3));
     b.cc.on_pkt_sent(Epoch::Data, pn, true, window - MSS + 1, true, None);
-    paths.schedule();
+    paths.schedule(&mut None);
     assert!(!a.is_active() && b.is_active());
     let c = registered(paths, Pathway::new(a.pathway.local(), "10.0.0.3:443".parse().unwrap()));
     issue_cid(paths, 2);
@@ -225,7 +225,7 @@ async fn handoff_waits_for_a_full_datagram_window_and_can_use_a_third_path() {
     c.enable();
     assert!(submit(&data, &c).is_none());
     c.disable();
-    paths.schedule();
+    paths.schedule(&mut None);
     assert!(b.is_active() && c.is_active());
     stream(&data, &c, 0..16);
     paths.retire_all();
@@ -246,12 +246,12 @@ async fn all_paths_probing_defers_handoff_until_one_recovers() {
     }
     for _ in 0..2 {
         advance(a.cc.pto_base(Epoch::Data)).await;
-        paths.schedule();
+        paths.schedule(&mut None);
         assert!(a.is_active() && !b.is_active());
     }
     assert_eq!(a.cc.lock().path_stats().data_pto_count, 2);
     acknowledge(&data, &a, challenge_reply);
-    paths.schedule();
+    paths.schedule(&mut None);
     stream(&data, &b, 0..48);
     paths.retire_all();
     QuicProtocol::global().unregister(a.pathway.local(), &socket);
@@ -270,7 +270,7 @@ async fn handoff_during_socket_wait_leaves_the_unsubmitted_batch_to_refresh() {
     let mut frames = Vec::new();
     a.collect(&mut batch, &mut frames).await.unwrap();
     advance(a.cc.pto_base(Epoch::Data)).await;
-    paths.schedule();
+    paths.schedule(&mut None);
     stream(&data, &b, 0..16);
     a.send(&mut batch, &paths.idle_timer()).await.unwrap();
     assert!(!batch[0].packets.is_empty());

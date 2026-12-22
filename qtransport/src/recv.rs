@@ -344,8 +344,9 @@ pub async fn receive_1rtt_pkt_and_deliver_frames(
 /// Schedule paths once per connection until termination.
 pub async fn tick(paths: Arc<Paths>) {
     let terminator = paths.terminator.clone();
+    let mut backlog_since = None;
     loop {
-        paths.schedule();
+        paths.schedule(&mut backlog_since);
         tokio::select! {
             biased;
             _ = terminator.clone() => break,
