@@ -40,38 +40,38 @@ pub async fn server_growing(initial_space: Arc<InitialSpace>, rcvd_pkt: RcvdPack
     let hs_dcid = cid_registry.remote.apply_dcid();
 
     let hs_ack_delay_exp = Arc::new(AtomicU8::new(DEFAULT_ACK_DELAY_EXPONENT as u8));
-    tokio::spawn(recv_ih_pkt_and_deliver_frames((rcvd_pkt.initial, hs_ack_delay_exp.clone(), None), initial_space.clone(), paths.clone()));
-
+    let recv = recv_ih_pkt_and_deliver_frames((rcvd_pkt.initial, hs_ack_delay_exp.clone(), None), initial_space.clone(), paths.clone());
     let interceptor = Interceptor::new();
-    tokio::spawn(read_crypto_stream_to_interceptor(interceptor.clone(), initial_space.crypto.clone(), paths.clone()));
+    // Release the interceptor's read buffer as soon as ClientHello is complete.
+    let feed = Box::pin(read_crypto_stream_to_interceptor(interceptor.clone(), initial_space.crypto.clone(), paths.clone()));
 
-    let hello = any(interceptor.read(), terminator.clone()).await.and_then(std::convert::identity);
-    let hello = match hello {
-        Ok(hello) => hello,
-        Err(reason) => {
-            return terminator.close(reason.into(), paths.closing_pto()).await;
-        }
-    };
-    let Some(server) = ServerRegistry::global().get(hello.server_name()) else {
-        return terminator
-            .close(
-                CloseReason::Internal(QuicError::with_default_fty(ErrorKind::ConnectionRefused, "no matching server is listening")),
-                paths.closing_pto(),
-            )
-            .await;
-    };
-    paths.idle_timer().set_local_timeout(server.server_parameters.get(ParameterId::MaxIdleTimeout), server.defer_idle_timeout);
-    let (tls_ctx, client_parameters, server_parameters) =
-        match server.spawn_connection_with(qtls::QuicVersion::V1, hello, scid, origin_dcid) {
-            Ok(ready) => ready,
-            Err(error) => {
-                tracing::warn!(%error, "QUIC server handshake failed");
-                return terminator.close(error.into(), paths.closing_pto()).await;
+    let grow = async {
+        let hello = any(interceptor.read(), terminator.clone()).await.and_then(std::convert::identity);
+        let hello = match hello {
+            Ok(hello) => hello,
+            Err(reason) => {
+                return terminator.close(reason.into(), paths.closing_pto()).await;
             }
         };
-    terminator.register(Arc::new(tls_ctx.clone()));
-    let scopes = server.scopes;
-    let result = {
+        let Some(server) = ServerRegistry::global().get(hello.server_name()) else {
+            return terminator
+                .close(
+                    CloseReason::Internal(QuicError::with_default_fty(ErrorKind::ConnectionRefused, "no matching server is listening")),
+                    paths.closing_pto(),
+                )
+                .await;
+        };
+        paths.idle_timer().set_local_timeout(server.server_parameters.get(ParameterId::MaxIdleTimeout), server.defer_idle_timeout);
+        let (tls_ctx, client_parameters, server_parameters) =
+            match server.spawn_connection_with(qtls::QuicVersion::V1, hello, scid, origin_dcid) {
+                Ok(ready) => ready,
+                Err(error) => {
+                    tracing::warn!(%error, "QUIC server handshake failed");
+                    return terminator.close(error.into(), paths.closing_pto()).await;
+                }
+            };
+        terminator.register(Arc::new(tls_ctx.clone()));
+        let scopes = server.scopes;
         let establish = async {
             let parameters = ArcParameters::new(Role::Server, client_parameters, server_parameters);
             let client_scid = poll_fn(|cx| hs_dcid.poll_borrow(cx)).await.expect("handshake CID is available");
@@ -159,27 +159,31 @@ pub async fn server_growing(initial_space: Arc<InitialSpace>, rcvd_pkt: RcvdPack
                 puncher,
             ))
         };
-        any(establish, terminator.clone()).await.and_then(std::convert::identity)
+        let result = any(establish, terminator.clone()).await.and_then(std::convert::identity);
+
+        let (connection, puncher) = match result {
+            Ok(connection) => connection,
+            Err(reason) => {
+                tracing::warn!(error = %reason, "QUIC server handshake failed");
+                return terminator.close(reason.into(), paths.closing_pto()).await;
+            }
+        };
+
+        // Keep Paths alive until observation stops applying address events.
+        let (sender, candidates) = tokio::sync::mpsc::unbounded_channel();
+        qprotocol::ArcAddrBook::global().attach_puncher(sender);
+        let _observer = puncher.observe_candidates(candidates, scopes, {
+            let paths = paths.clone();
+            async move {
+                paths.terminator.clone().await;
+                drop(paths);
+            }
+        });
+        (server.accept_cb)(connection);
+        terminator.await
     };
 
-    let (connection, puncher) = match result {
-        Ok(connection) => connection,
-        Err(reason) => {
-            tracing::warn!(error = %reason, "QUIC server handshake failed");
-            return terminator.close(reason.into(), paths.closing_pto()).await;
-        }
-    };
-
-    // Keep Paths alive until observation stops applying address events.
-    let (sender, candidates) = tokio::sync::mpsc::unbounded_channel();
-    qprotocol::ArcAddrBook::global().attach_puncher(sender);
-    let _observer = puncher.observe_candidates(candidates, scopes, {
-        let paths = paths.clone();
-        async move {
-            paths.terminator.clone().await;
-            drop(paths);
-        }
-    });
-    (server.accept_cb)(connection);
-    terminator.await
+    // Advance a complete ClientHello through TLS in the same poll so the
+    // first ACK can share a datagram with both levels of CRYPTO.
+    tokio::join!(biased; recv, feed, grow).2
 }

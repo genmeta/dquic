@@ -3,23 +3,24 @@ mod common;
 use std::{future::poll_fn, io::IoSliceMut, sync::Arc, task::Context, time::Duration};
 
 use bytes::BytesMut;
-use common::opening::PacketOpen as _;
+use common::opening::DataOpen as _;
+use futures::FutureExt;
 use qbase::{
     cid::ConnectionId,
-    frame::{CryptoFrame, Frame, FrameReader},
+    frame::{CryptoFrame, Frame},
     net::{
         addr::EndpointAddr,
         route::{Line, Link, Pathway},
     },
-    packet::{DataHeader, GetType, LongHeaderBuilder, Packet, PacketContent, PacketReader, long},
+    packet::{DataHeader, LongHeaderBuilder, Packet, PacketContent, PacketReader, long},
 };
 use qconnection::{Scope, ServerRegistry, TlsContext};
 use qprotocol::{QuicProtocol, UdpSocket};
 use qrecovery::journal::ArcSentJournal;
-use qtransport::{packet::CipherPacket, router::QuicRouter};
+use qtransport::router::QuicRouter;
 
 #[tokio::test]
-async fn server_sends_server_hello_when_initial_padding_is_outside_the_packet() {
+async fn server_coalesces_ack_and_handshake_when_initial_padding_is_outside_the_packet() {
     common::quic_endpoint().listen(Scope::Loopback, |_| {}).unwrap();
     let server = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap(), common::loopback_ifindex()).unwrap());
     let client = UdpSocket::bind("127.0.0.1:0".parse().unwrap(), common::loopback_ifindex()).unwrap();
@@ -62,38 +63,46 @@ async fn server_sends_server_hello_when_initial_padding_is_outside_the_packet() 
     packet.seal(&mut bytes[..600]);
     QuicRouter::global().receive(bytes, Pathway::new(local, remote), Link::new(server.address(), client.address()), 8);
 
-    let mut received_bytes = 0;
-    let hello = tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            let mut bytes = [0; 1500];
-            let mut lines = [Line::default()];
-            poll_fn(|cx| client.poll_recv(cx, &mut [IoSliceMut::new(&mut bytes)], &mut lines)).await.unwrap();
-            let length = lines[0].seg_size as usize;
-            received_bytes += length;
-            assert!(received_bytes <= 3 * 1200, "server exceeded the datagram's amplification allowance");
-            for packet in PacketReader::new(BytesMut::from(&bytes[..length]), 8) {
-                let Ok(Packet::Data(packet)) = packet else {
-                    continue;
-                };
-                let DataHeader::Long(long::DataHeader::Initial(header)) = packet.header else {
-                    continue;
-                };
-                let opened = CipherPacket::new(header, packet.bytes, packet.offset, 0)
-                    .open_long(&keys.opening, |pn| Ok(pn.decode(0)))
-                    .unwrap()
-                    .unwrap();
-                for frame in FrameReader::new(opened.body(), opened.get_type(), 3) {
-                    if let Frame::Crypto(frame, bytes) = frame.unwrap().0 {
-                        assert_eq!(frame.offset(), 0);
-                        assert_eq!(bytes[0], 2, "first TLS message must be ServerHello");
-                        return;
-                    }
-                }
-            }
-        }
-    })
-    .await;
+    let mut bytes = [0; 3 * 1200 + 1];
+    let mut lines = [Line::default()];
+    tokio::time::timeout(Duration::from_secs(2), poll_fn(|cx| client.poll_recv(cx, &mut [IoSliceMut::new(&mut bytes)], &mut lines)))
+        .await
+        .expect("server must reply without waiting for another client datagram")
+        .unwrap();
     QuicProtocol::global().unregister(local, &server);
     ServerRegistry::global().remove("localhost");
-    assert!(hello.is_ok(), "server must send ServerHello without waiting for another client datagram");
+
+    let length = lines[0].seg_size as usize;
+    assert!(length <= 3 * 1200, "server exceeded the datagram's amplification allowance");
+    let mut packets = PacketReader::new(BytesMut::from(&bytes[..length]), 8);
+    let Some(Ok(Packet::Data(initial))) = packets.next() else {
+        panic!("expected an Initial in the first datagram");
+    };
+    assert!(matches!(initial.header, DataHeader::Long(long::DataHeader::Initial(_))));
+    let (_, frames) = keys.opening.open_data(initial, |pn| Ok(pn.decode(0)), Duration::ZERO).unwrap().unwrap();
+    let mut acked = false;
+    for frame in frames {
+        match frame.unwrap().0 {
+            Frame::Ack(ack) => {
+                assert_eq!(ack.largest(), 0);
+                acked = true;
+            }
+            Frame::Crypto(frame, bytes) => {
+                assert_eq!(frame.offset(), 0);
+                assert_eq!(bytes[0], 2, "first TLS message must be ServerHello");
+                tls.write_msg(qbase::Epoch::Initial, &bytes).unwrap();
+            }
+            _ => {}
+        }
+    }
+    assert!(acked, "first Initial must ACK the ClientHello");
+    let Some(Ok(qtls::InstalledKeys::Handshake(keys))) = tls.read_keys().now_or_never() else {
+        panic!("first Initial must also carry ServerHello");
+    };
+    let Some(Ok(Packet::Data(handshake))) = packets.next() else {
+        panic!("expected a Handshake packet in the same datagram");
+    };
+    assert!(matches!(handshake.header, DataHeader::Long(long::DataHeader::Handshake(_))));
+    let (_, mut frames) = keys.opening.open_data(handshake, |pn| Ok(pn.decode(0)), Duration::ZERO).unwrap().unwrap();
+    assert!(frames.any(|frame| matches!(frame.unwrap().0, Frame::Crypto(frame, bytes) if frame.offset() == 0 && !bytes.is_empty())));
 }
