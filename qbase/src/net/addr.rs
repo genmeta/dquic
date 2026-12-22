@@ -31,45 +31,66 @@ pub enum EndpointAddr {
     Mediate { agent: SocketAddr, outer: SocketAddr },
 }
 
-fn is_globally_routable_ipv4(addr: Ipv4Addr) -> bool {
-    let [first, second, third, fourth] = addr.octets();
-
-    !(first == 0
-        || addr.is_private()
-        || first == 100 && (64..=127).contains(&second)
-        || addr.is_loopback()
-        || addr.is_link_local()
-        || first == 192 && second == 0 && third == 0 && !matches!(fourth, 9 | 10)
-        || addr.is_documentation()
-        || first == 192 && second == 88 && third == 99
-        || first == 198 && matches!(second, 18 | 19)
-        || addr.is_multicast()
-        || first >= 240)
+/// Classifies addresses for public routing without probing the network.
+pub trait Routable {
+    fn is_globally_routable(&self) -> bool;
 }
 
-fn is_globally_routable_ipv6(addr: Ipv6Addr) -> bool {
-    let segments = addr.segments();
+impl Routable for Ipv4Addr {
+    fn is_globally_routable(&self) -> bool {
+        let [first, second, third, fourth] = self.octets();
 
-    if matches!(segments, [0x0064, 0xff9b, 0, 0, 0, 0, _, _]) {
-        return true;
+        !(first == 0
+            || self.is_private()
+            || first == 100 && (64..=127).contains(&second)
+            || self.is_loopback()
+            || self.is_link_local()
+            || first == 192 && second == 0 && third == 0 && !matches!(fourth, 9 | 10)
+            || self.is_documentation()
+            || first == 192 && second == 88 && third == 99
+            || first == 198 && matches!(second, 18 | 19)
+            || self.is_multicast()
+            || first >= 240)
     }
+}
 
-    // IPv6 global unicast addresses are allocated from 2000::/3. Prefixes outside it are not
-    // publicly reachable unless IANA explicitly designates them, as with 64:ff9b::/96 above.
-    if segments[0] & 0xe000 != 0x2000 {
-        return false;
-    }
+impl Routable for Ipv6Addr {
+    fn is_globally_routable(&self) -> bool {
+        let segments = self.segments();
 
-    match segments {
-        [0x2001, second, third, fourth, fifth, sixth, seventh, eighth] if second < 0x0200 => {
-            matches!((second, third, fourth, fifth, sixth, seventh, eighth), (1, 0, 0, 0, 0, 0, 1..=3))
-                || second == 3
-                || second == 4 && third == 0x0112
-                || (0x20..=0x3f).contains(&second)
+        if matches!(segments, [0x0064, 0xff9b, 0, 0, 0, 0, _, _]) {
+            return true;
         }
-        [0x2001, 0x0db8, _, _, _, _, _, _] | [0x2002, _, _, _, _, _, _, _] => false,
-        [0x3fff, second, _, _, _, _, _, _] if second & 0xf000 == 0 => false,
-        _ => true,
+
+        // IPv6 global unicast addresses are allocated from 2000::/3. Prefixes outside it are not
+        // publicly reachable unless IANA explicitly designates them, as with 64:ff9b::/96 above.
+        if segments[0] & 0xe000 != 0x2000 {
+            return false;
+        }
+
+        match segments {
+            [0x2001, second, third, fourth, fifth, sixth, seventh, eighth] if second < 0x0200 => {
+                matches!((second, third, fourth, fifth, sixth, seventh, eighth), (1, 0, 0, 0, 0, 0, 1..=3))
+                    || second == 3
+                    || second == 4 && third == 0x0112
+                    || (0x20..=0x3f).contains(&second)
+            }
+            [0x2001, 0x0db8, _, _, _, _, _, _] | [0x2002, _, _, _, _, _, _, _] => false,
+            [0x3fff, second, _, _, _, _, _, _] if second & 0xf000 == 0 => false,
+            _ => true,
+        }
+    }
+}
+
+impl Routable for EndpointAddr {
+    /// Direct endpoints use the IP address alone. Mediated endpoints are
+    /// considered publicly routable through their agent.
+    fn is_globally_routable(&self) -> bool {
+        match self {
+            Self::Direct { addr: SocketAddr::V4(addr) } => addr.ip().is_globally_routable(),
+            Self::Direct { addr: SocketAddr::V6(addr) } => addr.ip().is_globally_routable(),
+            Self::Mediate { .. } => true,
+        }
     }
 }
 
@@ -101,17 +122,18 @@ impl EndpointAddr {
         }
     }
 
-    /// Whether the endpoint has usable addresses and nonzero ports.
-    pub fn is_usable(&self) -> bool {
-        let usable_addr = |addr: SocketAddr| {
+    /// Each address must have a nonzero port and cannot be unspecified, multicast,
+    /// or the IPv4 broadcast address. The agent and outer address must use the same family.
+    pub fn is_valid(&self) -> bool {
+        let valid_addr = |addr: &SocketAddr| {
             addr.port() != 0
                 && !addr.ip().is_unspecified()
                 && !addr.ip().is_multicast()
                 && !matches!(addr.ip(), IpAddr::V4(ip) if ip.is_broadcast())
         };
         match self {
-            Self::Direct { addr } => usable_addr(*addr),
-            Self::Mediate { agent, outer } => usable_addr(*agent) && usable_addr(*outer) && agent.is_ipv4() == outer.is_ipv4(),
+            Self::Direct { addr } => valid_addr(addr),
+            Self::Mediate { agent, outer } => valid_addr(agent) && valid_addr(outer) && agent.family() == outer.family(),
         }
     }
 
@@ -123,8 +145,8 @@ impl EndpointAddr {
     pub fn can_connect_to(&self, peer: Self) -> bool {
         self.kind() == peer.kind()
             && self.addr().family() == peer.addr().family()
-            && self.is_usable()
-            && peer.is_usable()
+            && self.is_valid()
+            && peer.is_valid()
             && ((self.scope() == Some(Scope::Loopback)) == (peer.scope() == Some(Scope::Loopback)))
     }
 
@@ -147,20 +169,6 @@ impl EndpointAddr {
                 _ => None,
             },
             EndpointAddr::Mediate { .. } => Some(Scope::External),
-        }
-    }
-
-    /// Returns whether this endpoint can be reached through public routing.
-    ///
-    /// A direct endpoint must contain a globally reachable unicast address. A mediated endpoint
-    /// is considered publicly reachable through its validated agent.
-    pub fn is_globally_routable(&self) -> bool {
-        match self {
-            EndpointAddr::Direct { addr } => match addr.ip() {
-                IpAddr::V4(addr) => is_globally_routable_ipv4(addr),
-                IpAddr::V6(addr) => is_globally_routable_ipv6(addr),
-            },
-            EndpointAddr::Mediate { .. } => true,
         }
     }
 

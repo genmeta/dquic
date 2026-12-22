@@ -33,7 +33,7 @@ where
                 Candidate::New { link, .. } | Candidate::Invalid { link } => link,
             };
             let outer = EndpointAddr::direct(link.dst);
-            if !outer.is_usable() || !outer.scope().is_some_and(|scope| scopes.contains(scope)) {
+            if !outer.is_valid() || !outer.scope().is_some_and(|scope| scopes.contains(scope)) {
                 return;
             }
             puncher.on_local_removed(link);

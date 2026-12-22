@@ -1,4 +1,21 @@
-use qbase::net::addr::*;
+use std::net::{Ipv4Addr, Ipv6Addr};
+
+use qbase::net::addr::{EndpointAddr, Routable};
+
+#[test]
+fn endpoint_validity_is_independent_of_global_routing() {
+    let private = Ipv4Addr::new(192, 168, 1, 2);
+    let endpoint = EndpointAddr::direct((private, 443).into());
+    assert!(endpoint.is_valid());
+    assert!(!private.is_globally_routable());
+    assert!(!endpoint.is_globally_routable());
+
+    let public = "2001:4860:4860::8888".parse::<Ipv6Addr>().unwrap();
+    let endpoint = EndpointAddr::direct((public, 0).into());
+    assert!(!endpoint.is_valid());
+    assert!(public.is_globally_routable());
+    assert!(endpoint.is_globally_routable());
+}
 
 #[test]
 fn matches_peer_allows_nat_across_non_loopback_scopes() {
