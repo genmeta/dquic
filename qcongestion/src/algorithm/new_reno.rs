@@ -120,8 +120,7 @@ impl NewReno {
 
         let now = tokio::time::Instant::now();
         self.congestion_recovery_start_time = Some(now);
-        // WARN: will be zero
-        self.ssthresh = self.congestion_window - self.max_datagram_size();
+        self.ssthresh = self.congestion_window / 2;
         // The RECOMMENDED value is 2 * max_datagram_size.
         // See https://datatracker.ietf.org/doc/html/rfc9002#name-initial-and-minimum-congest
         self.congestion_window = self.ssthresh.max(2 * self.max_datagram_size());
@@ -184,10 +183,9 @@ impl NewReno {
         }
 
         if persistent_lost {
-            // WARN: will be zero
-            self.ssthresh = self.congestion_window >> 1;
-            self.congestion_window = self.ssthresh.max(2 * self.max_datagram_size());
+            self.congestion_window = 2 * self.max_datagram_size();
             self.congestion_recovery_start_time = None;
+            qevent::event!({ RecoveryMetricsUpdated::from(&*self) });
         }
     }
 

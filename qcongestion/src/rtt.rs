@@ -7,6 +7,7 @@ pub const INITIAL_RTT: Duration = Duration::from_millis(33);
 pub const MAX_INITIAL_RTT: Duration = Duration::from_millis(333);
 const GRANULARITY: Duration = Duration::from_millis(1);
 const TIME_THRESHOLD: f32 = 1.125;
+const PERSISTENT_CONGESTION_THRESHOLD: u32 = 3;
 
 #[derive(Debug, Clone)]
 pub struct Rtt {
@@ -117,6 +118,12 @@ impl ArcRtt {
 
     pub fn loss_delay(&self) -> Duration {
         self.0.lock().unwrap().loss_delay()
+    }
+
+    /// RFC 9002 §7.6.1 includes the peer's ACK delay in every space, without PTO backoff.
+    pub(crate) fn persistent_congestion_period(&self, max_ack_delay: Duration) -> Option<(Instant, Duration)> {
+        let rtt = self.0.lock().unwrap();
+        Some((rtt.first_rtt_sample?, (rtt.base_pto(0) + max_ack_delay) * PERSISTENT_CONGESTION_THRESHOLD))
     }
 
     pub fn smoothed_rtt(&self) -> Duration {

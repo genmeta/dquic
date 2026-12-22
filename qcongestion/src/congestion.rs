@@ -20,7 +20,6 @@ use crate::{
 };
 
 const INIT_CWND: usize = MSS * 10;
-const PACKET_THRESHOLD: usize = 3;
 // Bound recovery by both the PTO backoff count and a minimum elapsed time.
 const MAX_PTO_COUNT: u32 = 6;
 const MIN_PTO_TIMEOUT: Duration = Duration::from_secs(16);
@@ -222,9 +221,18 @@ impl CongestionController {
             }
         }
 
-        let mut loss_pns =
-            self.packet_spaces[epoch].detect_lost_packets(self.rtt.loss_delay(), PACKET_THRESHOLD, &mut self.algorithm).peekable();
+        self.detect_lost_packets(epoch);
 
+        if self.peer_completed_address_validation() {
+            self.pto_count = 0;
+            self.pto_since = None;
+        }
+        self.set_loss_detection_timer();
+    }
+
+    fn detect_lost_packets(&mut self, epoch: Epoch) {
+        let period = self.rtt.persistent_congestion_period(self.max_ack_delay);
+        let mut loss_pns = self.packet_spaces[epoch].detect_lost_packets(self.rtt.loss_delay(), period, &mut self.algorithm).peekable();
         if loss_pns.peek().is_some() {
             self.rtt.try_backoff_rtt();
             let tracker = self.resenders.read_guard().get(epoch as u64).cloned();
@@ -232,12 +240,6 @@ impl CongestionController {
                 tracker.resend(PacketLostTrigger::TimeThreshold, &mut loss_pns);
             }
         }
-
-        if self.peer_completed_address_validation() {
-            self.pto_count = 0;
-            self.pto_since = None;
-        }
-        self.set_loss_detection_timer();
     }
 
     /// A.8. Setting the Loss Detection Timer
@@ -315,16 +317,7 @@ impl CongestionController {
     ///   SetLossDetectionTimer()
     fn on_loss_detection_timeout(&mut self, peer_validated: bool) {
         if let Some((_, epoch)) = self.get_loss_time_and_epoch() {
-            let mut loss_pns =
-                self.packet_spaces[epoch].detect_lost_packets(self.rtt.loss_delay(), PACKET_THRESHOLD, &mut self.algorithm).peekable();
-
-            if loss_pns.peek().is_some() {
-                self.rtt.try_backoff_rtt();
-                let tracker = self.resenders.read_guard().get(epoch as u64).cloned();
-                if let Some(tracker) = tracker {
-                    tracker.resend(PacketLostTrigger::TimeThreshold, &mut loss_pns);
-                }
-            }
+            self.detect_lost_packets(epoch);
             self.set_loss_detection_timer();
             return;
         }
@@ -851,6 +844,47 @@ mod tests {
     fn controller() -> CongestionController {
         let feedback: Arc<dyn Resend> = Arc::new(NoopFeedback);
         controller_with_feedback(feedback)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn short_loss_bursts_reduce_the_window_only_once_per_recovery() {
+        let mut cc = controller();
+        cc.rtt.update(Duration::from_millis(10), Duration::ZERO, true);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        for pn in 0..10 {
+            cc.on_packet_sent(pn, Epoch::Data, true, true, MSS);
+            tokio::time::advance(Duration::from_micros(10)).await;
+        }
+        tokio::time::advance(Duration::from_millis(10)).await;
+        for pn in [5u32, 9] {
+            let ack = AckFrame::new(pn.into(), 0u32.into(), 0u32.into(), vec![], None);
+            cc.on_ack_rcvd(Epoch::Data, &ack, Instant::now());
+            assert_eq!(cc.algorithm.congestion_window(), (INIT_CWND + MSS) / 2);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn persistent_congestion_spans_ack_and_loss_timer() {
+        // Two 10 ms samples give 3 * (10 ms + 4 * 3.75 ms + 25 ms) = 150 ms.
+        for (gap, expected) in [(150, (INIT_CWND + MSS) / 2), (151, 2 * MSS)] {
+            let mut cc = controller();
+            cc.rtt.update(Duration::from_millis(10), Duration::ZERO, true);
+            tokio::time::advance(Duration::from_millis(1)).await;
+            cc.on_packet_sent(0, Epoch::Data, true, true, MSS);
+            tokio::time::advance(Duration::from_millis(gap)).await;
+            cc.on_packet_sent(1, Epoch::Data, true, true, MSS);
+            cc.on_packet_sent(2, Epoch::Data, true, true, MSS);
+            tokio::time::advance(Duration::from_millis(10)).await;
+            let ack = AckFrame::new(2u32.into(), 0u32.into(), 0u32.into(), vec![], None);
+            cc.on_ack_rcvd(Epoch::Data, &ack, Instant::now());
+            assert_eq!(cc.algorithm.bytes_in_flight(), MSS);
+            // A duplicate ACK must not retire the first loss while packet 1 is still in flight.
+            cc.on_ack_rcvd(Epoch::Data, &ack, Instant::now());
+            tokio::time::advance(Duration::from_millis(2)).await;
+            cc.tick().unwrap();
+            assert_eq!(cc.algorithm.bytes_in_flight(), 0);
+            assert_eq!(cc.algorithm.congestion_window(), expected, "loss span {gap} ms");
+        }
     }
 
     #[test]
