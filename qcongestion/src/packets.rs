@@ -5,6 +5,8 @@ use tokio::time::Instant;
 
 use crate::algorithm::Control;
 
+const PACKET_THRESHOLD: usize = 3;
+
 /// Recovery state of one sent packet number.
 ///
 /// `Retransmitted` means the packet's contents have been submitted to recovery for retransmission.
@@ -183,9 +185,16 @@ impl PacketSpace {
                 .or(Some((sent.packet_number, sent.time_sent)));
         }
 
-        while self.sent_packets.front().is_some_and(|sent| sent.state == State::Acked || sent.state == State::Retransmitted) {
-            self.sent_packets.pop_front();
+        // Keep a lost prefix until an ACK separates it from packets still awaiting loss detection.
+        let mut retired = 0;
+        for (idx, sent) in self.sent_packets.iter().enumerate() {
+            match sent.state {
+                State::Inflight => break,
+                State::Acked => retired = idx + 1,
+                State::Retransmitted => {}
+            }
         }
+        self.sent_packets.drain(..retired);
 
         Some(NewlyAckedPackets { include_ack_eliciting, largest: largest_acked? })
     }
@@ -197,7 +206,7 @@ impl PacketSpace {
     pub(crate) fn detect_lost_packets(
         &mut self,
         loss_delay: Duration,
-        packet_threshold: usize,
+        persistent_period: Option<(Instant, Duration)>,
         algorithm: &mut Box<dyn Control>,
     ) -> impl Iterator<Item = u64> + use<> {
         self.loss_time = None;
@@ -210,47 +219,42 @@ impl PacketSpace {
 
         // Front removal shifts both indexes equally; no separate sequence is needed.
         let largest_acked_index = self.sent_packets.iter().rposition(|pkt| pkt.state == State::Acked);
-        let loss: Vec<_> = self
-            .sent_packets
-            .iter_mut()
-            .enumerate()
-            .filter(|(_, pkt)| pkt.state == State::Inflight && pkt.packet_number <= largest_acked)
-            .map(move |(idx, unacked)| {
-                if unacked.time_sent <= lost_sent_time || largest_acked_index.is_some_and(|largest| largest >= idx + packet_threshold) {
-                    unacked.state = State::Retransmitted;
-                    Ok((idx, &*unacked))
-                } else {
-                    Err(unacked.time_sent + loss_delay)
+        let mut lost = Vec::new();
+        let mut first_lost = None;
+        let mut persistent = false;
+        for (idx, pkt) in self.sent_packets.iter_mut().enumerate() {
+            if pkt.state == State::Acked {
+                first_lost = None;
+                continue;
+            }
+            let newly_lost = pkt.state == State::Inflight;
+            if newly_lost {
+                if pkt.packet_number > largest_acked {
+                    continue;
                 }
-            })
-            .filter_map(|result| match result {
-                Ok(t) => Some(t),
-                Err(time) => {
-                    self.loss_time = self.loss_time.map_or(Some(time), |t| Some(t.min(time)));
-                    None
+                if pkt.time_sent > lost_sent_time && largest_acked_index.is_none_or(|largest| largest < idx + PACKET_THRESHOLD) {
+                    let deadline = pkt.time_sent + loss_delay;
+                    self.loss_time = Some(self.loss_time.map_or(deadline, |time| time.min(deadline)));
+                    continue;
                 }
-            })
-            .collect();
+                pkt.state = State::Retransmitted;
+                lost.push(&*pkt);
+            }
 
-        const PERSISTENT_LOSS_THRESHOLD: usize = 3;
-        let persistent_lost = loss
-            .iter()
-            .map(|(idx, _)| idx)
-            .try_fold((None, 0), |(prev, count), &idx| {
-                let lost_count = prev.map_or(0, |p| (idx - p == 1) as usize * (count + 1));
-                if lost_count + 1 >= PERSISTENT_LOSS_THRESHOLD {
-                    Err(())
-                } else {
-                    Ok((Some(idx), lost_count))
-                }
-            })
-            .is_err();
-
-        let (packet_numbers, loss_packet): (Vec<_>, Vec<_>) = loss.into_iter().map(|(_, pkt)| (pkt.packet_number, pkt)).unzip();
-
-        if !loss_packet.is_empty() {
-            algorithm.on_packets_lost(&mut loss_packet.into_iter(), persistent_lost);
+            // RFC 9002 §7.6.2: only ack-eliciting losses sent after the first RTT sample
+            // can bound a period. A previous loss can start it, but must not trigger it again.
+            if let Some((sample, period)) = persistent_period
+                && pkt.ack_eliciting
+                && pkt.time_sent > sample
+            {
+                let start = *first_lost.get_or_insert(pkt.time_sent);
+                persistent |= newly_lost && pkt.time_sent.duration_since(start) > period;
+            }
         }
+        if !lost.is_empty() {
+            algorithm.on_packets_lost(&mut lost.iter().copied(), persistent);
+        }
+        let packet_numbers: Vec<_> = lost.into_iter().map(|pkt| pkt.packet_number).collect();
         packet_numbers.into_iter()
     }
 
@@ -285,7 +289,30 @@ mod tests {
     }
 
     #[test]
-    fn test_packet_space() {
+    fn persistent_congestion_requires_two_eligible_losses_without_an_intervening_ack() {
+        let now = Instant::now();
+        let period = Duration::from_millis(100);
+        for (first, middle, last_eliciting, expected) in [
+            (now - 3 * period, State::Inflight, true, 2400),
+            (now - 5 * period, State::Inflight, true, 6000),
+            (now - 3 * period, State::Acked, true, 6000),
+            (now - 3 * period, State::Inflight, false, 6000),
+        ] {
+            let mut space = PacketSpace::with_epoch(Epoch::Data, Duration::ZERO);
+            space.sent_packets.push_back(SentPacket::new(1, first, true, true, 1200));
+            let mut padding = SentPacket::new(2, now - 2 * period, false, true, 1200);
+            padding.state = middle;
+            space.sent_packets.push_back(padding);
+            space.sent_packets.push_back(SentPacket::new(3, now - period, last_eliciting, true, 1200));
+            space.update_largest_acked_packet(4);
+            let mut reno = new_reno();
+            let _ = space.detect_lost_packets(Duration::ZERO, Some((now - 4 * period, period)), &mut reno);
+            assert_eq!(reno.congestion_window(), expected);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_packet_space() {
         let mut packet_space = PacketSpace::with_epoch(Epoch::Initial, Duration::from_millis(100));
         // let now = Instant::now();
 
@@ -301,11 +328,11 @@ mod tests {
         // init 12000, ack 8 packet 12000 + 8 * MSS = 21600
         assert_eq!(reno.congestion_window(), 21600);
         packet_space.largest_acked_packet = Some(ack_frame.largest());
-        let loss = packet_space.detect_lost_packets(Duration::from_millis(100), 3, &mut reno);
+        let loss = packet_space.detect_lost_packets(Duration::from_millis(100), None, &mut reno);
         assert_eq!(loss.collect::<Vec<_>>(), vec![2, 3]);
-        // loss 2, 3 cwnd = 21600 - MSS
-        assert_eq!(reno.congestion_window(), 20400);
+        assert_eq!(reno.congestion_window(), 21600 / 2);
 
+        tokio::time::advance(Duration::from_millis(1)).await;
         for i in 10..15 {
             packet_space.sent_packets.push_back(SentPacket::new(i, Instant::now(), true, true, 1200));
         }
@@ -319,10 +346,9 @@ mod tests {
 
         packet_space.on_ack_rcvd(&ack_frame, &mut reno);
         packet_space.largest_acked_packet = Some(ack_frame.largest());
-        assert_eq!(reno.congestion_window(), 20817);
-        packet_space.largest_acked_packet = Some(ack_frame.largest());
-        let loss = packet_space.detect_lost_packets(Duration::from_millis(100), 3, &mut reno);
+        assert_eq!(reno.congestion_window(), 11574);
+        let loss = packet_space.detect_lost_packets(Duration::from_millis(100), None, &mut reno);
         assert_eq!(loss.collect::<Vec<_>>(), vec![10, 11, 12, 14]);
-        assert_eq!(reno.congestion_window(), (20817 - 1200) / 2);
+        assert_eq!(reno.congestion_window(), 11574 / 2);
     }
 }
