@@ -34,6 +34,7 @@ struct BurstBudget {
 pub struct PathStats {
     pub congestion_window: usize,
     pub bytes_in_flight: usize,
+    pub mtu: usize,
     pub smoothed_rtt: Option<Duration>,
     pub data_pto_count: u32,
 }
@@ -71,6 +72,7 @@ impl CongestionController {
         PathStats {
             congestion_window: self.algorithm.congestion_window(),
             bytes_in_flight: self.algorithm.bytes_in_flight(),
+            mtu: self.mtu(),
             smoothed_rtt: self.rtt.measured_rtt(),
             // Discarding the Handshake space resets any handshake backoff.
             data_pto_count: if self.discarded_epochs[Epoch::Handshake] && self.hs_facts.is_handshake_done() {
@@ -79,6 +81,15 @@ impl CongestionController {
                 0
             },
         }
+    }
+
+    /// Data packet numbers still in flight on this path, in submission order.
+    pub fn in_flight_data(&self) -> impl Iterator<Item = u64> + '_ {
+        self.packet_spaces[Epoch::Data]
+            .sent_packets
+            .iter()
+            .filter(|packet| packet.state == State::Inflight)
+            .map(|packet| packet.packet_number)
     }
 
     fn mtu(&self) -> usize {
@@ -256,7 +267,8 @@ impl CongestionController {
 
         self.detect_lost_packets(epoch);
 
-        if self.peer_completed_address_validation() {
+        // Data PTO and path handoff restart on the same delivery evidence.
+        if self.peer_completed_address_validation() && (epoch != Epoch::Data || acked.include_ack_eliciting) {
             self.pto_count = 0;
             self.pto_since = None;
         }
@@ -909,6 +921,20 @@ mod tests {
         assert_eq!(cc.packet_spaces[Epoch::Data].largest_acked_packet, None);
         assert_eq!(cc.pto_count, 1);
         assert_eq!(cc.loss_detection_timer, deadline);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn padding_ack_does_not_end_a_data_pto_round() {
+        let mut cc = controller();
+        cc.tick().unwrap();
+        cc.on_packet_sent(0, Epoch::Data, false, true, MSS);
+        cc.on_packet_sent(1, Epoch::Data, true, true, MSS);
+        tokio::time::advance(cc.get_pto(Epoch::Data)).await;
+        cc.tick().unwrap();
+        let ack = AckFrame::new(0u32.into(), 0u32.into(), 0u32.into(), vec![], None);
+        assert!(!cc.on_data_ack(&ack, Instant::now(), true));
+        assert_eq!(cc.path_stats().data_pto_count, 1);
+        assert_eq!(cc.path_stats().bytes_in_flight, MSS);
     }
 
     #[tokio::test(start_paused = true)]

@@ -55,6 +55,10 @@ impl DataSpace {
         space.rcvd_journal = space.rcvd_journal.with_ack_delay_exponent(local_ack_delay_exponent);
         Self { space, streams, reliable_frames }
     }
+
+    pub(crate) fn resend_up_to(&self, pns: &mut dyn Iterator<Item = u64>, limit: usize) -> usize {
+        self.sent_journal.resend_up_to(pns, limit, |frame| self.recover(frame))
+    }
 }
 
 impl ReceiveFrame<AckFrame> for DataSpace {

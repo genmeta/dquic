@@ -76,6 +76,29 @@ fn pending_reliable_records_reuse_scratch_allocation() {
 }
 
 #[test]
+fn limited_resend_counts_only_new_packets_with_recovery_frames() {
+    let records = ArcSentJournal::default();
+    for mut frames in [vec![], vec![frame(1)], vec![frame(2), frame(3)], vec![frame(4)], vec![frame(5)], vec![frame(6)]] {
+        let pn = record_pending(&records, 0, &mut frames).unwrap().0;
+        if pn != 5 {
+            records.on_sent(pn, true, Duration::from_secs(1), Duration::from_secs(3));
+        }
+    }
+    assert_eq!(acknowledged_values(&records, 1), [1]);
+    let mut pns = [0, 1, 5, 2, 2, 3, 4].into_iter();
+    let mut recovered = Vec::new();
+    assert_eq!(records.resend_up_to(&mut pns, 0, |_| panic!("zero limit")), 0);
+    assert_eq!(pns.len(), 7);
+    assert_eq!(records.resend_up_to(&mut pns, 2, |frame| recovered.push(frame.clone())), 2);
+    assert_eq!(recovered, [frame(2), frame(3), frame(4)]);
+    assert_eq!(pns.as_slice(), [4]);
+    records.resend(&mut (0..6), |frame| recovered.push(frame.clone()));
+    assert_eq!(recovered, [frame(2), frame(3), frame(4), frame(5)]);
+    assert_eq!(acknowledged_values(&records, 2), [2, 3]);
+    assert_eq!(acknowledged_values(&records, 5), [6]);
+}
+
+#[test]
 fn regression_invalid_ack_ranges_return_an_error_without_underflow() {
     let records = ArcSentJournal::default();
     let malformed = AckFrame::new(0u32.into(), 0u32.into(), 1u32.into(), vec![], None);

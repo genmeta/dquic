@@ -135,17 +135,23 @@ impl Paths {
     pub(crate) fn on_data_ack(&self, via: &Arc<Path>, data: &DataSpace, ack: AckFrame, now: Instant) -> Result<(), Error> {
         // Snapshot instances, including inactive paths, before locking any controller.
         let others: SmallVec<[_; 2]> = self.entries.lock().unwrap().values().filter(|path| !Arc::ptr_eq(path, via)).cloned().collect();
+        // Reset the handoff round under the same CC lock as the PTO count.
+        let progress = |path: &Path| {
+            path.proven.store(true, Ordering::Release);
+            path.last_handoff_pto.store(0, Ordering::Relaxed);
+        };
         let ack = {
             let mut cc = via.cc.lock();
             let ack = data.recv_frame(ack)?;
             if cc.on_data_ack(&ack, now, true) {
-                via.proven.store(true, Ordering::Release);
+                progress(via);
             }
             ack
         };
         for path in others {
-            if path.cc.lock().on_data_ack(&ack, now, false) {
-                path.proven.store(true, Ordering::Release);
+            let mut cc = path.cc.lock();
+            if cc.on_data_ack(&ack, now, false) {
+                progress(&path);
             }
         }
         Ok(())
