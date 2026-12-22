@@ -284,11 +284,7 @@ pub async fn receive_1rtt_pkt_and_deliver_frames(
             for frame in parsed_frames.drain(..) {
                 match frame {
                     Frame::Ping(_) => {}
-                    Frame::Ack(frame) => {
-                        let mut cc = path.cc.lock();
-                        let frame = data.recv_frame(frame)?;
-                        cc.on_ack_rcvd(Epoch::Data, &frame, Instant::now());
-                    }
+                    Frame::Ack(frame) => paths.on_data_ack(&path, &data, frame, now)?,
                     Frame::Crypto(frame, bytes) => {
                         data.crypto.incoming().recv_frame((frame, bytes))?;
                     }

@@ -9,7 +9,7 @@ use std::{
 use qbase::{
     Epoch,
     error::{ErrorKind, QuicError},
-    frame::{PathChallengeFrame, PathResponseFrame},
+    frame::{AckFrame, PathChallengeFrame, PathResponseFrame, io::ReceiveFrame},
     handshake::HandshakeFacts,
     metric::ArcConnectionMetrics,
     net::{route::Pathway, validate::ArcValidations, waker::UnregisterWaker},
@@ -19,12 +19,14 @@ use qbase::{
 };
 use qcongestion::Transport;
 use qrecovery::mphs::ArcMultiBufMap;
+use smallvec::SmallVec;
+use tokio::time::Instant;
 
 use super::{Datagram, Path};
 use crate::{
-    ArcProgress, ArcPuncher, ArcReliableFrames, ArcResend, CidRegistry, CloseReason,
+    ArcProgress, ArcPuncher, ArcReliableFrames, ArcResend, CidRegistry, CloseReason, Error,
     punch::ProbeEncoder,
-    space::{ArcSpaces, InitialSpace},
+    space::{ArcSpaces, DataSpace, InitialSpace},
     terminate::ArcTerminator,
 };
 
@@ -127,6 +129,22 @@ impl Paths {
         // Take shared facts before entries to preserve the Progress -> entries lock order.
         let facts = self.progress.facts();
         self.entries.lock().unwrap().entry(*pathway).or_insert_with(|| self.create_path(*pathway, facts)).clone()
+    }
+
+    /// Confirm shared frame data once and apply packet feedback to each sending path.
+    pub(crate) fn on_data_ack(&self, via: &Arc<Path>, data: &DataSpace, ack: AckFrame, now: Instant) -> Result<(), Error> {
+        // Snapshot instances, including inactive paths, before locking any controller.
+        let others: SmallVec<[_; 2]> = self.entries.lock().unwrap().values().filter(|path| !Arc::ptr_eq(path, via)).cloned().collect();
+        let ack = {
+            let mut cc = via.cc.lock();
+            let ack = data.recv_frame(ack)?;
+            cc.on_data_ack(&ack, now, true);
+            ack
+        };
+        for path in others {
+            path.cc.lock().on_data_ack(&ack, now, false);
+        }
+        Ok(())
     }
 
     /// Remove only this path instance and release its resources, even if already removed.

@@ -5,15 +5,19 @@ use futures::FutureExt;
 use qbase::{
     Epoch,
     error::ErrorKind,
+    frame::{AckFrame, io::WriteFrame},
     net::route::Link,
     packet::{DataHeader, Packet, PacketReader},
     token::{ArcTokenRegistry, handy::NoopTokenRegistry},
 };
+use qcongestion::{MSS, Transport as _};
 use qtransport::{
     keys::{ArcOneRttKeys, Seal},
     packet::CipherPacket,
+    path::Path,
     space::DataSpace,
 };
+use tokio::time::{Duration, Instant};
 
 #[path = "../support/crypto.rs"]
 mod crypto;
@@ -42,9 +46,40 @@ fn data(receiver: &super::DataFixture, keys: ArcOneRttKeys) -> Arc<DataSpace> {
     ))
 }
 
+fn link(port: u16) -> Link {
+    Link::new("127.0.0.1:48001".parse().unwrap(), ([127, 0, 0, 1], port).into())
+}
+
+fn registered_path(paths: &crate::Paths, port: u16) -> Arc<Path> {
+    let path = crate::common::registered_path(
+        paths,
+        Path::new(
+            paths.cid_registry.remote.apply_dcid(),
+            link(port).into(),
+            paths.progress.facts(),
+            paths.mpbuf_states.clone(),
+            paths.spaces.clone(),
+            paths.resenders.clone(),
+            qbase::time::heartbeat::ArcHeartbeat::new(),
+            paths.terminator.clone(),
+            paths.progress.clone(),
+        ),
+    );
+    path.validation.grant().unwrap();
+    path
+}
+
+fn record_sent(data: &DataSpace, path: &Path) -> u64 {
+    let pn = data.next_pn().0;
+    let mut cc = path.cc.lock();
+    data.on_sent(pn, true, Duration::from_secs(1), Duration::from_secs(3));
+    cc.on_pkt_sent(Epoch::Data, pn, true, MSS, true, None);
+    pn
+}
+
 async fn receive(data: Arc<DataSpace>, paths: Arc<crate::Paths>, buffers: Vec<BytesMut>) {
     let (tx, rx) = tokio::sync::mpsc::channel(buffers.len());
-    let link = Link::new("127.0.0.1:48001".parse().unwrap(), "127.0.0.1:48002".parse().unwrap());
+    let link = link(48002);
     for bytes in buffers {
         let Packet::Data(packet) = PacketReader::new(bytes, 0).next().unwrap().unwrap() else {
             panic!()
@@ -64,6 +99,110 @@ async fn receive(data: Arc<DataSpace>, paths: Arc<crate::Paths>, buffers: Vec<By
         crate::ArcHandshakeDone::new_client(),
     )
     .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn data_ack_distinguishes_a_replacement_at_the_same_address() {
+    let [_, receiver] = super::punch::pair();
+    let paths = &receiver.paths;
+    let data = &receiver.spaces.data;
+    paths.progress.facts().on_handshake_done();
+    let old = registered_path(paths, 48002);
+    assert!(paths.del_path(&old));
+    let replacement = registered_path(paths, 48002);
+    let pn = record_sent(data, &replacement);
+    let base = replacement.cc.pto_base(Epoch::Data);
+    tokio::time::advance(Duration::from_millis(5)).await;
+    let ack = AckFrame::new(pn.try_into().unwrap(), 0u32.into(), 0u32.into(), vec![], None);
+    paths.on_data_ack(&old, data, ack, Instant::now()).unwrap();
+    assert_eq!(replacement.cc.pto_base(Epoch::Data), base);
+    tokio::time::advance(base).await;
+    replacement.cc.do_tick().unwrap();
+    assert_eq!(replacement.cc.need_send_ack_eliciting(Epoch::Data), 0);
+    paths.retire_all();
+}
+
+#[tokio::test(start_paused = true)]
+async fn invalid_data_ack_cannot_credit_any_path() {
+    let [_, receiver] = super::punch::pair();
+    let paths = &receiver.paths;
+    let data = &receiver.spaces.data;
+    paths.progress.facts().on_handshake_done();
+    let [a, b] = [48002, 48003].map(|port| registered_path(paths, port));
+    record_sent(data, &a);
+    record_sent(data, &b);
+    // Includes both sent packets and one packet number that was never issued.
+    let ack = AckFrame::new(2u32.into(), 0u32.into(), 2u32.into(), vec![], None);
+    assert_eq!(paths.on_data_ack(&a, data, ack, Instant::now()).unwrap_err().kind(), ErrorKind::ProtocolViolation);
+    tokio::time::advance(a.cc.get_pto(Epoch::Data)).await;
+    for path in [&a, &b] {
+        path.cc.do_tick().unwrap();
+        assert_eq!(path.cc.need_send_ack_eliciting(Epoch::Data), 1);
+    }
+    paths.retire_all();
+}
+
+#[tokio::test(start_paused = true)]
+async fn cross_path_data_ack_waits_for_the_sending_paths_commit() {
+    let [_, receiver] = super::punch::pair();
+    let paths = &receiver.paths;
+    let data = &receiver.spaces.data;
+    paths.progress.facts().on_handshake_done();
+    let [a, b] = [48002, 48003].map(|port| registered_path(paths, port));
+    let submitted = record_sent(data, &b);
+    let pending = data.next_pn().0;
+    let ack = AckFrame::new(pending.try_into().unwrap(), 0u32.into(), 1u32.into(), vec![], None);
+
+    std::thread::scope(|scope| {
+        // A holds its CC from socket submission through journal and CC accounting.
+        let mut cc = a.cc.lock();
+        let worker = scope.spawn(|| paths.on_data_ack(&b, data, ack, Instant::now()));
+        // Removal of B's packet proves the shared journal processed the ACK while A was pending.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while data.sent_journal.lock_guard().packet(submitted).is_some() {
+            assert!(std::time::Instant::now() < deadline, "ACK did not reach the shared journal");
+            std::thread::yield_now();
+        }
+        data.on_sent(pending, true, Duration::from_secs(1), Duration::from_secs(3));
+        cc.on_pkt_sent(Epoch::Data, pending, true, MSS, true, None);
+        drop(cc);
+        worker.join().unwrap().unwrap();
+    });
+    assert!(data.sent_journal.lock_guard().packet(pending).is_none());
+    tokio::time::advance(a.cc.get_pto(Epoch::Data)).await;
+    a.cc.do_tick().unwrap();
+    assert_eq!(a.cc.need_send_ack_eliciting(Epoch::Data), 0);
+    paths.retire_all();
+}
+
+#[tokio::test(start_paused = true)]
+async fn data_ack_reaches_every_sending_path_but_samples_only_the_return_path() {
+    let [peer, receiver] = super::punch::pair();
+    let paths = &receiver.paths;
+    let data = &receiver.spaces.data;
+    super::install_data(paths, &receiver);
+    paths.progress.facts().on_handshake_done();
+    let [a, b, c] = [48004, 48002, 48003].map(|port| registered_path(paths, port));
+    for path in [&a, &b, &c, &a, &b] {
+        record_sent(data, path);
+    }
+    c.disable();
+    let base = b.cc.pto_base(Epoch::Data);
+    tokio::time::advance(Duration::from_millis(5)).await;
+    let mut payload = BytesMut::new();
+    payload.put_frame(&AckFrame::new(4u32.into(), 0u32.into(), 4u32.into(), vec![], None));
+    let packets = (0..2).map(|pn| packet(&peer.spaces.data.keys, pn, false, &payload)).collect();
+    receive(data.clone(), paths.clone(), packets).await;
+    assert!(data.rcvd_journal.covers_range(0..=1));
+    assert_eq!(a.cc.pto_base(Epoch::Data), base);
+    assert_ne!(b.cc.pto_base(Epoch::Data), base);
+    assert_eq!(c.cc.pto_base(Epoch::Data), base);
+    tokio::time::advance(base).await;
+    for path in [&a, &b, &c] {
+        path.cc.do_tick().unwrap();
+        assert_eq!(path.cc.need_send_ack_eliciting(Epoch::Data), 0, "spurious PTO on {:?}", path.pathway);
+    }
+    paths.retire_all();
 }
 
 #[tokio::test]
