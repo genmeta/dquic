@@ -55,8 +55,17 @@ pub(crate) async fn serve(reader: impl AsyncRead + Unpin, mut writer: impl Async
         .and_then(|path| path.strip_suffix("\r\n"))
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "expected GET /path followed by CRLF and FIN"))?;
     let mut file = open_file(path, root).await?;
-    let bytes = tokio::io::copy(&mut file, &mut writer).await?;
-    // copy() flushes the body; the peer may close normally after reading FIN.
+    // copy() flushes at EOF, which would wait for body ACKs before queuing FIN.
+    let mut buf = vec![0; 16 * 1024];
+    let mut bytes = 0;
+    loop {
+        let n = file.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        writer.write_all(&buf[..n]).await?;
+        bytes += n as u64;
+    }
     if let Err(error) = writer.shutdown().await
         && !is_normal_close(&error)
     {
@@ -73,16 +82,27 @@ pub(crate) async fn download(
     key_update: Option<&ArcConnection>,
 ) -> io::Result<u64> {
     writer.write_all(format!("GET {path}\r\n").as_bytes()).await?;
-    writer.shutdown().await?;
-    let mut bytes = 0;
-    if let Some(connection) = key_update {
-        bytes = tokio::io::copy(&mut (&mut reader).take(64 * 1024), &mut output).await?;
-        connection.update_keys().map_err(io::Error::other)?;
-        eprintln!("Initiated key update after {bytes} response bytes");
+    let response = async {
+        let mut bytes = 0;
+        if let Some(connection) = key_update {
+            bytes = tokio::io::copy(&mut (&mut reader).take(64 * 1024), &mut output).await?;
+            connection.update_keys().map_err(io::Error::other)?;
+            eprintln!("Initiated key update after {bytes} response bytes");
+        }
+        bytes += tokio::io::copy(&mut reader, &mut output).await?;
+        output.flush().await?;
+        Ok(bytes)
+    };
+    // Start the request FIN first, then let a complete response finish the download.
+    tokio::pin!(response);
+    tokio::select! {
+        biased;
+        result = writer.shutdown() => {
+            result?;
+            response.await
+        }
+        result = &mut response => result,
     }
-    bytes += tokio::io::copy(&mut reader, &mut output).await?;
-    output.flush().await?;
-    Ok(bytes)
 }
 
 pub(crate) async fn open_file(path: &str, root: &Path) -> io::Result<tokio::fs::File> {

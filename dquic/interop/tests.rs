@@ -186,6 +186,72 @@ fn normal_close_excludes_resets_transport_errors_and_other_io_failures() {
     assert!(!http09::is_normal_close(&std::io::Error::new(std::io::ErrorKind::BrokenPipe, "socket failed")));
 }
 
+// Use the real QUIC writer, with no peer to acknowledge writes or FIN.
+async fn unacked_stream() -> (dquic::qtransport::DataStreams, dquic::StreamWriter) {
+    use dquic::{
+        Role,
+        qbase::sid::handy::DemandConcurrency,
+        qtransport::{ArcParameters, ArcReliableFrames, DataStreams},
+    };
+
+    let params = ArcParameters::new(Role::Client, Default::default(), Default::default());
+    let streams = DataStreams::new(params, Box::new(DemandConcurrency), ArcReliableFrames::with_capacity(0), Default::default());
+    let (_, writer) = streams.open_uni().await.unwrap().unwrap();
+    (streams, writer)
+}
+
+#[tokio::test]
+async fn http09_response_sends_fin_before_body_ack() {
+    use std::{future::poll_fn, path::Path, time::Duration};
+
+    use dquic::qbase::{
+        frame::GuaranteedFrame,
+        packet::{GetType, OneRttHeader, Package, PacketBuffer},
+    };
+
+    let (mut streams, writer) = unacked_stream().await;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let serve = http09::serve(b"GET /Cargo.toml\r\n".as_slice(), writer, root);
+    let receive = async {
+        let ty = OneRttHeader::new(Default::default(), Default::default()).get_type();
+        let mut frames = Vec::new();
+        while !matches!(frames.last(), Some(GuaranteedFrame::Stream(frame)) if frame.is_fin()) {
+            poll_fn(|cx| {
+                let mut bytes = [0; 1200];
+                streams.poll_dump(cx, &mut PacketBuffer::new(&mut bytes.as_mut_slice(), 1200, &mut frames, ty, 0, 0))
+            })
+            .await;
+        }
+        for frame in frames {
+            let GuaranteedFrame::Stream(frame) = frame else {
+                unreachable!()
+            };
+            streams.on_data_acked(frame);
+        }
+    };
+    let (sent, ()) = tokio::time::timeout(Duration::from_secs(2), async { tokio::join!(serve, receive) })
+        .await
+        .expect("FIN must be sent even if all body ACKs are lost");
+    assert_eq!(sent.unwrap(), include_bytes!("Cargo.toml").len() as u64);
+}
+
+#[tokio::test]
+async fn http09_download_waits_for_response_fin_but_not_request_ack() {
+    use futures::FutureExt;
+    use tokio::io::AsyncWriteExt;
+
+    let (_streams, mut writer) = unacked_stream().await;
+    let (reader, mut peer) = tokio::io::duplex(16);
+    let mut output = Vec::new();
+    peer.write_all(b"body").await.unwrap();
+    let mut download = Box::pin(http09::download(reader, &mut writer, "/file", &mut output, None));
+    assert!(futures::poll!(&mut download).is_pending());
+    peer.shutdown().await.unwrap();
+    assert_eq!(download.now_or_never().expect("response FIN completes the download").unwrap(), 4);
+    assert_eq!(output, b"body");
+    assert!(matches!(writer.write(bytes::Bytes::from_static(b"late")), Err(dquic::StreamError::Finished)));
+}
+
 #[tokio::test]
 async fn files_are_transferred_concurrently_with_fin_and_binary_contents() {
     let root = std::env::temp_dir().join(format!("dquic-http09-{}", std::process::id()));
