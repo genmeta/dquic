@@ -21,8 +21,8 @@ use crate::{
 
 const INIT_CWND: usize = MSS * 10;
 // Bound recovery by both the PTO backoff count and a minimum elapsed time.
-const MAX_PTO_COUNT: u32 = 6;
-const MIN_PTO_TIMEOUT: Duration = Duration::from_secs(16);
+const MIN_PTO_COUNT: u32 = 10;
+const MIN_PTO_TIMEOUT: Duration = Duration::from_secs(30);
 const TICK_INTERVAL: Duration = Duration::from_millis(10);
 
 struct BurstBudget {
@@ -643,7 +643,7 @@ impl CongestionController {
                 tracker.resend(PacketLostTrigger::PtoExpired, &mut pns);
             }
         }
-        if self.pto_count > MAX_PTO_COUNT && self.pto_since.is_some_and(|since| since.elapsed() >= MIN_PTO_TIMEOUT) {
+        if self.pto_count >= MIN_PTO_COUNT && self.pto_since.is_some_and(|since| since.elapsed() >= MIN_PTO_TIMEOUT) {
             return Err(io::Error::new(io::ErrorKind::TimedOut, format!("loss recovery timed out after {} PTOs", self.pto_count)));
         }
         Ok(())
