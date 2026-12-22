@@ -1257,6 +1257,82 @@ async fn retired_path_replacement_has_its_own_sender_and_waiter() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn data_pto_appends_the_oldest_stream_to_ack_and_ping_without_declaring_loss() {
+    use qbase::frame::{MaxDataFrame, io::SendFrame};
+
+    let [(client, ct, cp), (_server, st, _)] = pair(1);
+    let mut sender = Sender::new(ct.clone(), cp.clone());
+    ct.data.reliable_frames.send_frame([StreamCtlFrame::MaxData(MaxDataFrame::new(4096u32.into()))]);
+    emit(&mut sender);
+    let (_, mut writer) = client.open_uni_stream().await.unwrap().unwrap();
+    for body in [b"first", b"later"] {
+        writer.write(Bytes::from_static(body)).unwrap();
+        emit(&mut sender);
+    }
+    receive(&ct, &cp, &ping(&keys(&st), 0)).unwrap();
+    let before = cp.cc.lock().path_stats();
+    tokio::time::advance(cp.cc.pto_base(Epoch::Data)).await;
+    let probe = emit(&mut sender);
+    let (pn, frames) = keys(&st).open_data(parse(&probe), |pn| st.data.rcvd_journal.decode_pn(pn), Duration::ZERO).unwrap().unwrap();
+    assert_eq!(pn, 3);
+    let frames: Vec<_> = frames.map(|frame| frame.unwrap().0).filter(|frame| !matches!(frame, Frame::Padding(_))).collect();
+    assert!(
+        matches!(frames.as_slice(), [Frame::Ack(_), Frame::Ping(_), Frame::Stream(frame, body)]
+        if frame.range() == (0..5) && body.as_ref() == b"first"),
+        "{frames:?}"
+    );
+    let after = cp.cc.lock().path_stats();
+    assert_eq!(after.congestion_window, before.congestion_window);
+    let overhead = qprotocol::QuicProtocol::datagram_overhead(cp.pathway);
+    assert_eq!(after.bytes_in_flight, before.bytes_in_flight + probe.len() + overhead);
+    assert!(!sender.prepare().unwrap());
+    acknowledge(&ct, ack(pn), &cp).unwrap();
+    acknowledge(&ct, ack(1), &cp).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn data_pto_preserves_empty_fin_across_cancelled_submission() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let [(client, ct, cp), (server, st, sp)] = pair(1);
+    let (_, mut writer) = client.open_uni_stream().await.unwrap().unwrap();
+    let mut shutdown = Box::pin(writer.shutdown());
+    assert!(futures::poll!(&mut shutdown).is_pending());
+    let mut sender = Sender::new(ct.clone(), cp.clone());
+    emit(&mut sender);
+    tokio::time::advance(cp.cc.pto_base(Epoch::Data)).await;
+    assert!(sender.prepare().unwrap());
+    drop(sender);
+    assert_eq!(cp.cc.need_send_ack_eliciting(Epoch::Data), 1);
+    let probe = emit(&mut Sender::new(ct.clone(), cp.clone()));
+    let pn = receive(&st, &sp, &probe).unwrap();
+    let (_, mut reader) = server.accept_uni_stream().now_or_never().expect("probe must carry FIN").unwrap();
+    assert_eq!(reader.read(&mut [0]).now_or_never().unwrap().unwrap(), 0);
+    acknowledge(&ct, ack(0), &cp).unwrap();
+    acknowledge(&ct, ack(pn), &cp).unwrap();
+    shutdown.now_or_never().unwrap().unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn data_pto_prefers_pending_bytes_and_ordinary_heartbeats_never_requeue_data() {
+    let [(client, ct, cp), (_server, st, _)] = pair(1);
+    let (_, mut writer) = client.open_uni_stream().await.unwrap().unwrap();
+    let mut sender = Sender::new(ct.clone(), cp.clone());
+    writer.write(Bytes::from_static(b"old")).unwrap();
+    emit(&mut sender);
+    sender.heartbeat();
+    emit(&mut sender);
+    assert_eq!(ct.data.sent_journal.lock_guard().packet(1).unwrap().content, PacketContent::JustPing);
+    tokio::time::advance(cp.cc.pto_base(Epoch::Data)).await;
+    writer.write(Bytes::from_static(b"new")).unwrap();
+    let probe = emit(&mut sender);
+    let (_, frames) = keys(&st).open_data(parse(&probe), |_| Ok(2), Duration::ZERO).unwrap().unwrap();
+    let frames: Vec<_> = frames.map(|frame| frame.unwrap().0).collect();
+    assert!(matches!(frames.as_slice(), [Frame::Ping(_), Frame::Stream(_, body)] if body.as_ref() == b"new"));
+    assert!(!sender.prepare().unwrap());
+}
+
+#[tokio::test(start_paused = true)]
 async fn deleting_the_original_path_recovers_immediately_even_after_sender_drop() {
     let [(client, transport, original), (server, peer, peer_path)] = pair(1);
     let (_, mut writer) = client.open_uni_stream().await.unwrap().unwrap();
