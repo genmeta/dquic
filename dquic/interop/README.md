@@ -165,11 +165,13 @@ and cross-implementation matrix run on Linux in the workflow below.
 ## GitHub Actions
 
 [QUIC interop](../../.github/workflows/interop.yml) runs on pushes to `main`,
-manual dispatch, and pull requests to `main` whose title contains `[interop]`.
-For example: `fix: handle packet loss [interop]`. Adding the marker by editing
-the title starts CI; subsequent commits and reopening the PR rerun it while
-the marker remains. PR body edits neither rerun nor cancel it, and do not replace
-the result comment. Untagged PRs skip the jobs. The endpoint image is built once
+manual dispatch, and pull requests to `main` with the `interop` label.
+Adding the label starts CI. While the label is present, pushing commits,
+reopening the PR or marking it ready for review reruns the tests.
+Removing the label cancels ongoing tests and stops report updates.
+Edits to the PR title, body or other labels leave tests and reports unchanged.
+
+The endpoint image is built once
 for `linux/amd64` and reused by five parallel peer jobs: quic-go,
 ngtcp2, msquic, quinn and aioquic. No registry credentials are needed.
 

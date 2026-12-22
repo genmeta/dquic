@@ -4,7 +4,7 @@ const {findPullRequest, prepareReport, publishReport} = require('./comment.cjs')
 
 function fixture() {
   const run = {id: 12, run_attempt: 1, head_sha: 'abc', event: 'pull_request'};
-  const pr = {number: 840, state: 'open', title: '[interop] test',
+  const pr = {number: 840, state: 'open', title: 'test', labels: [{name: 'interop'}],
     head: {sha: 'abc'}, base: {ref: 'main', repo: {full_name: 'genmeta/dquic'}}};
   const calls = [];
   const comments = [];
@@ -28,13 +28,14 @@ function fixture() {
 test('finds fork PRs through commit association even without run.pull_requests', async () => {
   const f = fixture();
   f.pr.head.repo = {full_name: 'contributor/dquic'};
+  f.pr.labels = [{name: 'bug'}, {name: 'Interop'}];
   assert.equal((await findPullRequest(f.github, f.context)).number, 840);
 });
 
-test('skips obsolete commits, unmarked titles, closed PRs and other base repos', async () => {
+test('skips obsolete commits, unlabeled PRs, closed PRs and other base repos', async () => {
   for (const change of [
     (f) => f.pr.head.sha = 'new',
-    (f) => f.pr.title = 'test',
+    (f) => f.pr.labels = [],
     (f) => f.pr.state = 'closed',
     (f) => f.pr.base.repo.full_name = 'someone/dquic',
     (f) => f.run.event = 'push',
@@ -44,6 +45,16 @@ test('skips obsolete commits, unmarked titles, closed PRs and other base repos',
     await publishReport(f.github, f.context, 'results');
     assert.equal(f.calls.length, 0);
   }
+});
+
+test('removing the label before publication suppresses comments even with the old title marker', async () => {
+  const f = fixture();
+  f.pr.title = '[interop] test';
+  f.jobs.push({name: 'image', conclusion: 'success'});
+  assert.ok(await prepareReport(f.github, f.context));
+  f.pr.labels = [{name: 'interop-extra'}];
+  await publishReport(f.github, f.context, 'results');
+  assert.equal(f.calls.length, 0);
 });
 
 test('creates one marked comment and updates the existing bot comment', async () => {
@@ -70,7 +81,7 @@ test('older runs and older attempts cannot overwrite newer comments', async () =
   }
 });
 
-test('body-edit runs with skipped jobs do not replace actual test results', async () => {
+test('unrelated label changes with skipped jobs do not replace actual test results', async () => {
   const f = fixture();
   f.jobs.push({name: 'image', conclusion: 'skipped'}, {name: 'regression', conclusion: 'skipped'});
   assert.equal(await prepareReport(f.github, f.context), undefined);

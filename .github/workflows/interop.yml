@@ -5,7 +5,7 @@ on:
     branches: ["main"]
   pull_request:
     branches: ["main"]
-    types: [opened, synchronize, reopened, edited, ready_for_review]
+    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
   workflow_dispatch:
     inputs:
       measurements:
@@ -17,8 +17,8 @@ permissions:
   contents: read
 
 concurrency:
-  # Body-only edits must not cancel a running test of the same PR.
-  group: interop-${{ github.workflow }}-${{ github.ref }}-${{ github.event.action == 'edited' && github.event.changes.title == null && 'metadata' || 'tests' }}
+  # Unrelated label changes must not cancel a running test of the same PR.
+  group: interop-${{ github.workflow }}-${{ github.ref }}-${{ github.event.label != null && github.event.label.name != 'interop' && 'metadata' || 'tests' }}
   cancel-in-progress: true
 
 env:
@@ -30,8 +30,8 @@ jobs:
   regression:
     if: >-
       github.event_name != 'pull_request' ||
-      (contains(github.event.pull_request.title, '[interop]') &&
-      (github.event.action != 'edited' || github.event.changes.title != null))
+      (contains(github.event.pull_request.labels.*.name, 'interop') &&
+      (github.event.label == null || github.event.label.name == 'interop'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -53,8 +53,8 @@ jobs:
   image:
     if: >-
       github.event_name != 'pull_request' ||
-      (contains(github.event.pull_request.title, '[interop]') &&
-      (github.event.action != 'edited' || github.event.changes.title != null))
+      (contains(github.event.pull_request.labels.*.name, 'interop') &&
+      (github.event.label == null || github.event.label.name == 'interop'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -149,8 +149,8 @@ jobs:
     if: >-
       always() &&
       (github.event_name != 'pull_request' ||
-      (contains(github.event.pull_request.title, '[interop]') &&
-      (github.event.action != 'edited' || github.event.changes.title != null)))
+      (contains(github.event.pull_request.labels.*.name, 'interop') &&
+      (github.event.label == null || github.event.label.name == 'interop')))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
