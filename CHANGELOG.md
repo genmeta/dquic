@@ -2,7 +2,70 @@
 
 ## [Unreleased]
 
-## [0.11.0] - Unreleased
+## [0.12.0] - Unreleased
+
+### Added
+
+- Read the stream ID from either `StreamReader::stream_id()` or
+  `StreamWriter::stream_id()`, even after FIN, reset or connection failure.
+  Generic code can require `dquic::GetStreamId` independently of
+  `StopSending` and `CancelStream`.
+- Call `qtls::TlsClient::ocsp_must_staple()` to require a server OCSP staple
+  on subsequent handshakes. This disables session resumption so the client
+  can check the server certificate and staple on each connection.
+
+### Changed
+
+- `QuicEndpoint::connect` requires a valid server OCSP staple for subdomains
+  of `dhttp.net`. Matching ignores case, a trailing dot and the port. The
+  bare domain and other hosts may omit the staple.
+- Servers require a valid OCSP staple when a client presents a certificate.
+  Anonymous clients can still connect. Both peers verify any supplied staple.
+
+### Fixed
+
+- `stop()` wakes pending reads. If FIN and all data arrive before the next
+  read, the data remains readable. Once a read reports
+  `StreamError::Stopped(code)`, later reads keep the same local error code
+  even if the peer resets the stream.
+- `cancel()` wakes pending writes, flushes and shutdowns. They report
+  `StreamError::Reset` with the original cancellation code when polled again.
+
+### Migration
+
+- Update direct dependencies on the crates below together. The
+  `ParameterId` derive in `qmacro 0.7` uses `VarInt::inner()` from
+  `qbase 0.11`. Replace calls to `VarInt::into_u64()` with `inner()`.
+- Pass a `VarInt` to `StopSending::stop`, `CancelStream::cancel` and
+  `Outgoing::be_stopped`. Use `0u32.into()` for zero or
+  `VarInt::try_from(code)` for a `u64`. The accessors
+  `ResetStreamFrame::app_error_code()`, `StopSendingFrame::app_err_code()`
+  and `ResetStreamError::error_code()` now return `VarInt`.
+- Handle `StreamError::Stopped(code)` in exhaustive matches. Tokio reads
+  surface this error as `io::ErrorKind::BrokenPipe`.
+- Remove `ocsp-must-staple` from the features requested for `dquic`,
+  `qconnection`, `qbase` and `qtls`. Remove matches on
+  `InvalidLocalAuthority::EmptyOcsp`. Local credentials may omit a staple
+  at construction. The peer enforces its policy during the handshake.
+
+### Crates
+
+- `qmacro` v0.7.0
+- `qtls` v0.4.0
+- `qbase` v0.11.0
+- `qdatagram` v0.11.0
+- `qevent` v0.11.0
+- `qdns` v0.12.0
+- `qudp` v0.12.0
+- `qprotocol` v0.11.0
+- `qcongestion` v0.11.0
+- `qrecovery` v0.11.0
+- `qtraversal` v0.12.0
+- `qtransport` v0.6.0
+- `qconnection` v0.14.0
+- `dquic` v0.12.0
+
+## [0.11.0] - 2026-12-23
 
 ### Added
 

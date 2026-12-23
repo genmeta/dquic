@@ -1,6 +1,6 @@
 [package]
 name = "dquic"
-version = "0.11.0"
+version = "0.12.0"
 edition.workspace = true
 readme = "README.md"
 description = "QUIC connection APIs for decentralized endpoint connectivity"
