@@ -74,7 +74,7 @@ where
             let stop_code = match receiving_state {
                 Recver::Recv(r) => {
                     sync_fresh_data = r.recv_reset(&reset_frame)?;
-                    r.is_stopped()
+                    r.stop_code()
                 }
                 Recver::SizeKnown(r) => {
                     r.recv_reset(&reset_frame)?;
@@ -108,7 +108,7 @@ impl<TX> Incoming<TX> {
         let stop_code = match inner {
             Ok(Recver::Recv(r)) => {
                 r.wake_reader();
-                r.is_stopped()
+                r.stop_code()
             }
             Ok(Recver::SizeKnown(r)) => {
                 r.wake_reader();

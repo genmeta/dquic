@@ -45,7 +45,7 @@ pub struct AppCloseFrame {
 impl AppCloseFrame {
     /// Return the error code of the frame.
     pub fn error_code(&self) -> u64 {
-        self.error_code.into_u64()
+        self.error_code.inner()
     }
 
     /// Return the reason of the frame.

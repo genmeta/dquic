@@ -104,17 +104,17 @@ impl AckFrame {
 
     /// Return the largest acknowledged packet number.
     pub fn largest(&self) -> u64 {
-        self.largest.into_u64()
+        self.largest.inner()
     }
 
     /// Return the delay in microseconds.
     pub fn delay(&self) -> u64 {
-        self.delay.into_u64()
+        self.delay.inner()
     }
 
     /// Return the first range.
     pub fn first_range(&self) -> u64 {
-        self.first_range.into_u64()
+        self.first_range.inner()
     }
 
     /// Return the ranges.
@@ -139,9 +139,9 @@ impl AckFrame {
 
     /// Iterate through the acknowledged packet ranges, starting from the largest and going down.
     pub fn iter_ranges(&self) -> impl Iterator<Item = RangeInclusive<u64>> + '_ {
-        let right = self.largest.into_u64();
-        let left = right - self.first_range.into_u64();
-        Some(left..=right).into_iter().chain(self.ranges.iter().map(|(gap, range)| (gap.into_u64(), range.into_u64())).scan(
+        let right = self.largest.inner();
+        let left = right - self.first_range.inner();
+        Some(left..=right).into_iter().chain(self.ranges.iter().map(|(gap, range)| (gap.inner(), range.inner())).scan(
             left,
             |largest, (gap, range)| {
                 let right = *largest - gap - 2;
@@ -177,17 +177,17 @@ impl EcnCounts {
 
     /// Get the value of the ECT0 counter.
     pub fn ect0(&self) -> u64 {
-        self.ect0.into_u64()
+        self.ect0.inner()
     }
 
     /// Get the value of the ECT1 counter.
     pub fn ect1(&self) -> u64 {
-        self.ect1.into_u64()
+        self.ect1.inner()
     }
 
     /// Get the value of the CE counter.
     pub fn ce(&self) -> u64 {
-        self.ce.into_u64()
+        self.ce.inner()
     }
 
     /// Calculates the encoding size of the [`EcnCounts`] struct.
@@ -202,7 +202,7 @@ pub fn ack_frame_with_ecn(ecn: Ecn, ack_delay_exponent: u32) -> impl Fn(&[u8]) -
     move |input: &[u8]| {
         let (mut remain, (largest, delay, count, first_range)) = (be_varint, be_varint, be_varint, be_varint).parse(input)?;
         let mut ranges = Vec::new();
-        let mut count = count.into_u64() as usize;
+        let mut count = count.inner() as usize;
         while count > 0 {
             let (i, (gap, ack)) = (be_varint, be_varint).parse(remain)?;
             ranges.push((gap, ack));
@@ -218,7 +218,7 @@ pub fn ack_frame_with_ecn(ecn: Ecn, ack_delay_exponent: u32) -> impl Fn(&[u8]) -
             None
         };
 
-        let delay = delay.into_u64().saturating_mul(1u64 << ack_delay_exponent).min(VARINT_MAX);
+        let delay = delay.inner().saturating_mul(1u64 << ack_delay_exponent).min(VARINT_MAX);
         let delay = VarInt::from_u64(delay).unwrap();
         Ok((remain, AckFrame { largest, delay, first_range, ranges, ecn }))
     }

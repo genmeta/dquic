@@ -37,12 +37,12 @@ impl NewConnectionIdFrame {
 
     /// Return the sequence number of the frame.
     pub fn sequence(&self) -> u64 {
-        self.sequence.into_u64()
+        self.sequence.inner()
     }
 
     /// Return the retire prior to of the frame.
     pub fn retire_prior_to(&self) -> u64 {
-        self.retire_prior_to.into_u64()
+        self.retire_prior_to.inner()
     }
 
     /// Return the connection ID of the frame.

@@ -316,7 +316,7 @@ pub async fn receive_1rtt_pkt_and_deliver_frames(
                     Frame::RemoveAddress(frame) => {
                         // Unknown sequence numbers are ignored; do not truncate a
                         // wire VarInt into an existing 32-bit punch address ID.
-                        if let Ok(seq) = u32::try_from(frame.seq_num.into_u64()) {
+                        if let Ok(seq) = u32::try_from(frame.seq_num.inner()) {
                             paths.puncher.recv_remove_address(seq);
                         }
                     }

@@ -636,7 +636,7 @@ impl From<&StreamFrame> for QuicFrame {
 
 impl<D: Buffer + ?Sized> From<(&DatagramFrame, &D)> for QuicFrame {
     fn from((frame, data): (&DatagramFrame, &D)) -> Self {
-        let payload_length = frame.len().into_u64();
+        let payload_length = frame.len().inner();
         let length = frame.encoding_size() as u64 + payload_length;
         QuicFrame::Datagram { length: Some(payload_length as _), raw: Some(crate::build!(RawInfo { length, payload_length, data: data })) }
     }
@@ -644,7 +644,7 @@ impl<D: Buffer + ?Sized> From<(&DatagramFrame, &D)> for QuicFrame {
 
 impl From<&DatagramFrame> for QuicFrame {
     fn from(frame: &DatagramFrame) -> Self {
-        let payload_length = frame.len().into_u64();
+        let payload_length = frame.len().inner();
         let length = frame.encoding_size() as u64 + payload_length;
         QuicFrame::Datagram { length: Some(payload_length as _), raw: Some(crate::build!(RawInfo { length, payload_length })) }
     }
@@ -673,8 +673,8 @@ impl From<&AckFrame> for QuicFrame {
                     (frame.largest() - frame.first_range(), vec![[frame.largest() - frame.first_range(), frame.largest()]]),
                     |(previous_smallest, mut acked_ranges), (gap, ack)| {
                         // see https://www.rfc-editor.org/rfc/rfc9000.html#name-ack-ranges
-                        let largest = previous_smallest - gap.into_u64() - 2;
-                        let smallest = largest - ack.into_u64();
+                        let largest = previous_smallest - gap.inner() - 2;
+                        let smallest = largest - ack.inner();
                         acked_ranges.push([smallest, largest]);
                         (smallest, acked_ranges)
                     },
@@ -705,16 +705,16 @@ impl From<&ReliableFrame> for QuicFrame {
             }
             ReliableFrame::HandshakeDone(_handshake_done_frame) => QuicFrame::HandshakeDone {},
             ReliableFrame::AddAddress(frame) => {
-                QuicFrame::Unknow { frame_type_bytes: VarInt::from(frame.frame_type()).into_u64() as _, raw: None }
+                QuicFrame::Unknow { frame_type_bytes: VarInt::from(frame.frame_type()).inner() as _, raw: None }
             }
             ReliableFrame::RemoveAddress(frame) => {
-                QuicFrame::Unknow { frame_type_bytes: VarInt::from(frame.frame_type()).into_u64() as _, raw: None }
+                QuicFrame::Unknow { frame_type_bytes: VarInt::from(frame.frame_type()).inner() as _, raw: None }
             }
             ReliableFrame::PunchMeNow(frame) => {
-                QuicFrame::Unknow { frame_type_bytes: VarInt::from(frame.frame_type()).into_u64() as _, raw: None }
+                QuicFrame::Unknow { frame_type_bytes: VarInt::from(frame.frame_type()).inner() as _, raw: None }
             }
             ReliableFrame::PunchDone(frame) => {
-                QuicFrame::Unknow { frame_type_bytes: VarInt::from(frame.frame_type()).into_u64() as _, raw: None }
+                QuicFrame::Unknow { frame_type_bytes: VarInt::from(frame.frame_type()).inner() as _, raw: None }
             }
             ReliableFrame::StreamCtl(stream_ctl_frame) => QuicFrame::from(stream_ctl_frame),
         }
@@ -739,14 +739,14 @@ impl From<&StreamCtlFrame> for QuicFrame {
             StreamCtlFrame::DataBlocked(frame) => QuicFrame::DataBlocked { limit: frame.limit() },
             StreamCtlFrame::ResetStream(reset_stream_frame) => QuicFrame::ResetStream {
                 stream_id: reset_stream_frame.stream_id().id(),
-                error_code: (reset_stream_frame.app_error_code().into_u64() as u32).into(),
+                error_code: (reset_stream_frame.app_error_code().inner() as u32).into(),
                 final_size: reset_stream_frame.final_size(),
                 length: None,
                 payload_length: None,
             },
             StreamCtlFrame::StopSending(stop_sending_frame) => QuicFrame::StopSending {
                 stream_id: stop_sending_frame.stream_id().id(),
-                error_code: (stop_sending_frame.app_err_code().into_u64() as u32).into(),
+                error_code: (stop_sending_frame.app_err_code().inner() as u32).into(),
                 length: None,
                 payload_length: None,
             },
@@ -755,11 +755,9 @@ impl From<&StreamCtlFrame> for QuicFrame {
                 maximum: max_stream_data_frame.max_stream_data(),
             },
             StreamCtlFrame::MaxStreams(max_streams_frame) => match max_streams_frame {
-                MaxStreamsFrame::Bi(maximum) => {
-                    QuicFrame::MaxStreams { stream_type: StreamType::Bidirectional, maximum: maximum.into_u64() }
-                }
+                MaxStreamsFrame::Bi(maximum) => QuicFrame::MaxStreams { stream_type: StreamType::Bidirectional, maximum: maximum.inner() },
                 MaxStreamsFrame::Uni(maximum) => {
-                    QuicFrame::MaxStreams { stream_type: StreamType::Unidirectional, maximum: maximum.into_u64() }
+                    QuicFrame::MaxStreams { stream_type: StreamType::Unidirectional, maximum: maximum.inner() }
                 }
             },
             StreamCtlFrame::StreamDataBlocked(stream_data_blocked_frame) => QuicFrame::StreamDataBlocked {
@@ -768,10 +766,10 @@ impl From<&StreamCtlFrame> for QuicFrame {
             },
             StreamCtlFrame::StreamsBlocked(streams_blocked_frame) => match streams_blocked_frame {
                 StreamsBlockedFrame::Bi(limit) => {
-                    QuicFrame::StreamsBlocked { stream_type: StreamType::Bidirectional, limit: limit.into_u64() }
+                    QuicFrame::StreamsBlocked { stream_type: StreamType::Bidirectional, limit: limit.inner() }
                 }
                 StreamsBlockedFrame::Uni(limit) => {
-                    QuicFrame::StreamsBlocked { stream_type: StreamType::Unidirectional, limit: limit.into_u64() }
+                    QuicFrame::StreamsBlocked { stream_type: StreamType::Unidirectional, limit: limit.inner() }
                 }
             },
         }
@@ -796,7 +794,7 @@ impl From<&ConnectionCloseFrame> for QuicFrame {
             // TODO: 不应该强制要求reason是utf8的
             reason_bytes: None,
             trigger_frame_type: match &frame {
-                ConnectionCloseFrame::Quic(frame) => Some((VarInt::from(frame.frame_type()).into_u64()).into()),
+                ConnectionCloseFrame::Quic(frame) => Some((VarInt::from(frame.frame_type()).inner()).into()),
                 ConnectionCloseFrame::App(..) => None,
             },
         }
@@ -826,8 +824,8 @@ impl<D: Buffer> From<&Frame<D>> for QuicFrame {
             Frame::Stream(frame, bytes) => (frame, bytes).into(),
             Frame::Crypto(frame, bytes) => (frame, bytes).into(),
             Frame::Datagram(frame, bytes) => (frame, bytes).into(),
-            Frame::PunchHello(frame) => QuicFrame::Unknow { frame_type_bytes: VarInt::from(frame.frame_type()).into_u64() as _, raw: None },
-            Frame::PunchDone(frame) => QuicFrame::Unknow { frame_type_bytes: VarInt::from(frame.frame_type()).into_u64() as _, raw: None },
+            Frame::PunchHello(frame) => QuicFrame::Unknow { frame_type_bytes: VarInt::from(frame.frame_type()).inner() as _, raw: None },
+            Frame::PunchDone(frame) => QuicFrame::Unknow { frame_type_bytes: VarInt::from(frame.frame_type()).inner() as _, raw: None },
         }
     }
 }

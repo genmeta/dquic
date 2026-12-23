@@ -45,7 +45,7 @@ impl Frames {
                     addresses.insert(frame.seq_num(), frame);
                 }
                 ReliableFrame::RemoveAddress(frame) => {
-                    addresses.remove(&(frame.seq_num.into_u64() as u32));
+                    addresses.remove(&(frame.seq_num.inner() as u32));
                 }
                 _ => {}
             }
@@ -338,7 +338,7 @@ async fn nat_refresh_stops_old_probes_and_allows_new_address_transactions() {
     let [ReliableFrame::RemoveAddress(removed), ReliableFrame::AddAddress(added)] = &recorded[1..] else {
         panic!("NAT refresh withdraws the old address and advertises its replacement");
     };
-    assert_eq!(removed.seq_num.into_u64(), u64::from(old_seq));
+    assert_eq!(removed.seq_num.inner(), u64::from(old_seq));
     assert_eq!(**added, outer.addr());
     assert_eq!(added.nat_type(), NatType::Dynamic);
     let new_seq = added.seq_num();

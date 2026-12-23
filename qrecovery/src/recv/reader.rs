@@ -216,7 +216,7 @@ impl<TX> Drop for Reader<TX> {
         let inner = recver.deref_mut();
         if let Ok(receiving_state) = inner {
             match receiving_state {
-                Recver::Recv(r) if r.is_stopped().is_none() => {
+                Recver::Recv(r) if r.stop_code().is_none() => {
                     #[cfg(debug_assertions)]
                     tracing::warn!(
                         target: "dquic",

@@ -42,7 +42,7 @@ pub fn be_parameter_value(input: &[u8], id: ParameterId) -> nom::IResult<&[u8], 
         ParameterValueType::VarInt => map(be_varint, ParameterValue::VarInt).parse(input),
         ParameterValueType::Boolean => Ok((input, ParameterValue::True)),
         ParameterValueType::Bytes => Ok((&[], ParameterValue::Bytes(Bytes::copy_from_slice(input)))),
-        ParameterValueType::Duration => map(be_varint, |v| Duration::from_millis(v.into_u64()).into()).parse(input),
+        ParameterValueType::Duration => map(be_varint, |v| Duration::from_millis(v.inner()).into()).parse(input),
         ParameterValueType::ResetToken => map(be_reset_token, ParameterValue::ResetToken).parse(input),
         ParameterValueType::ConnectionId => {
             if input.len() > 20 {

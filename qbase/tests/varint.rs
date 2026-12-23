@@ -42,7 +42,7 @@ async fn read_varint_consumes_one_encoding_at_a_time() {
     use tokio::io::AsyncReadExt;
 
     let mut reader = (&[0x3f, 0x40, 0x01, 0x80, 0x00][..]).chain(&[0x40, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff][..]);
-    for value in [63, 1, 16384, VarInt::MAX.into_u64()] {
+    for value in [63, 1, 16384, VarInt::MAX.inner()] {
         assert_eq!(VarInt::read_from(&mut reader).await.unwrap().unwrap(), value);
     }
     assert_eq!(VarInt::read_from(&mut reader).await.unwrap(), None);

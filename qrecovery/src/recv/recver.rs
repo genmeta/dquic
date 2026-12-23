@@ -26,7 +26,7 @@ enum StopState {
 }
 
 impl StopState {
-    fn is_stopped(self) -> Option<VarInt> {
+    fn stop_code(self) -> Option<VarInt> {
         match self {
             Self::NotStopped => None,
             Self::Stopped(code) | Self::Read(code) => Some(code),
@@ -34,7 +34,7 @@ impl StopState {
     }
 
     fn is_ok(&mut self) -> Result<(), StreamError> {
-        if let Some(code) = self.is_stopped() {
+        if let Some(code) = self.stop_code() {
             *self = Self::Read(code);
             return Err(StreamError::Stopped(code));
         }
@@ -234,8 +234,8 @@ impl<TX> Recv<TX> {
         Ok((final_size - self.largest) as _)
     }
 
-    pub(super) fn is_stopped(&self) -> Option<VarInt> {
-        self.stop_state.is_stopped()
+    pub(super) fn stop_code(&self) -> Option<VarInt> {
+        self.stop_state.stop_code()
     }
 
     pub(super) fn wake_reader(&mut self) {
@@ -369,7 +369,7 @@ impl<TX> SizeKnown<TX> {
     }
 
     pub(super) fn stop_code(&self) -> Option<VarInt> {
-        self.stop_state.is_stopped()
+        self.stop_state.stop_code()
     }
 
     pub(super) fn wake_reader(&mut self) {

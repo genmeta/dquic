@@ -73,7 +73,7 @@ fn removing_a_link_preserves_another_socket_with_the_same_outer_address() {
     let second_frame = addresses.add_local(second, 0, NatType::RestrictedCone);
     let removed = addresses.remove_local_link(first);
     assert_eq!(removed.len(), 1);
-    assert_eq!(removed[0].seq_num.into_u64(), u64::from(first_frame.seq_num()));
+    assert_eq!(removed[0].seq_num.inner(), u64::from(first_frame.seq_num()));
     assert_eq!(addresses.local_for_seq(second_frame.seq_num()).unwrap().link, second);
     assert_eq!(addresses.local_frames(), vec![second_frame]);
 }

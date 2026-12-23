@@ -106,7 +106,7 @@ where
             removed
         };
         for frame in removed {
-            self.cancel_transactions_using_local(frame.seq_num.into_u64() as u32);
+            self.cancel_transactions_using_local(frame.seq_num.inner() as u32);
         }
     }
 

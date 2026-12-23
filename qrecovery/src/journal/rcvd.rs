@@ -131,7 +131,7 @@ impl RcvdJournal {
         let largest = VarInt::from_u64(largest).map_err(|_| Poll::Pending)?;
         let delay: u64 = rcvd_time.elapsed().as_micros().try_into().unwrap_or(VARINT_MAX).min(VARINT_MAX);
         let delay = VarInt::from_u64(delay).map_err(|_| Poll::Pending)?;
-        let first_range = VarInt::from_u64(largest.into_u64() - range_start).map_err(|_| Poll::Pending)?;
+        let first_range = VarInt::from_u64(largest.inner() - range_start).map_err(|_| Poll::Pending)?;
 
         // Frame type + Largest Acknowledged + ACK Delay + ACK Range Count + First ACK Range.
         let min_len = 1 + largest.encoding_size() + delay.encoding_size() + 1 + first_range.encoding_size();
