@@ -43,7 +43,7 @@ impl MaxDataFrame {
 
     /// Return the maximum data of the frame.
     pub fn max_data(&self) -> u64 {
-        self.max_data.into_u64()
+        self.max_data.inner()
     }
 }
 

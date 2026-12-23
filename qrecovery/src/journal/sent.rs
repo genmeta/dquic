@@ -300,8 +300,8 @@ impl ArcSentJournal {
         let mut ranges = Vec::with_capacity(ack.ranges().len() + 1);
         ranges.push(start..=ack.largest());
         for (gap, range) in ack.ranges() {
-            let end = start.checked_sub(gap.into_u64()).and_then(|pn| pn.checked_sub(2)).ok_or_else(invalid)?;
-            start = end.checked_sub(range.into_u64()).ok_or_else(invalid)?;
+            let end = start.checked_sub(gap.inner()).and_then(|pn| pn.checked_sub(2)).ok_or_else(invalid)?;
+            start = end.checked_sub(range.inner()).ok_or_else(invalid)?;
             ranges.push(start..=end);
         }
         if ack.largest() >= records.next_pn || ranges.iter().any(|range| records.skipped_pns.range(range.clone()).next().is_some()) {

@@ -60,7 +60,7 @@ impl ResetStreamFrame {
 
     /// Return the final size of the frame.
     pub fn final_size(&self) -> u64 {
-        self.final_size.into_u64()
+        self.final_size.inner()
     }
 }
 

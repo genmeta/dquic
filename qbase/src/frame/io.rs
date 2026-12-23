@@ -67,12 +67,12 @@ fn complete_frame(frame_type: FrameType, raw: Bytes, ack_delay_exponent: u32) ->
             let (input, frame) = datagram_frame_with_flag(with_len)(input)?;
             let start = raw.len() - input.len();
             match frame.encode_len() {
-                true if frame.len().into_u64() > input.len() as u64 => {
-                    Err(nom::Err::Incomplete(nom::Needed::new((frame.len().into_u64() - input.len() as u64) as usize)))
+                true if frame.len().inner() > input.len() as u64 => {
+                    Err(nom::Err::Incomplete(nom::Needed::new((frame.len().inner() - input.len() as u64) as usize)))
                 }
                 true => {
-                    let data = raw.slice(start..start + frame.len().into_u64() as usize);
-                    Ok((&input[frame.len().into_u64() as usize..], Frame::Datagram(frame, data)))
+                    let data = raw.slice(start..start + frame.len().inner() as usize);
+                    Ok((&input[frame.len().inner() as usize..], Frame::Datagram(frame, data)))
                 }
                 false => {
                     let data = raw.slice(start..);

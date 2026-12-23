@@ -53,7 +53,7 @@ fn local_addresses_are_announced_when_added_on_the_reliable_queue() {
     puncher.on_local_removed(link);
     assert!(matches!(
         frames.0.lock().unwrap().last(),
-        Some(ReliableFrame::RemoveAddress(frame)) if frame.seq_num.into_u64() == 0
+        Some(ReliableFrame::RemoveAddress(frame)) if frame.seq_num.inner() == 0
     ));
 }
 

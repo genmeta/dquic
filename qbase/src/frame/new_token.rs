@@ -64,7 +64,7 @@ pub fn be_new_token_frame(input: &[u8]) -> nom::IResult<&[u8], NewTokenFrame> {
         bytes::streaming::take,
         combinator::{flat_map, map},
     };
-    flat_map(be_varint, |length| map(take(length.into_u64() as usize), NewTokenFrame::from_slice)).parse(input)
+    flat_map(be_varint, |length| map(take(length.inner() as usize), NewTokenFrame::from_slice)).parse(input)
 }
 
 impl<T: bytes::BufMut> super::io::WriteFrame<NewTokenFrame> for T {

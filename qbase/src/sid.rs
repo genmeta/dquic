@@ -108,7 +108,7 @@ impl fmt::Display for StreamId {
 
 impl From<VarInt> for StreamId {
     fn from(v: VarInt) -> Self {
-        Self(v.into_u64())
+        Self(v.inner())
     }
 }
 

@@ -16,7 +16,7 @@ fn test_write_data_blocked_frame() {
     let mut buf = Vec::new();
     buf.put_frame(&DataBlockedFrame::new(VarInt::from_u32(0x1234)));
     let frame_type: VarInt = FrameType::DataBlocked.into();
-    assert_eq!(buf, vec![frame_type.into_u64() as u8, 0x52, 0x34]);
+    assert_eq!(buf, vec![frame_type.inner() as u8, 0x52, 0x34]);
 }
 
 #[test]

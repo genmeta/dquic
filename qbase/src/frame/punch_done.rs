@@ -26,15 +26,15 @@ impl PunchDoneFrame {
     }
 
     pub fn local_seq(&self) -> u32 {
-        self.local_seq.into_u64() as u32
+        self.local_seq.inner() as u32
     }
 
     pub fn remote_seq(&self) -> u32 {
-        self.remote_seq.into_u64() as u32
+        self.remote_seq.inner() as u32
     }
 
     pub fn probe_id(&self) -> u32 {
-        self.probe_id.into_u64() as u32
+        self.probe_id.inner() as u32
     }
 
     /// Construct a PunchDone responding to a received PunchHello,

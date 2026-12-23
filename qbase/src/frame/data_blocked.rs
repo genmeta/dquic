@@ -43,7 +43,7 @@ impl DataBlockedFrame {
 
     /// Return the limit of the frame.
     pub fn limit(&self) -> u64 {
-        self.limit.into_u64()
+        self.limit.inner()
     }
 }
 
