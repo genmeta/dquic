@@ -1,4 +1,5 @@
 use std::{
+    pin::Pin,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -11,8 +12,8 @@ use futures::FutureExt;
 use qbase::{
     error::ErrorKind,
     frame::{
-        DataBlockedFrame, GuaranteedFrame, MaxDataFrame, MaxStreamDataFrame, ResetStreamFrame, StopSendingFrame, StreamCtlFrame,
-        StreamFrame,
+        DataBlockedFrame, GuaranteedFrame, MaxDataFrame, MaxStreamDataFrame, ResetStreamError, ResetStreamFrame, StopSendingFrame,
+        StreamCtlFrame, StreamFrame,
         io::{ReceiveFrame, SendFrame},
     },
     metric::ArcConnectionMetrics,
@@ -20,9 +21,14 @@ use qbase::{
     param::{ArcParameters, ClientParameters, ParameterId, ServerParameters},
     role::Role,
     sid::{Dir, StreamId, handy::DemandConcurrency},
+    varint::VarInt,
 };
-use qrecovery::{send::CancelStream, streams::ArcDataStreams};
-use tokio::io::AsyncWriteExt;
+use qrecovery::{
+    recv::StopSending,
+    send::CancelStream,
+    streams::{ArcDataStreams, error::StreamError},
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[derive(Clone, Default)]
 struct Broker(Arc<std::sync::Mutex<Vec<StreamCtlFrame>>>);
@@ -89,7 +95,7 @@ async fn restored_flow_credit_does_not_wake_a_packet_that_cannot_fit_stream_data
     assert_eq!(poll_with_quota(streams.clone(), &waker, 1).0, Poll::Ready(0));
     assert_eq!(counter.0.load(Ordering::Relaxed), 1);
     assert_eq!(stream_bytes(&collect(streams, &waker)), 4);
-    writer.cancel(0);
+    writer.cancel(0u32.into());
 }
 
 fn stream_bytes(frames: &[GuaranteedFrame]) -> usize {
@@ -112,6 +118,172 @@ impl Wake for Counter {
 }
 
 #[tokio::test]
+async fn cancel_wakes_pending_writer_operations() {
+    for (sent, fin) in [(false, false), (true, false), (true, true)] {
+        let (streams, _) = tracked_streams(4, 4);
+        let (_, mut writer) = streams.open_uni().await.unwrap().unwrap();
+        writer.write_all(b"data").await.unwrap();
+        if fin {
+            assert!(writer.shutdown().now_or_never().is_none());
+        }
+        if sent {
+            let frames = collect(streams, Waker::noop());
+            assert!(matches!(&frames[..], [GuaranteedFrame::Stream(frame)] if frame.is_fin() == fin));
+        }
+
+        let counts = [(); 3].map(|_| Arc::new(Counter::default()));
+        let wakers = counts.each_ref().map(|count| Waker::from(count.clone()));
+        let [mut write, mut flush, mut shutdown] = wakers.each_ref().map(Context::from_waker);
+        if !fin {
+            assert!(writer.poll_write(&mut write, Bytes::from_static(b"x")).is_pending());
+        }
+        assert!(writer.poll_flush(&mut flush).is_pending());
+        assert!(writer.poll_shutdown(&mut shutdown).is_pending());
+
+        writer.cancel(VarInt::MAX);
+        writer.cancel(43u32.into());
+        assert_eq!(counts.map(|count| count.0.load(Ordering::Relaxed)), [usize::from(!fin), 1, 1]);
+        let final_size = if sent { 4u32 } else { 0 };
+        let reset = Poll::Ready(Err(StreamError::Reset(ResetStreamError::new(VarInt::MAX, final_size.into()))));
+        assert_eq!(writer.poll_write(&mut write, Bytes::from_static(b"x")), reset);
+        assert_eq!(writer.poll_flush(&mut flush), reset);
+        assert_eq!(writer.poll_shutdown(&mut shutdown), reset);
+    }
+}
+
+#[tokio::test]
+async fn stop_wakes_pending_reads_with_or_without_a_known_size() {
+    for (known, fin_while_pending) in [(false, false), (true, false), (false, true)] {
+        let broker = Broker::default();
+        let streams = ArcDataStreams::new(
+            ArcParameters::new(Role::Client, Arc::new(ClientParameters::default()), Arc::new(ServerParameters::default())),
+            Box::new(DemandConcurrency),
+            broker.clone(),
+            Default::default(),
+        );
+        let sid = StreamId::new(Role::Server, Dir::Uni, 0);
+        let mut tail = StreamFrame::new(sid, 1, 1);
+        tail.set_eos_flag(known);
+        streams.recv_frame((tail, Bytes::from_static(b"b"))).unwrap();
+        let (_, mut reader) = streams.accept_uni().await.unwrap();
+        let count = Arc::new(Counter::default());
+        let waker = Waker::from(count.clone());
+        let mut cx = Context::from_waker(&waker);
+        let mut buf = BytesMut::new();
+        if known {
+            assert!(Pin::new(&mut reader).poll_next(&mut cx).is_pending());
+        } else {
+            assert!(reader.poll_read(&mut cx, &mut buf).is_pending());
+        }
+
+        if fin_while_pending {
+            let mut fin = StreamFrame::new(sid, 2, 0);
+            fin.set_eos_flag(true);
+            streams.recv_frame((fin, Bytes::new())).unwrap();
+            assert_eq!(count.0.load(Ordering::Relaxed), 0);
+        }
+        reader.stop(VarInt::MAX);
+        reader.stop(43u32.into());
+        assert_eq!(count.0.load(Ordering::Relaxed), 1);
+        assert_eq!(&broker.0.lock().unwrap()[..], &[StreamCtlFrame::StopSending(StopSendingFrame::new(sid, VarInt::MAX))]);
+        assert_eq!(reader.poll_read(&mut cx, &mut buf), Poll::Ready(Err(StreamError::Stopped(VarInt::MAX))));
+        assert_eq!(Pin::new(&mut reader).poll_next(&mut cx), Poll::Ready(Some(Err(StreamError::Stopped(VarInt::MAX)))));
+    }
+}
+
+#[tokio::test]
+async fn reset_before_the_next_read_keeps_the_local_stop_code() {
+    let streams = streams(100, 100);
+    let sid = StreamId::new(Role::Server, Dir::Uni, 0);
+    streams.recv_frame((StreamFrame::new(sid, 0, 1), Bytes::from_static(b"a"))).unwrap();
+    let (_, mut reader) = streams.accept_uni().await.unwrap();
+    reader.stop(42u32.into());
+    let reset = StreamCtlFrame::ResetStream(ResetStreamFrame::new(sid, 7u32.into(), 4u32.into()));
+    assert_eq!(streams.recv_frame(reset).unwrap(), 3);
+    let mut cx = Context::from_waker(Waker::noop());
+    assert_eq!(Pin::new(&mut reader).poll_next(&mut cx), Poll::Ready(Some(Err(StreamError::Stopped(42u32.into())))));
+}
+
+#[tokio::test]
+async fn stream_completed_before_the_stop_is_read_delivers_data() {
+    for known in [false, true] {
+        let streams = streams(100, 100);
+        let sid = StreamId::new(Role::Server, Dir::Uni, 0);
+        let mut tail = StreamFrame::new(sid, 1, 1);
+        tail.set_eos_flag(known);
+        streams.recv_frame((tail, Bytes::from_static(b"b"))).unwrap();
+        let (_, mut reader) = streams.accept_uni().await.unwrap();
+        reader.stop(42u32.into());
+        streams.recv_frame((StreamFrame::new(sid, 0, 1), Bytes::from_static(b"a"))).unwrap();
+        if !known {
+            let mut fin = StreamFrame::new(sid, 2, 0);
+            fin.set_eos_flag(true);
+            streams.recv_frame((fin, Bytes::new())).unwrap();
+        }
+        let mut buf = Vec::new();
+        reader.read_to_end(&mut buf).now_or_never().unwrap().unwrap();
+        assert_eq!(buf, b"ab");
+    }
+}
+
+#[tokio::test]
+async fn fin_with_a_gap_preserves_stop_until_and_after_the_gap_is_filled() {
+    let streams = streams(100, 100);
+    let sid = StreamId::new(Role::Server, Dir::Uni, 0);
+    streams.recv_frame((StreamFrame::new(sid, 0, 1), Bytes::from_static(b"a"))).unwrap();
+    let (_, mut reader) = streams.accept_uni().await.unwrap();
+    reader.stop(42u32.into());
+    let mut fin = StreamFrame::new(sid, 2, 1);
+    fin.set_eos_flag(true);
+    assert_eq!(streams.recv_frame((fin, Bytes::from_static(b"c"))).unwrap(), 2);
+    let mut cx = Context::from_waker(Waker::noop());
+    assert_eq!(Pin::new(&mut reader).poll_next(&mut cx), Poll::Ready(Some(Err(StreamError::Stopped(42u32.into())))));
+    assert_eq!(streams.recv_frame((StreamFrame::new(sid, 1, 1), Bytes::from_static(b"b"))).unwrap(), 0);
+    assert_eq!(reader.poll_read(&mut cx, &mut BytesMut::new()), Poll::Ready(Err(StreamError::Stopped(42u32.into()))));
+}
+
+#[tokio::test]
+async fn observed_stop_rejects_buffered_data_even_after_fin_or_reset() {
+    for reset in [false, true] {
+        let streams = streams(100, 100);
+        let sid = StreamId::new(Role::Server, Dir::Uni, 0);
+        streams.recv_frame((StreamFrame::new(sid, 0, 4), Bytes::from_static(b"data"))).unwrap();
+        let (_, mut reader) = streams.accept_uni().await.unwrap();
+        reader.stop(42u32.into());
+        let error = reader.read(&mut [0; 4]).now_or_never().unwrap().unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+        assert_eq!(error.get_ref().unwrap().downcast_ref::<StreamError>(), Some(&StreamError::Stopped(42u32.into())));
+
+        if reset {
+            streams.recv_frame(StreamCtlFrame::ResetStream(ResetStreamFrame::new(sid, 7u32.into(), 4u32.into()))).unwrap();
+        } else {
+            let mut fin = StreamFrame::new(sid, 4, 0);
+            fin.set_eos_flag(true);
+            streams.recv_frame((fin, Bytes::new())).unwrap();
+        }
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut buf = BytesMut::new();
+        assert_eq!(reader.poll_read(&mut cx, &mut buf), Poll::Ready(Err(StreamError::Stopped(42u32.into()))));
+        assert!(buf.is_empty());
+        assert_eq!(Pin::new(&mut reader).poll_next(&mut cx), Poll::Ready(Some(Err(StreamError::Stopped(42u32.into())))));
+    }
+}
+
+#[tokio::test]
+async fn stop_after_receiving_all_data_keeps_unread_bytes() {
+    let streams = streams(100, 100);
+    let sid = StreamId::new(Role::Server, Dir::Uni, 0);
+    let mut fin = StreamFrame::new(sid, 0, 4);
+    fin.set_eos_flag(true);
+    streams.recv_frame((fin, Bytes::from_static(b"data"))).unwrap();
+    let (_, mut reader) = streams.accept_uni().await.unwrap();
+    reader.stop(42u32.into());
+    let mut buf = Vec::new();
+    reader.read_to_end(&mut buf).now_or_never().unwrap().unwrap();
+    assert_eq!(buf, b"data");
+}
+
+#[tokio::test]
 async fn sendable_bytes_respect_both_windows_without_reserving_credit() {
     let (streams, metrics) = tracked_streams(6, 4);
     let (sid, mut writer) = streams.open_uni().await.unwrap().unwrap();
@@ -124,7 +296,7 @@ async fn sendable_bytes_respect_both_windows_without_reserving_credit() {
     assert_eq!(stream_bytes(&collect(streams.clone(), Waker::noop())), 6);
     assert_eq!(streams.sendable_bytes_up_to(10), 0);
     assert_eq!(metrics.pending_bytes(), 4);
-    writer.cancel(0);
+    writer.cancel(0u32.into());
 }
 
 #[tokio::test]
@@ -164,7 +336,7 @@ async fn cancelled_stream_discards_even_writes_beyond_the_stream_window() {
     let (_, mut writer) = streams.open_uni().await.unwrap().unwrap();
     writer.write(Bytes::from_static(b"0123456789")).unwrap();
     assert_eq!(metrics.pending_bytes(), 10);
-    writer.cancel(0);
+    writer.cancel(0u32.into());
     assert_eq!(metrics.pending_bytes(), 0);
     assert_eq!(metrics.acked_bytes(), 0);
 }
@@ -181,7 +353,7 @@ async fn cancellation_after_fin_discards_inflight_bytes_once() {
     assert!(fin.is_fin());
     assert_eq!(metrics.pending_bytes(), 0);
     assert_eq!(metrics.inflight_bytes(), 4);
-    writer.cancel(0);
+    writer.cancel(0u32.into());
     streams.on_data_acked(fin);
     assert_eq!(metrics.inflight_bytes(), 0);
     assert_eq!(metrics.acked_bytes(), 0);
@@ -200,7 +372,7 @@ async fn stop_sending_discards_only_unconfirmed_bytes_and_ignores_late_acks() {
 
     streams.recv_frame(StreamCtlFrame::StopSending(StopSendingFrame::new(sid, 0u32.into()))).unwrap();
     streams.on_data_acked(StreamFrame::new(sid, 0, 6));
-    writer.cancel(0);
+    writer.cancel(0u32.into());
     assert_eq!(metrics.pending_bytes(), 0);
     assert_eq!(metrics.inflight_bytes(), 0);
     assert_eq!(metrics.acked_bytes(), 2);
@@ -225,8 +397,8 @@ async fn flow_blocked_stream_wakes_for_loss_and_allows_empty_fin() {
     let frames = collect(streams.clone(), &waker);
     assert!(matches!(&frames[..], [GuaranteedFrame::Stream(fin)] if fin.stream_id() == other && fin.is_fin() && fin.is_empty()));
     assert_eq!(streams.fresh_bytes(), 1);
-    writer.cancel(0);
-    empty.cancel(0);
+    writer.cancel(0u32.into());
+    empty.cancel(0u32.into());
 }
 
 #[tokio::test]
@@ -263,7 +435,7 @@ async fn paths_share_credit_and_retransmit_without_fresh_credit() {
     assert_eq!(counter.0.load(Ordering::Relaxed), 1);
     assert_eq!(stream_bytes(&collect(streams, &waker)), 1);
     for writer in &mut writers {
-        writer.cancel(0);
+        writer.cancel(0u32.into());
     }
 }
 
@@ -303,5 +475,5 @@ async fn connection_flow_frames_use_the_stream_control_broker() {
     let sid = StreamId::new(Role::Server, Dir::Uni, 0);
     streams.recv_frame((StreamFrame::new(sid, 0, 4), Bytes::from_static(b"data"))).unwrap();
     assert!(broker.0.lock().unwrap().iter().any(|frame| { matches!(frame, StreamCtlFrame::MaxData(frame) if frame.max_data() == 12) }));
-    writer.cancel(0);
+    writer.cancel(0u32.into());
 }

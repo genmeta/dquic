@@ -54,8 +54,8 @@ impl ResetStreamFrame {
     }
 
     /// Return the application protocol error code of the frame.
-    pub fn app_error_code(&self) -> u64 {
-        self.app_error_code.into_u64()
+    pub fn app_error_code(&self) -> VarInt {
+        self.app_error_code
     }
 
     /// Return the final size of the frame.
@@ -97,8 +97,8 @@ impl ResetStreamError {
         Self { app_error_code, final_size }
     }
 
-    pub fn error_code(&self) -> u64 {
-        self.app_error_code.into_u64()
+    pub fn error_code(&self) -> VarInt {
+        self.app_error_code
     }
 
     pub fn combine(self, sid: StreamId) -> ResetStreamFrame {

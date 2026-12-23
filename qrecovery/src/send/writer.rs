@@ -6,7 +6,10 @@ use std::{
 
 use bytes::Bytes;
 use futures::Sink;
-use qbase::frame::{ResetStreamFrame, io::SendFrame};
+use qbase::{
+    frame::{ResetStreamFrame, io::SendFrame},
+    varint::VarInt,
+};
 use tokio::io::{self, AsyncWrite};
 
 use super::sender::{ArcSender, Sender};
@@ -21,12 +24,10 @@ pub trait CancelStream {
     /// Otherwise, a [`RESET_STREAM frame`] will be sent to the peer, and the stream will be reset,
     /// neither new data nor lost data will be sent.
     ///
-    /// Unlike TCP, canceling a QUIC stream needs an error code, which is used to indicate
-    /// the reason for the cancellation. The error code should be a `u64` value,
-    /// defined by the application protocol using QUIC, such as HTTP/3 or gRPC.
+    /// The application protocol defines the meaning of the [`VarInt`] error code.
     ///
     /// [`RESET_STREAM frame`]: https://www.rfc-editor.org/rfc/rfc9000.html#name-reset_stream-frames
-    fn cancel(&mut self, err_code: u64);
+    fn cancel(&mut self, err_code: VarInt);
 }
 
 /// The writer part of a QUIC stream.
@@ -52,8 +53,8 @@ pub trait CancelStream {
 /// Alternatively, if the operations on the [`Writer`] result an error, its indicates that the stream
 /// has been cancelled in other reason, such as connection closed, the peer acked local to stop sending.
 ///
-/// You can call [`cancel`] to `cancel` the stream with the given error code, The [`Writer`] will be
-/// consumed, and neither new data nor lost data will be sent anymore.
+/// Calling [`cancel`] on an active stream wakes pending writes, flushes and shutdowns.
+/// These operations return [`StreamError::Reset`] with the cancellation code when polled again.
 ///
 /// # Example
 ///
@@ -108,7 +109,7 @@ where
     /// neither new data nor lost data will be sent.
     ///
     /// [`RESET_STREAM frame`]: https://www.rfc-editor.org/rfc/rfc9000.html#name-reset_stream-frames
-    fn cancel(&mut self, err_code: u64) {
+    fn cancel(&mut self, err_code: VarInt) {
         let _span = (self.qlog_span.enter(), self.tracing_span.enter());
 
         let mut sender = self.inner.sender();

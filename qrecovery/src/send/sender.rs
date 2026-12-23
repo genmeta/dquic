@@ -150,6 +150,10 @@ impl<TX> ReadySender<TX> {
 
     pub(super) fn wake_all(&mut self) {
         self.tx_wakers.wake_all();
+        self.wake_writer();
+    }
+
+    fn wake_writer(&mut self) {
         if let Some(waker) = self.writable_waker.take() {
             waker.wake();
         }
@@ -197,12 +201,9 @@ where
     TX: SendFrame<ResetStreamFrame>,
 {
     /// 应用层使用，取消发送流
-    pub(super) fn cancel(&mut self, err_code: u64) -> ResetStreamError {
+    pub(super) fn cancel(&mut self, err_code: VarInt) -> ResetStreamError {
         let final_size = self.sndbuf.sent();
-        let reset_stream_err = ResetStreamError::new(
-            VarInt::from_u64(err_code).expect("app error code must not exceed 2^62"),
-            VarInt::from_u64(final_size).expect("final size must not exceed 2^62"),
-        );
+        let reset_stream_err = ResetStreamError::new(err_code, VarInt::from_u64(final_size).expect("final size must not exceed 2^62"));
         tracing::debug!(
             target: "dquic",
             "{} is canceled by app layer, with error code {err_code}",
@@ -210,6 +211,7 @@ where
         );
         self.broker.send_frame([reset_stream_err.combine(self.stream_id)]);
         self.tx_wakers.clear();
+        self.wake_writer();
         log_reset_event(self.stream_id, GranularStreamStates::Ready);
         reset_stream_err
     }
@@ -368,6 +370,10 @@ impl<TX> SendingSender<TX> {
 
     pub(super) fn wake_all(&mut self) {
         self.tx_wakers.wake_all();
+        self.wake_writer();
+    }
+
+    fn wake_writer(&mut self) {
         if let Some(waker) = self.writable_waker.take() {
             waker.wake();
         }
@@ -413,12 +419,9 @@ impl<TX> SendingSender<TX>
 where
     TX: SendFrame<ResetStreamFrame>,
 {
-    pub(super) fn cancel(&mut self, err_code: u64) -> ResetStreamError {
+    pub(super) fn cancel(&mut self, err_code: VarInt) -> ResetStreamError {
         let final_size = self.sndbuf.sent();
-        let reset_stream_err = ResetStreamError::new(
-            VarInt::from_u64(err_code).expect("app error code must not exceed 2^62"),
-            VarInt::from_u64(final_size).expect("final size must not exceed 2^62"),
-        );
+        let reset_stream_err = ResetStreamError::new(err_code, VarInt::from_u64(final_size).expect("final size must not exceed 2^62"));
         tracing::debug!(
             target: "dquic",
             "{} is canceled by app layer, with error code {err_code}",
@@ -426,6 +429,7 @@ where
         );
         self.broker.send_frame([reset_stream_err.combine(self.stream_id)]);
         self.tx_wakers.clear();
+        self.wake_writer();
         log_reset_event(self.stream_id, GranularStreamStates::Send);
         reset_stream_err
     }
@@ -499,12 +503,7 @@ impl<TX> DataSentSender<TX> {
         if self.is_all_rcvd() {
             // Completing this source adds no send work; do not notify on state drop.
             self.tx_wakers.clear();
-            if let Some(waker) = self.flush_waker.take() {
-                waker.wake();
-            }
-            if let Some(waker) = self.shutdown_waker.take() {
-                waker.wake();
-            }
+            self.wake_writer();
         }
     }
 
@@ -537,6 +536,10 @@ impl<TX> DataSentSender<TX> {
 
     pub(super) fn wake_all(&mut self) {
         self.tx_wakers.wake_all();
+        self.wake_writer();
+    }
+
+    fn wake_writer(&mut self) {
         if let Some(waker) = self.flush_waker.take() {
             waker.wake();
         }
@@ -556,12 +559,9 @@ impl<TX> DataSentSender<TX>
 where
     TX: SendFrame<ResetStreamFrame>,
 {
-    pub(super) fn cancel(&mut self, err_code: u64) -> ResetStreamError {
+    pub(super) fn cancel(&mut self, err_code: VarInt) -> ResetStreamError {
         let final_size = self.sndbuf.sent();
-        let reset_stream_err = ResetStreamError::new(
-            VarInt::from_u64(err_code).expect("app error code must not exceed 2^62"),
-            VarInt::from_u64(final_size).expect("final size must not exceed 2^62"),
-        );
+        let reset_stream_err = ResetStreamError::new(err_code, VarInt::from_u64(final_size).expect("final size must not exceed 2^62"));
         tracing::debug!(
             target: "dquic",
             "{} is canceled by app layer, with error code {err_code}",
@@ -569,6 +569,7 @@ where
         );
         self.broker.send_frame([reset_stream_err.combine(self.stream_id)]);
         self.tx_wakers.clear();
+        self.wake_writer();
         log_reset_event(self.stream_id, GranularStreamStates::DataSent);
         reset_stream_err
     }

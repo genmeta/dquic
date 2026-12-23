@@ -6,7 +6,7 @@ use std::{
 
 use bytes::{BufMut, Bytes};
 use qbase::{
-    error::{Error, ErrorKind, QuicError},
+    error::{ErrorKind, QuicError},
     frame::{GetFrameType, MaxStreamDataFrame, ResetStreamError, ResetStreamFrame, StopSendingFrame, StreamFrame, io::SendFrame},
     sid::StreamId,
     varint::{VARINT_MAX, VarInt},
@@ -14,14 +14,40 @@ use qbase::{
 use qevent::quic::transport::{GranularStreamStates, StreamDataLocation, StreamDataMoved, StreamSide, StreamStateUpdated};
 
 use super::rcvbuf;
-use crate::STREAM_RECV_WINDOW_THRESHOLD;
+use crate::{STREAM_RECV_WINDOW_THRESHOLD, streams::error::StreamError};
+
+#[derive(Debug, Clone, Copy)]
+enum StopState {
+    NotStopped,
+    // The stream can still complete before the application observes the stop.
+    Stopped(VarInt),
+    // Once reported, the stop takes precedence over any later data.
+    Read(VarInt),
+}
+
+impl StopState {
+    fn is_stopped(self) -> Option<VarInt> {
+        match self {
+            Self::NotStopped => None,
+            Self::Stopped(code) | Self::Read(code) => Some(code),
+        }
+    }
+
+    fn is_ok(&mut self) -> Result<(), StreamError> {
+        if let Some(code) = self.is_stopped() {
+            *self = Self::Read(code);
+            return Err(StreamError::Stopped(code));
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug)]
 pub(super) struct Recv<TX> {
     stream_id: StreamId,
     rcvbuf: rcvbuf::RecvBuf,
     read_waker: Option<Waker>,
-    stop_state: Option<u64>,
+    stop_state: StopState,
     broker: TX,
     largest: u64,
     max_stream_data: u64,
@@ -31,11 +57,8 @@ impl<TX> Recv<TX>
 where
     TX: SendFrame<MaxStreamDataFrame>,
 {
-    pub(super) fn poll_read(&mut self, cx: &mut Context<'_>, buf: &mut impl BufMut) -> Poll<()> {
-        if let Some(_reset) = self.stop_state {
-            // Though STOP_SENDING has been sent, the application layer can still read the data
-        }
-
+    pub(super) fn poll_read(&mut self, cx: &mut Context<'_>, buf: &mut impl BufMut) -> Poll<Result<(), StreamError>> {
+        self.stop_state.is_ok()?;
         if !self.rcvbuf.is_readable() {
             self.read_waker = Some(cx.waker().clone());
             return Poll::Pending;
@@ -60,10 +83,11 @@ where
             }
         }
 
-        Poll::Ready(())
+        Poll::Ready(Ok(()))
     }
 
-    pub(super) fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Bytes> {
+    pub(super) fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Result<Bytes, StreamError>> {
+        self.stop_state.is_ok()?;
         if !self.rcvbuf.is_readable() {
             self.read_waker = Some(cx.waker().clone());
             return Poll::Pending;
@@ -89,7 +113,7 @@ where
             }
         }
 
-        Poll::Ready(data)
+        Poll::Ready(Ok(data))
     }
 }
 
@@ -97,23 +121,17 @@ impl<TX> Recv<TX>
 where
     TX: SendFrame<StopSendingFrame>,
 {
-    pub(super) fn stop(&mut self, err_code: u64) {
-        if self.stop_state.is_none() {
-            self.stop_state = Some(err_code);
-            self.broker.send_frame([StopSendingFrame::new(
-                self.stream_id,
-                VarInt::from_u64(err_code).expect("app error code must not exceed 2^62!"),
-            )]);
+    pub(super) fn stop(&mut self, code: VarInt) {
+        if let StopState::NotStopped = self.stop_state {
+            self.stop_state = StopState::Stopped(code);
+            self.broker.send_frame([StopSendingFrame::new(self.stream_id, code)]);
+            self.wake_reader();
         }
     }
 }
 
 impl<TX: Clone> Recv<TX> {
     pub(super) fn determin_size(&mut self, stream_frame: &StreamFrame) -> Result<SizeKnown<TX>, QuicError> {
-        if let Some(waker) = self.read_waker.take() {
-            waker.wake();
-        }
-
         let final_size = stream_frame.offset() + stream_frame.len() as u64;
         let received_largest_offset = self.rcvbuf.largest_offset();
         if received_largest_offset > final_size {
@@ -140,7 +158,7 @@ impl<TX: Clone> Recv<TX> {
             final_size,
             stream_id: self.stream_id,
             rcvbuf: std::mem::take(&mut self.rcvbuf),
-            stop_state: self.stop_state.take(),
+            stop_state: self.stop_state,
             broker: self.broker.clone(),
             read_waker: self.read_waker.take(),
         })
@@ -153,7 +171,7 @@ impl<TX> Recv<TX> {
             stream_id,
             rcvbuf: rcvbuf::RecvBuf::default(),
             read_waker: None,
-            stop_state: None,
+            stop_state: StopState::NotStopped,
             broker,
             largest: 0,
             max_stream_data: buf_size,
@@ -216,8 +234,8 @@ impl<TX> Recv<TX> {
         Ok((final_size - self.largest) as _)
     }
 
-    pub(super) fn is_stopped(&self) -> bool {
-        self.stop_state.is_some()
+    pub(super) fn is_stopped(&self) -> Option<VarInt> {
+        self.stop_state.is_stopped()
     }
 
     pub(super) fn wake_reader(&mut self) {
@@ -227,15 +245,14 @@ impl<TX> Recv<TX> {
     }
 }
 
-/// Once the size of the data stream is determined, MAX_STREAM_DATA will no longer
-/// be updated. Receiving data on this stream is meaningless. At this point, it is
-/// also meaningless for the application layer to continue receiving data.
+/// FIN fixes the final size. The stream stays here until all gaps below that
+/// offset are filled or a reset arrives.
 #[derive(Debug)]
 pub struct SizeKnown<TX> {
     stream_id: StreamId,
     rcvbuf: rcvbuf::RecvBuf,
     read_waker: Option<Waker>,
-    stop_state: Option<u64>,
+    stop_state: StopState,
     broker: TX,
     final_size: u64,
 }
@@ -288,6 +305,7 @@ impl<TX> SizeKnown<TX> {
 
     #[allow(dead_code)]
     pub(super) fn read(&mut self, mut buf: &mut [u8]) -> io::Result<usize> {
+        self.stop_state.is_ok()?;
         if self.rcvbuf.is_readable() {
             let buflen = buf.remaining_mut();
             self.rcvbuf.try_read(&mut buf);
@@ -297,11 +315,8 @@ impl<TX> SizeKnown<TX> {
         }
     }
 
-    pub(super) fn poll_read(&mut self, cx: &mut Context<'_>, buf: &mut impl BufMut) -> Poll<()> {
-        if let Some(_reset) = self.stop_state {
-            // Though STOP_SENDING has been sent, the application layer can still read the data
-        }
-
+    pub(super) fn poll_read(&mut self, cx: &mut Context<'_>, buf: &mut impl BufMut) -> Poll<Result<(), StreamError>> {
+        self.stop_state.is_ok()?;
         if !self.rcvbuf.is_readable() {
             self.read_waker = Some(cx.waker().clone());
             return Poll::Pending;
@@ -316,10 +331,11 @@ impl<TX> SizeKnown<TX> {
             from: StreamDataLocation::Transport,
             to: StreamDataLocation::Application
         });
-        Poll::Ready(())
+        Poll::Ready(Ok(()))
     }
 
-    pub(super) fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Bytes> {
+    pub(super) fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Result<Bytes, StreamError>> {
+        self.stop_state.is_ok()?;
         if !self.rcvbuf.is_readable() {
             self.read_waker = Some(cx.waker().clone());
             return Poll::Pending;
@@ -335,7 +351,7 @@ impl<TX> SizeKnown<TX> {
             from: StreamDataLocation::Transport,
             to: StreamDataLocation::Application
         });
-        Poll::Ready(data)
+        Poll::Ready(Ok(data))
     }
 
     pub(super) fn recv_reset(&mut self, reset_frame: &ResetStreamFrame) -> Result<(), QuicError> {
@@ -352,8 +368,8 @@ impl<TX> SizeKnown<TX> {
         Ok(())
     }
 
-    pub(super) fn is_stopped(&self) -> bool {
-        self.stop_state.is_some()
+    pub(super) fn stop_code(&self) -> Option<VarInt> {
+        self.stop_state.is_stopped()
     }
 
     pub(super) fn wake_reader(&mut self) {
@@ -367,7 +383,7 @@ impl<TX> SizeKnown<TX>
 where
     TX: SendFrame<StopSendingFrame> + Clone + Send + 'static,
 {
-    pub(super) fn upgrade(&mut self) -> DataRcvd {
+    pub(super) fn upgrade(&mut self) -> Result<DataRcvd, StreamError> {
         qevent::event!(StreamStateUpdated {
             stream_id: self.stream_id.id(),
             stream_type: self.stream_id.dir(),
@@ -376,7 +392,10 @@ where
             stream_side: StreamSide::Receiving
         });
         self.wake_reader();
-        DataRcvd { stream_id: self.stream_id, rcvbuf: std::mem::take(&mut self.rcvbuf) }
+        if let StopState::Read(code) = self.stop_state {
+            return Err(StreamError::Stopped(code));
+        }
+        Ok(DataRcvd { stream_id: self.stream_id, rcvbuf: std::mem::take(&mut self.rcvbuf) })
     }
 }
 
@@ -384,15 +403,11 @@ impl<TX> SizeKnown<TX>
 where
     TX: SendFrame<StopSendingFrame>,
 {
-    /// Abort can be called multiple times at the application level,
-    /// but only the first call is effective.
-    pub(super) fn stop(&mut self, err_code: u64) {
-        if self.stop_state.is_none() {
-            self.stop_state = Some(err_code);
-            self.broker.send_frame([StopSendingFrame::new(
-                self.stream_id,
-                VarInt::from_u64(err_code).expect("app error code must not exceed 2^62!"),
-            )]);
+    pub(super) fn stop(&mut self, code: VarInt) {
+        if let StopState::NotStopped = self.stop_state {
+            self.stop_state = StopState::Stopped(code);
+            self.broker.send_frame([StopSendingFrame::new(self.stream_id, code)]);
+            self.wake_reader();
         }
     }
 }
@@ -496,6 +511,8 @@ impl<TX> Recver<TX> {
 
 /// The internal representations of [`Incoming`] and [`Reader`].
 ///
+/// The outer result preserves a terminal read error after the receive state is released.
+///
 /// For the application layer, this structure is represented as [`Reader`]. The application can use it
 /// to read the data from the peer on the stream, or ask the peer stop sending.
 ///
@@ -506,7 +523,7 @@ impl<TX> Recver<TX> {
 /// [`Incoming`]: super::Incoming
 /// [`Reader`]: super::Reader
 #[derive(Debug, Clone)]
-pub struct ArcRecver<TX>(Arc<Mutex<Result<Recver<TX>, Error>>>);
+pub struct ArcRecver<TX>(Arc<Mutex<Result<Recver<TX>, StreamError>>>);
 
 impl<TX> ArcRecver<TX>
 where
@@ -519,7 +536,7 @@ where
 }
 
 impl<TX> ArcRecver<TX> {
-    pub(super) fn recver(&'_ self) -> MutexGuard<'_, Result<Recver<TX>, Error>> {
+    pub(super) fn recver(&'_ self) -> MutexGuard<'_, Result<Recver<TX>, StreamError>> {
         self.0.lock().unwrap()
     }
 }

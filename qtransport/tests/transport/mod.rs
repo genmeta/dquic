@@ -1574,11 +1574,11 @@ async fn shared_ack_credits_each_sender_once_and_samples_only_the_return_path() 
 async fn resetting_one_stream_does_not_close_the_connection() {
     let [(client, ct, cp), (server, st, sp)] = pair(2);
     let (_, mut writer) = client.open_uni_stream().await.unwrap().unwrap();
-    writer.cancel(17);
+    writer.cancel(VarInt::MAX);
     let mut sender = Sender::new(ct.clone(), cp);
     receive(&st, &sp, &emit(&mut sender));
     let (_, mut reader) = server.accept_uni_stream().await.unwrap();
-    assert!(matches!(futures::StreamExt::next(&mut reader).await, Some(Err(StreamError::Reset(_)))));
+    assert!(matches!(futures::StreamExt::next(&mut reader).await, Some(Err(StreamError::Reset(e))) if e.error_code() == VarInt::MAX));
     assert!(client.open_uni_stream().await.unwrap().is_some());
     assert!(server.open_uni_stream().await.unwrap().is_some());
 }

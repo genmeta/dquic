@@ -197,7 +197,7 @@ impl<TX> Outgoing<TX> {
     ///
     /// [`STOP_SENDING frame`]: https://www.rfc-editor.org/rfc/rfc9000.html#name-stop_sending-frames
     /// [`STREAM_RESET frame`]: https://www.rfc-editor.org/rfc/rfc9000.html#name-reset_stream-frames
-    pub fn be_stopped(&self, error_code: u64) -> Option<u64> {
+    pub fn be_stopped(&self, error_code: VarInt) -> Option<u64> {
         let mut sender = self.0.sender();
         let inner = sender.deref_mut();
         match inner {
@@ -209,12 +209,7 @@ impl<TX> Outgoing<TX> {
                     Sender::DataSent(s) => (s.stream_id(), GranularStreamStates::DataSent, s.be_stopped()),
                     _ => return None,
                 };
-                let reset = ResetStreamError::new(
-                    // TODO: many places in the codebase perform VarInt -> u64 -> VarInt conversion
-                    //  which is redundant and may cause bugs, consider refactor call-chain.
-                    VarInt::from_u64(error_code).expect("app error code must not exceed 2^62"),
-                    VarInt::from_u64(final_size).expect("final size must not exceed 2^62"),
-                );
+                let reset = ResetStreamError::new(error_code, VarInt::from_u64(final_size).expect("final size must not exceed 2^62"));
 
                 qevent::event!(StreamStateUpdated {
                     stream_id: stream_id.id(),

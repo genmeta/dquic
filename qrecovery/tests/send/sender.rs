@@ -60,7 +60,7 @@ fn test_ready_sender_new() {
     assert!(
         matches!(&frames[..], [GuaranteedFrame::Stream(frame)] if frame.stream_id() == StreamId::new(Role::Client, Dir::Bi, 0) && frame.len() == 1000)
     );
-    writer.cancel(0);
+    writer.cancel(0u32.into());
 }
 
 #[test]
@@ -68,7 +68,7 @@ fn test_ready_sender_write() {
     let (_, mut writer) = stream(10);
     assert!(writer.write(Bytes::from_static(b"hello")).is_ok());
     assert!(writer.write(Bytes::from(vec![0; 1000])).is_ok());
-    writer.cancel(0);
+    writer.cancel(0u32.into());
 }
 
 #[test]
@@ -104,7 +104,7 @@ fn test_arc_sender() {
     assert!(matches!(writer.poll_ready(&mut cx), Poll::Ready(Ok(()))));
     writer.write(Bytes::from(vec![0; 1000])).unwrap();
     assert!(writer.poll_ready(&mut cx).is_pending());
-    writer.cancel(0);
+    writer.cancel(0u32.into());
 }
 
 #[test]
@@ -114,7 +114,7 @@ fn test_data_sent_sender() {
     let frames = send(&mut streams);
     assert!(matches!(&frames[..], [GuaranteedFrame::Stream(frame)] if frame.is_fin() && frame.is_empty()));
     assert!(send(&mut streams).is_empty());
-    writer.cancel(0);
+    writer.cancel(0u32.into());
 }
 
 #[test]

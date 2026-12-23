@@ -87,7 +87,7 @@ fn busy_streams_take_turns_before_either_exhausts_its_window() {
     }
     assert_eq!(streams.fresh_bytes(), 128 * 1024 - sent.values().sum::<usize>());
     for (_, writer) in &mut writers {
-        writer.cancel(0);
+        writer.cancel(0u32.into());
     }
     assert_eq!(sent.len(), 2, "one busy stream must not starve the other");
     let bytes = sent.values().copied().collect::<Vec<_>>();
@@ -128,7 +128,7 @@ fn busy_streams_share_byte_turns_across_packets_and_paths() {
     assert!(sent.values().all(|&bytes| bytes > 4096), "every busy stream must receive multiple turns");
     assert_eq!(paths[0].fresh_bytes(), 3 * 64 * 1024 - sent.values().sum::<usize>());
     for writer in &mut writers {
-        writer.cancel(0);
+        writer.cancel(0u32.into());
     }
 }
 
@@ -174,7 +174,7 @@ fn retransmissions_spend_stream_turn_without_spending_flow_credit() {
     assert_eq!(current_bytes, 4096, "retransmissions consume the same turn as new data");
     assert!(other_bytes > 0, "the other stream must run when that turn is exhausted");
     for writer in &mut writers {
-        writer.cancel(0);
+        writer.cancel(0u32.into());
     }
 }
 
@@ -216,7 +216,7 @@ fn removed_current_stream_and_blocked_stream_do_not_stop_other_streams() {
     let frames = packet_frames(&mut streams, cx.waker());
     assert!(frames.iter().all(|frame| matches!(frame, GuaranteedFrame::Stream(frame) if frame.stream_id() == writers[0].0)));
     for (_, writer) in &mut writers {
-        writer.cancel(0);
+        writer.cancel(0u32.into());
     }
 }
 
@@ -259,7 +259,7 @@ fn full_packet_does_not_subscribe_to_idle_streams() {
     }
     let wakes = counter.0.load(Ordering::Relaxed);
     for writer in &mut writers {
-        writer.cancel(0);
+        writer.cancel(0u32.into());
     }
     assert_eq!(wakes, 0, "a full packet must not poll and subscribe idle streams");
 }
@@ -388,7 +388,7 @@ fn receive_limits_follow_the_local_stream_direction() {
                 let Poll::Ready(Ok(Some((sid, (_, mut writer))))) = streams.poll_open_bi_with_limit(&mut cx, 0) else {
                     panic!("peer must allow a bidirectional stream");
                 };
-                writer.cancel(0);
+                writer.cancel(0u32.into());
                 sid
             } else {
                 StreamId::new(!role, dir, 0)
@@ -419,7 +419,7 @@ fn open_uni_uses_the_remote_unidirectional_limit() {
         panic!("ready parameters must allow opening the stream immediately");
     };
     let ready = writer.poll_ready(&mut cx);
-    writer.cancel(0);
+    writer.cancel(0u32.into());
     assert!(ready.is_pending(), "zero uni limit must block writing");
 }
 
@@ -442,8 +442,8 @@ fn ready_streams_use_current_parameters_even_with_remembered_limits() {
     };
     let bi_ready = bi.poll_ready(&mut cx);
     let uni_ready = uni.poll_ready(&mut cx);
-    bi.cancel(0);
-    uni.cancel(0);
+    bi.cancel(0u32.into());
+    uni.cancel(0u32.into());
     assert!(matches!(bi_ready, Poll::Ready(Ok(()))));
     assert!(matches!(uni_ready, Poll::Ready(Ok(()))));
 }
@@ -521,8 +521,8 @@ async fn empty_collection_wakes_for_new_stream_and_cancels_stream_waiters() {
     assert_eq!(c.0.load(Ordering::Relaxed), 0);
     streams.unregister(&wc);
     use qrecovery::send::CancelStream;
-    writer.cancel(0);
-    next.cancel(0);
+    writer.cancel(0u32.into());
+    next.cancel(0u32.into());
 }
 
 #[test]
@@ -581,7 +581,7 @@ fn connection_error_preserves_received_but_unread_stream() {
         panic!("stream should open")
     };
     use qrecovery::send::CancelStream;
-    writer.cancel(0);
+    writer.cancel(0u32.into());
     let mut frame = StreamFrame::new(sid, 0, 4);
     frame.set_eos_flag(true);
     streams.recv_data((frame, bytes::Bytes::from_static(b"data"))).unwrap();

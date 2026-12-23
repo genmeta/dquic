@@ -119,7 +119,7 @@ async fn crypto_and_stream_senders_resume_after_each_new_pending_poll() {
     })
     .await
     .expect("a sender lost its notification after re-registering");
-    stream_writer.cancel(0);
+    stream_writer.cancel(0u32.into());
 }
 
 #[tokio::test]
@@ -192,7 +192,7 @@ async fn stream_ready_and_blocked_polls_do_not_subscribe() {
         ));
         writer.write_all(b"next").await.unwrap();
         assert_eq!(counter.0.load(Ordering::Relaxed), 0);
-        writer.cancel(0);
+        writer.cancel(0u32.into());
     }
 }
 
@@ -221,7 +221,7 @@ async fn ready_stream_writes_reuse_creation_notification_until_sending() {
     writer.write_all(b"next").await.unwrap();
     assert_eq!(counter.0.load(Ordering::Relaxed), 2);
     assert_eq!(poll(&mut source, 128, &waker), Poll::Ready(1));
-    writer.cancel(0);
+    writer.cancel(0u32.into());
 }
 
 #[tokio::test]
@@ -245,7 +245,7 @@ async fn empty_sending_stream_write_does_not_wake_registered_senders() {
     writer.write_all(b"next").await.unwrap();
     assert_eq!(counter.0.load(Ordering::Relaxed), 1);
     assert_eq!(poll(&mut source, 128, &waker), Poll::Ready(1));
-    writer.cancel(0);
+    writer.cancel(0u32.into());
 }
 
 #[tokio::test]

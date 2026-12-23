@@ -739,14 +739,14 @@ impl From<&StreamCtlFrame> for QuicFrame {
             StreamCtlFrame::DataBlocked(frame) => QuicFrame::DataBlocked { limit: frame.limit() },
             StreamCtlFrame::ResetStream(reset_stream_frame) => QuicFrame::ResetStream {
                 stream_id: reset_stream_frame.stream_id().id(),
-                error_code: (reset_stream_frame.app_error_code() as u32).into(),
+                error_code: (reset_stream_frame.app_error_code().into_u64() as u32).into(),
                 final_size: reset_stream_frame.final_size(),
                 length: None,
                 payload_length: None,
             },
             StreamCtlFrame::StopSending(stop_sending_frame) => QuicFrame::StopSending {
                 stream_id: stop_sending_frame.stream_id().id(),
-                error_code: (stop_sending_frame.app_err_code() as u32).into(),
+                error_code: (stop_sending_frame.app_err_code().into_u64() as u32).into(),
                 length: None,
                 payload_length: None,
             },
