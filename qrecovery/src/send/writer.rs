@@ -16,7 +16,7 @@ use tokio::io::{self, AsyncWrite};
 use super::sender::{ArcSender, Sender};
 use crate::streams::{GetStreamId, error::StreamError};
 
-pub trait CancelStream: GetStreamId {
+pub trait CancelStream {
     /// Cancels the stream with the given error code.
     ///
     /// If all data has been sent and acknowledged by the peer, or the stream has been reset, this

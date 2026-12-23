@@ -26,7 +26,7 @@ use qbase::{
 use qrecovery::{
     recv::StopSending,
     send::CancelStream,
-    streams::{ArcDataStreams, error::StreamError},
+    streams::{ArcDataStreams, GetStreamId, error::StreamError},
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -115,7 +115,7 @@ async fn both_halves_keep_the_stream_id_through_fin_and_ack() {
 
 #[tokio::test]
 async fn stream_ids_survive_reset_and_connection_error() {
-    fn assert_stream_id(reader: &impl StopSending, writer: &impl CancelStream, sid: StreamId) {
+    fn assert_stream_id(reader: &impl GetStreamId, writer: &impl GetStreamId, sid: StreamId) {
         assert_eq!(reader.stream_id(), sid);
         assert_eq!(writer.stream_id(), sid);
     }

@@ -18,7 +18,7 @@ use tokio::io::{AsyncRead, ReadBuf};
 use super::recver::{ArcRecver, Recver};
 use crate::streams::{GetStreamId, error::StreamError};
 
-pub trait StopSending: GetStreamId {
+pub trait StopSending {
     /// Tell peer to stop sending data with the given error code.
     ///
     /// If all data has been received (the stream has closed), or the stream has been reset, this method will do
