@@ -32,7 +32,11 @@ pub use connection::ArcConnection;
 pub use path::Paths;
 pub use progress::ArcProgress;
 pub use qbase::{error::Error, frame::GuaranteedFrame, param::ArcParameters, role::Role, sid::StreamId, varint::VarInt};
-pub use qrecovery::{recv::StopSending, send::CancelStream, streams::error::StreamError};
+pub use qrecovery::{
+    recv::StopSending,
+    send::CancelStream,
+    streams::{GetStreamId, error::StreamError},
+};
 pub use terminate::CloseReason;
 
 pub type ArcReliableFrames = qrecovery::reliable::ArcReliableFrames<qbase::frame::ReliableFrame>;

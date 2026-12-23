@@ -83,6 +83,67 @@ fn poll_with_quota(mut streams: ArcDataStreams<Broker>, waker: &Waker, quota: us
 }
 
 #[tokio::test]
+async fn both_halves_keep_the_stream_id_through_fin_and_ack() {
+    let streams = streams(100, 100);
+    let sid = StreamId::new(Role::Server, Dir::Bi, 0);
+    let mut tail = StreamFrame::new(sid, 1, 1);
+    tail.set_eos_flag(true);
+    streams.recv_frame((tail, Bytes::from_static(b"b"))).unwrap();
+    let (accepted, (mut reader, mut writer)) = streams.accept_bi().await.unwrap();
+    assert_eq!(accepted, sid);
+    assert_eq!(reader.stream_id(), sid);
+    assert_eq!(writer.stream_id(), sid);
+
+    streams.recv_frame((StreamFrame::new(sid, 0, 1), Bytes::from_static(b"a"))).unwrap();
+    assert_eq!(reader.stream_id(), sid);
+    let mut buf = Vec::new();
+    reader.read_to_end(&mut buf).await.unwrap();
+    assert_eq!(buf, b"ab");
+    assert_eq!(reader.stream_id(), sid);
+
+    writer.write_all(b"ok").await.unwrap();
+    assert!(writer.shutdown().now_or_never().is_none());
+    let [GuaranteedFrame::Stream(fin)] = collect(streams.clone(), Waker::noop())[..] else {
+        panic!("expected one STREAM frame");
+    };
+    assert!(fin.is_fin());
+    assert_eq!(writer.stream_id(), sid);
+    streams.on_data_acked(fin);
+    writer.shutdown().await.unwrap();
+    assert_eq!(writer.stream_id(), sid);
+}
+
+#[tokio::test]
+async fn stream_ids_survive_reset_and_connection_error() {
+    fn assert_stream_id(reader: &impl StopSending, writer: &impl CancelStream, sid: StreamId) {
+        assert_eq!(reader.stream_id(), sid);
+        assert_eq!(writer.stream_id(), sid);
+    }
+
+    let streams = streams(100, 100);
+    let (sid, (mut reader, mut writer)) = streams.open_bi().await.unwrap().unwrap();
+    let (other, (other_reader, other_writer)) = streams.open_bi().await.unwrap().unwrap();
+    assert_stream_id(&other_reader, &other_writer, other);
+    let reset = ResetStreamFrame::new(sid, 42u32.into(), 0u32.into());
+    streams.recv_frame(StreamCtlFrame::ResetStream(reset)).unwrap();
+    assert_eq!(reader.stream_id(), sid);
+    let mut cx = Context::from_waker(Waker::noop());
+    let error = StreamError::Reset((&reset).into());
+    assert_eq!(reader.poll_read(&mut cx, &mut BytesMut::new()), Poll::Ready(Err(error.clone())));
+    assert_eq!(reader.stream_id(), sid);
+
+    writer.cancel(reset.app_error_code());
+    assert_eq!(writer.stream_id(), sid);
+    streams.on_reset_acked(reset);
+    assert_eq!(writer.poll_ready(&mut cx), Poll::Ready(Err(error)));
+    assert_eq!(writer.stream_id(), sid);
+
+    streams.on_error(&qbase::error::AppError::new(7u32.into(), "closed").into());
+    assert_stream_id(&reader, &writer, sid);
+    assert_stream_id(&other_reader, &other_writer, other);
+}
+
+#[tokio::test]
 async fn restored_flow_credit_does_not_wake_a_packet_that_cannot_fit_stream_data() {
     let streams = streams(0, 100);
     let (_, mut writer) = streams.open_uni().now_or_never().unwrap().unwrap().unwrap();
@@ -266,6 +327,7 @@ async fn observed_stop_rejects_buffered_data_even_after_fin_or_reset() {
         assert_eq!(reader.poll_read(&mut cx, &mut buf), Poll::Ready(Err(StreamError::Stopped(42u32.into()))));
         assert!(buf.is_empty());
         assert_eq!(Pin::new(&mut reader).poll_next(&mut cx), Poll::Ready(Some(Err(StreamError::Stopped(42u32.into())))));
+        assert_eq!(reader.stream_id(), sid);
     }
 }
 
@@ -365,12 +427,14 @@ async fn stop_sending_discards_only_unconfirmed_bytes_and_ignores_late_acks() {
     let (sid, mut writer) = streams.open_uni().await.unwrap().unwrap();
     writer.write(Bytes::from_static(b"0123456789")).unwrap();
     assert_eq!(stream_bytes(&collect(streams.clone(), Waker::noop())), 6);
+    assert_eq!(writer.stream_id(), sid);
     streams.on_data_acked(StreamFrame::new(sid, 2, 2));
     streams.may_loss_data(&StreamFrame::new(sid, 0, 2));
     assert_eq!(metrics.inflight_bytes(), 4);
     assert_eq!(metrics.pending_bytes(), 4);
 
     streams.recv_frame(StreamCtlFrame::StopSending(StopSendingFrame::new(sid, 0u32.into()))).unwrap();
+    assert_eq!(writer.stream_id(), sid);
     streams.on_data_acked(StreamFrame::new(sid, 0, 6));
     writer.cancel(0u32.into());
     assert_eq!(metrics.pending_bytes(), 0);

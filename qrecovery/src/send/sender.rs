@@ -7,7 +7,7 @@ use std::{
 use bytes::Bytes;
 use qbase::{
     error::Error,
-    frame::{ResetStreamError, ResetStreamFrame, StreamFrame, io::SendFrame},
+    frame::{ResetStreamFrame, StreamFrame, io::SendFrame},
     metric::ArcConnectionMetrics,
     sid::StreamId,
     util::WakerGroup,
@@ -201,19 +201,19 @@ where
     TX: SendFrame<ResetStreamFrame>,
 {
     /// 应用层使用，取消发送流
-    pub(super) fn cancel(&mut self, err_code: VarInt) -> ResetStreamError {
+    pub(super) fn cancel(&mut self, err_code: VarInt) -> ResetStreamFrame {
         let final_size = self.sndbuf.sent();
-        let reset_stream_err = ResetStreamError::new(err_code, VarInt::from_u64(final_size).expect("final size must not exceed 2^62"));
+        let reset = ResetStreamFrame::new(self.stream_id, err_code, VarInt::from_u64(final_size).expect("final size must not exceed 2^62"));
         tracing::debug!(
             target: "dquic",
             "{} is canceled by app layer, with error code {err_code}",
             self.stream_id
         );
-        self.broker.send_frame([reset_stream_err.combine(self.stream_id)]);
+        self.broker.send_frame([reset]);
         self.tx_wakers.clear();
         self.wake_writer();
         log_reset_event(self.stream_id, GranularStreamStates::Ready);
-        reset_stream_err
+        reset
     }
 }
 
@@ -419,19 +419,19 @@ impl<TX> SendingSender<TX>
 where
     TX: SendFrame<ResetStreamFrame>,
 {
-    pub(super) fn cancel(&mut self, err_code: VarInt) -> ResetStreamError {
+    pub(super) fn cancel(&mut self, err_code: VarInt) -> ResetStreamFrame {
         let final_size = self.sndbuf.sent();
-        let reset_stream_err = ResetStreamError::new(err_code, VarInt::from_u64(final_size).expect("final size must not exceed 2^62"));
+        let reset = ResetStreamFrame::new(self.stream_id, err_code, VarInt::from_u64(final_size).expect("final size must not exceed 2^62"));
         tracing::debug!(
             target: "dquic",
             "{} is canceled by app layer, with error code {err_code}",
             self.stream_id
         );
-        self.broker.send_frame([reset_stream_err.combine(self.stream_id)]);
+        self.broker.send_frame([reset]);
         self.tx_wakers.clear();
         self.wake_writer();
         log_reset_event(self.stream_id, GranularStreamStates::Send);
-        reset_stream_err
+        reset
     }
 }
 
@@ -559,19 +559,19 @@ impl<TX> DataSentSender<TX>
 where
     TX: SendFrame<ResetStreamFrame>,
 {
-    pub(super) fn cancel(&mut self, err_code: VarInt) -> ResetStreamError {
+    pub(super) fn cancel(&mut self, err_code: VarInt) -> ResetStreamFrame {
         let final_size = self.sndbuf.sent();
-        let reset_stream_err = ResetStreamError::new(err_code, VarInt::from_u64(final_size).expect("final size must not exceed 2^62"));
+        let reset = ResetStreamFrame::new(self.stream_id, err_code, VarInt::from_u64(final_size).expect("final size must not exceed 2^62"));
         tracing::debug!(
             target: "dquic",
             "{} is canceled by app layer, with error code {err_code}",
             self.stream_id
         );
-        self.broker.send_frame([reset_stream_err.combine(self.stream_id)]);
+        self.broker.send_frame([reset]);
         self.tx_wakers.clear();
         self.wake_writer();
         log_reset_event(self.stream_id, GranularStreamStates::DataSent);
-        reset_stream_err
+        reset
     }
 }
 
@@ -580,12 +580,22 @@ pub(super) enum Sender<TX> {
     Ready(ReadySender<TX>),
     Sending(SendingSender<TX>),
     DataSent(DataSentSender<TX>),
-    DataRcvd,
-    ResetSent(ResetStreamError),
-    ResetRcvd(ResetStreamError),
+    DataRcvd(StreamId),
+    ResetSent(ResetStreamFrame),
+    ResetRcvd(ResetStreamFrame),
 }
 
 impl<TX> Sender<TX> {
+    pub(super) fn stream_id(&self) -> StreamId {
+        match self {
+            Self::Ready(s) => s.stream_id(),
+            Self::Sending(s) => s.stream_id(),
+            Self::DataSent(s) => s.stream_id(),
+            Self::DataRcvd(sid) => *sid,
+            Self::ResetSent(reset) | Self::ResetRcvd(reset) => reset.stream_id(),
+        }
+    }
+
     pub(super) fn fresh_bytes(&self) -> usize {
         let buffer = match self {
             Self::Ready(s) => &s.sndbuf,
@@ -635,8 +645,9 @@ impl<TX> Drop for Sender<TX> {
 ///
 /// [`Outgoing`]: super::Outgoing
 /// [`Writer`]: super::Writer
+#[allow(clippy::type_complexity)]
 #[derive(Debug, Clone)]
-pub struct ArcSender<TX>(Arc<Mutex<Result<Sender<TX>, Error>>>);
+pub struct ArcSender<TX>(Arc<Mutex<Result<Sender<TX>, (StreamId, Error)>>>);
 
 impl<TX> ArcSender<TX> {
     #[doc(hidden)]
@@ -656,7 +667,7 @@ impl<TX> ArcSender<TX> {
         }
     }
 
-    pub(super) fn sender(&self) -> MutexGuard<'_, Result<Sender<TX>, Error>> {
+    pub(super) fn sender(&self) -> MutexGuard<'_, Result<Sender<TX>, (StreamId, Error)>> {
         self.0.lock().unwrap()
     }
 }

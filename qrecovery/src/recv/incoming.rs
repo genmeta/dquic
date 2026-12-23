@@ -83,7 +83,7 @@ where
                 _ => unreachable!(),
             };
             *inner = match stop_code {
-                Some(code) => Err(StreamError::Stopped(code)),
+                Some(code) => Err((receiving_state.stream_id(), StreamError::Stopped(code))),
                 None => Ok(Recver::ResetRcvd(reset_frame)),
             };
         }
@@ -105,17 +105,20 @@ impl<TX> Incoming<TX> {
     pub fn on_error(&self, err: &Error) {
         let mut recver = self.0.recver();
         let inner = recver.deref_mut();
-        let stop_code = match inner {
-            Ok(Recver::Recv(r)) => {
+        let Ok(receiving_state) = inner else {
+            return;
+        };
+        let stop_code = match receiving_state {
+            Recver::Recv(r) => {
                 r.wake_reader();
                 r.stop_code()
             }
-            Ok(Recver::SizeKnown(r)) => {
+            Recver::SizeKnown(r) => {
                 r.wake_reader();
                 r.stop_code()
             }
             _ => return,
         };
-        *inner = Err(stop_code.map_or_else(|| err.clone().into(), StreamError::Stopped));
+        *inner = Err((receiving_state.stream_id(), stop_code.map_or_else(|| err.clone().into(), StreamError::Stopped)));
     }
 }

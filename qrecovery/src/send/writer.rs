@@ -8,14 +8,15 @@ use bytes::Bytes;
 use futures::Sink;
 use qbase::{
     frame::{ResetStreamFrame, io::SendFrame},
+    sid::StreamId,
     varint::VarInt,
 };
 use tokio::io::{self, AsyncWrite};
 
 use super::sender::{ArcSender, Sender};
-use crate::streams::error::StreamError;
+use crate::streams::{GetStreamId, error::StreamError};
 
-pub trait CancelStream {
+pub trait CancelStream: GetStreamId {
     /// Cancels the stream with the given error code.
     ///
     /// If all data has been sent and acknowledged by the peer, or the stream has been reset, this
@@ -94,6 +95,20 @@ impl<TX> Writer<TX> {
     pub(crate) fn new(inner: ArcSender<TX>) -> Self {
         Self { inner, qlog_span: qevent::telemetry::Span::current(), tracing_span: tracing::Span::current() }
     }
+
+    /// Returns the stream ID, even after the stream finishes or fails.
+    pub fn stream_id(&self) -> StreamId {
+        match &*self.inner.sender() {
+            Ok(sender) => sender.stream_id(),
+            Err((sid, _)) => *sid,
+        }
+    }
+}
+
+impl<TX> GetStreamId for Writer<TX> {
+    fn stream_id(&self) -> StreamId {
+        Writer::stream_id(self)
+    }
 }
 
 impl<TX> CancelStream for Writer<TX>
@@ -141,14 +156,12 @@ impl<TX> Writer<TX> {
         let _span = (self.qlog_span.enter(), self.tracing_span.enter());
 
         let mut sender = self.inner.sender();
-        let sending_state = sender.as_mut().map_err(|e| e.clone())?;
+        let sending_state = sender.as_mut().map_err(|(_, e)| e.clone())?;
         match sending_state {
             Sender::Ready(s) => s.poll_ready(cx),
             Sender::Sending(s) => s.poll_ready(cx),
-            Sender::DataSent(_) => Poll::Ready(Err(StreamError::Finished)),
-            Sender::DataRcvd => Poll::Ready(Err(StreamError::Finished)),
-            Sender::ResetSent(reset) => Poll::Ready(Err(StreamError::Reset(*reset))),
-            Sender::ResetRcvd(reset) => Poll::Ready(Err(StreamError::Reset(*reset))),
+            Sender::DataSent(_) | Sender::DataRcvd(_) => Poll::Ready(Err(StreamError::Finished)),
+            Sender::ResetSent(reset) | Sender::ResetRcvd(reset) => Poll::Ready(Err((*reset).into())),
         }
     }
 
@@ -161,14 +174,12 @@ impl<TX> Writer<TX> {
         let _span = (self.qlog_span.enter(), self.tracing_span.enter());
 
         let mut sender = self.inner.sender();
-        let sending_state = sender.as_mut().map_err(|e| e.clone())?;
+        let sending_state = sender.as_mut().map_err(|(_, e)| e.clone())?;
         match sending_state {
             Sender::Ready(s) => s.write(buf),
             Sender::Sending(s) => s.write(buf),
-            Sender::DataSent(_) => Err(StreamError::Finished),
-            Sender::DataRcvd => Err(StreamError::Finished),
-            Sender::ResetSent(reset) => Err(StreamError::Reset(*reset)),
-            Sender::ResetRcvd(reset) => Err(StreamError::Reset(*reset)),
+            Sender::DataSent(_) | Sender::DataRcvd(_) => Err(StreamError::Finished),
+            Sender::ResetSent(reset) | Sender::ResetRcvd(reset) => Err((*reset).into()),
         }
     }
 
@@ -177,7 +188,7 @@ impl<TX> Writer<TX> {
         let _span = (self.qlog_span.enter(), self.tracing_span.enter());
 
         let mut sender = self.inner.sender();
-        let sending_state = sender.as_mut().map_err(|e| e.clone())?;
+        let sending_state = sender.as_mut().map_err(|(_, e)| e.clone())?;
         match sending_state {
             Sender::Ready(s) => {
                 ready!(s.poll_ready(cx)?);
@@ -187,10 +198,8 @@ impl<TX> Writer<TX> {
                 ready!(s.poll_ready(cx)?);
                 Poll::Ready(s.write(data))
             }
-            Sender::DataSent(_) => Poll::Ready(Err(StreamError::Finished)),
-            Sender::DataRcvd => Poll::Ready(Err(StreamError::Finished)),
-            Sender::ResetSent(reset) => Poll::Ready(Err(StreamError::Reset(*reset))),
-            Sender::ResetRcvd(reset) => Poll::Ready(Err(StreamError::Reset(*reset))),
+            Sender::DataSent(_) | Sender::DataRcvd(_) => Poll::Ready(Err(StreamError::Finished)),
+            Sender::ResetSent(reset) | Sender::ResetRcvd(reset) => Poll::Ready(Err((*reset).into())),
         }
     }
 
@@ -199,14 +208,13 @@ impl<TX> Writer<TX> {
         let _span = (self.qlog_span.enter(), self.tracing_span.enter());
 
         let mut sender = self.inner.sender();
-        let sending_state = sender.as_mut().map_err(|e| e.clone())?;
+        let sending_state = sender.as_mut().map_err(|(_, e)| e.clone())?;
         match sending_state {
             Sender::Ready(s) => s.poll_flush(cx).map(Ok),
             Sender::Sending(s) => s.poll_flush(cx).map(Ok),
             Sender::DataSent(s) => s.poll_flush(cx).map(Ok),
-            Sender::DataRcvd => Poll::Ready(Ok(())),
-            Sender::ResetSent(reset) => Poll::Ready(Err(StreamError::Reset(*reset))),
-            Sender::ResetRcvd(reset) => Poll::Ready(Err(StreamError::Reset(*reset))),
+            Sender::DataRcvd(_) => Poll::Ready(Ok(())),
+            Sender::ResetSent(reset) | Sender::ResetRcvd(reset) => Poll::Ready(Err((*reset).into())),
         }
     }
 
@@ -216,14 +224,13 @@ impl<TX> Writer<TX> {
         let _span = (self.qlog_span.enter(), self.tracing_span.enter());
 
         let mut sender = self.inner.sender();
-        let sending_state = sender.as_mut().map_err(|e| e.clone())?;
+        let sending_state = sender.as_mut().map_err(|(_, e)| e.clone())?;
         match sending_state {
             Sender::Ready(s) => s.poll_shutdown(cx).map(Ok),
             Sender::Sending(s) => s.poll_shutdown(cx).map(Ok),
             Sender::DataSent(s) => s.poll_shutdown(cx).map(Ok),
-            Sender::DataRcvd => Poll::Ready(Ok(())),
-            Sender::ResetSent(reset) => Poll::Ready(Err(StreamError::Reset(*reset))),
-            Sender::ResetRcvd(reset) => Poll::Ready(Err(StreamError::Reset(*reset))),
+            Sender::DataRcvd(_) => Poll::Ready(Ok(())),
+            Sender::ResetSent(reset) | Sender::ResetRcvd(reset) => Poll::Ready(Err((*reset).into())),
         }
     }
 }

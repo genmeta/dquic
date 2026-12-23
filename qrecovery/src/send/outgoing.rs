@@ -6,7 +6,7 @@ use std::{
 use bytes::BufMut;
 use qbase::{
     error::Error as QuicError,
-    frame::{Fin, Frame, FrameType, Len, Offset, PaddingFrame, ResetStreamError, StreamFrame},
+    frame::{Fin, Frame, FrameType, Len, Offset, PaddingFrame, ResetStreamFrame, StreamFrame},
     net::waker::UnregisterWaker,
     packet::{Package, PacketBuffer},
     sid::StreamId,
@@ -153,7 +153,7 @@ impl<TX> Outgoing<TX> {
                             new: GranularStreamStates::DataReceived,
                             stream_side: StreamSide::Sending
                         });
-                        *sending_state = Sender::DataRcvd;
+                        *sending_state = Sender::DataRcvd(s.stream_id());
                         return true;
                     }
                 }
@@ -202,14 +202,15 @@ impl<TX> Outgoing<TX> {
         let inner = sender.deref_mut();
         match inner {
             Ok(sending_state) => {
-                // THINK: sending_state.stream_id() -> StreamId, sending_state.state() -> GranularStreamStates
-                let (stream_id, old_state, final_size) = match sending_state {
-                    Sender::Ready(s) => (s.stream_id(), GranularStreamStates::Ready, s.be_stopped()),
-                    Sender::Sending(s) => (s.stream_id(), GranularStreamStates::Send, s.be_stopped()),
-                    Sender::DataSent(s) => (s.stream_id(), GranularStreamStates::DataSent, s.be_stopped()),
+                let stream_id = sending_state.stream_id();
+                let (old_state, final_size) = match sending_state {
+                    Sender::Ready(s) => (GranularStreamStates::Ready, s.be_stopped()),
+                    Sender::Sending(s) => (GranularStreamStates::Send, s.be_stopped()),
+                    Sender::DataSent(s) => (GranularStreamStates::DataSent, s.be_stopped()),
                     _ => return None,
                 };
-                let reset = ResetStreamError::new(error_code, VarInt::from_u64(final_size).expect("final size must not exceed 2^62"));
+                let reset =
+                    ResetStreamFrame::new(stream_id, error_code, VarInt::from_u64(final_size).expect("final size must not exceed 2^62"));
 
                 qevent::event!(StreamStateUpdated {
                     stream_id: stream_id.id(),
@@ -228,16 +229,16 @@ impl<TX> Outgoing<TX> {
     /// Called When the [`RESET_STREAM frame`] previously sent to the peer is acknowledged
     ///
     /// [`RESET_STREAM frame`]: https://www.rfc-editor.org/rfc/rfc9000.html#name-reset_stream-frames
-    // TODO: stream id not from stream state, consider refactor. (many other places in qrecovery)
     pub fn on_reset_acked(&self, sid: StreamId) {
         let mut sender = self.0.sender();
         let inner = sender.deref_mut();
         if let Ok(sending_state) = inner {
             match sending_state {
                 Sender::ResetSent(r) => {
+                    debug_assert_eq!(sid, r.stream_id());
                     qevent::event!(StreamStateUpdated {
-                        stream_id: sid.id(),
-                        stream_type: sid.dir(),
+                        stream_id: r.stream_id().id(),
+                        stream_type: r.stream_id().dir(),
                         old: GranularStreamStates::ResetSent,
                         new: GranularStreamStates::ResetReceived,
                         stream_side: StreamSide::Sending
@@ -255,16 +256,16 @@ impl<TX> Outgoing<TX> {
     pub fn on_error(&self, err: &QuicError) {
         let mut sender = self.0.sender();
         let inner = sender.deref_mut();
-        match inner {
-            Ok(sending_state) => match sending_state {
-                Sender::Ready(s) => s.wake_all(),
-                Sender::Sending(s) => s.wake_all(),
-                Sender::DataSent(s) => s.wake_all(),
-                _ => return,
-            },
-            Err(_) => return,
+        let Ok(sending_state) = inner else {
+            return;
         };
-        *inner = Err(err.clone());
+        match sending_state {
+            Sender::Ready(s) => s.wake_all(),
+            Sender::Sending(s) => s.wake_all(),
+            Sender::DataSent(s) => s.wake_all(),
+            _ => return,
+        };
+        *inner = Err((sending_state.stream_id(), err.clone()));
     }
 }
 

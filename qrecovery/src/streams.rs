@@ -29,7 +29,7 @@ use qbase::{
     frame::{StreamCtlFrame, io::SendFrame},
     metric::ArcConnectionMetrics,
     param::{ArcParameters, ParameterId},
-    sid::{ControlStreamsConcurrency, StreamIds},
+    sid::{ControlStreamsConcurrency, StreamId, StreamIds},
 };
 
 use self::{
@@ -42,6 +42,12 @@ mod fair;
 mod io;
 mod listener;
 mod op;
+
+/// Identifies the QUIC stream associated with a reader or writer.
+pub trait GetStreamId {
+    /// Returns the stream ID, even after the stream finishes or fails.
+    fn stream_id(&self) -> StreamId;
+}
 
 #[derive(Debug, Clone)]
 pub struct Ext<T>(T);
