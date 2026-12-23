@@ -27,10 +27,12 @@ the order below. Use the workspace tag `v0.11.0` for this release, including
 | qconnection | 0.12.0 | 0.13.0 |
 | dquic | 0.10.0 | 0.11.0 |
 
-`qbase 0.10` renames `EndpointAddr::is_usable` to `is_valid` and moves
-`is_globally_routable` to the `Routable` trait. Its dependents move to new
-minor versions together to keep shared types compatible. `qtls 0.3.1` adds
-`RootCerts::certificates()` and remains compatible with `qtls 0.3.0`.
+`qbase 0.10` changes the address and packet assembly APIs. Its dependents
+move to new minor versions together to keep shared types compatible. See
+the [0.11.0 migration notes](CHANGELOG.md#migration) for the changes to
+`PacketBuffer`, `qcongestion::Transport`, CRYPTO types and server startup.
+`qtls 0.3.1` adds `RootCerts::certificates()` and remains compatible with
+`qtls 0.3.0`.
 
 Dry runs stage the full root workspace with
 `cargo publish --dry-run --locked --workspace` so dependencies of both changed
@@ -39,6 +41,21 @@ endpoint lives in its own excluded Cargo workspace so its published `h3x` and
 `qrecovery` dependencies never enter the root `Cargo.lock`, while CI still
 runs its tests separately. Keep the interop adapter on `qrecovery 0.8` for
 the cancellation traits used by `h3x 0.8`.
+
+## Interop validation for v0.11.0
+
+The [five-peer matrix](dquic/interop/README.md#github-actions) runs in both
+directions and requires all 148 checks to pass. The
+[run on `30391b1c`](https://github.com/genmeta/dquic/actions/runs/51223625679)
+passed 147 of 148 checks. The only failure was
+[`handshakeloss` with dquic as client and Quinn as server](https://github.com/genmeta/dquic/actions/runs/51223625679/job/158221398072).
+
+Across the two 30% impairment scenarios, 975 of 976 attempted connections
+completed their file transfers (99.90% in this run). Under packet loss,
+475 of 476 completed. The client timed out on connection 26 with Quinn
+after all nine datagrams carrying ServerHello were lost, leaving 24
+connections unattempted. Under packet corruption, all 500 completed.
+Report the matrix result separately from the per-connection counts.
 
 ## CI authentication
 
