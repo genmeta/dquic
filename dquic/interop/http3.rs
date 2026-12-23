@@ -95,10 +95,14 @@ pub(crate) async fn download(
         .method(Method::GET)
         .uri(format!("https://{}{}", request.authority, request.path))
         .body(Empty::<Bytes>::new())?;
-    let (_, response) = tokio::try_join!(
-        writer.write_request(request, connection.qpack().clone()),
-        reader.read_response(Method::GET, connection.qpack().clone()),
-    )?;
+    let send = async {
+        // RFC 9114 §4.1 permits the server to stop reading a request and still send a complete response.
+        match writer.write_request(request, connection.qpack().clone()).await {
+            Err(h3x::Error::Stream(error)) if error.code == h3x::ErrorCode::NoError => Ok(()),
+            result => result,
+        }
+    };
+    let (_, response) = tokio::try_join!(send, reader.read_response(Method::GET, connection.qpack().clone()))?;
     if response.status() != StatusCode::OK {
         return Err(format!("HTTP/3 response status: {}", response.status()).into());
     }

@@ -55,23 +55,22 @@ pub(crate) async fn serve(reader: impl AsyncRead + Unpin, mut writer: impl Async
         .and_then(|path| path.strip_suffix("\r\n"))
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "expected GET /path followed by CRLF and FIN"))?;
     let mut file = open_file(path, root).await?;
-    // copy() flushes at EOF, which would wait for body ACKs before queuing FIN.
+    // Queue FIN with the last write, without yielding for an EOF read or waiting for body ACKs.
+    let length = file.metadata().await?.len();
     let mut buf = vec![0; 16 * 1024];
-    let mut bytes = 0;
-    loop {
-        let n = file.read(&mut buf).await?;
-        if n == 0 {
-            break;
-        }
+    let mut remaining = length;
+    while remaining > 0 {
+        let n = remaining.min(buf.len() as u64) as usize;
+        file.read_exact(&mut buf[..n]).await?;
         writer.write_all(&buf[..n]).await?;
-        bytes += n as u64;
+        remaining -= n as u64;
     }
     if let Err(error) = writer.shutdown().await
         && !is_normal_close(&error)
     {
         return Err(error);
     }
-    Ok(bytes)
+    Ok(length)
 }
 
 pub(crate) async fn download(
