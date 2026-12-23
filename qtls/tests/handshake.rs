@@ -151,18 +151,6 @@ fn supplied_server_ocsp_requires_current_matching_good_status() {
     })
     .unwrap();
 
-    assert_eq!(
-        LocalAuthority::new(
-            &provider,
-            "localhost".into(),
-            vec![CertificateDer::from_pem_slice(SERVER_CERT).unwrap()],
-            PrivateKeyDer::from_pem_slice(SERVER_KEY).unwrap(),
-            Vec::new(),
-        )
-        .is_ok(),
-        !cfg!(feature = "ocsp-must-staple")
-    );
-
     for ocsp in [CLIENT_OCSP, SERVER_REVOKED_OCSP] {
         let server = TlsServer::new(ServerTlsConfig {
             provider: provider.clone(),
@@ -193,18 +181,6 @@ fn supplied_server_ocsp_requires_current_matching_good_status() {
 fn presented_client_certificate_requires_matching_ocsp() {
     let _roots = set_roots();
     let provider = Arc::new(crypto_provider());
-
-    assert_eq!(
-        LocalAuthority::new(
-            &provider,
-            "client".into(),
-            vec![CertificateDer::from_pem_slice(CLIENT_CERT).unwrap()],
-            PrivateKeyDer::from_pem_slice(CLIENT_KEY).unwrap(),
-            Vec::new(),
-        )
-        .is_ok(),
-        !cfg!(feature = "ocsp-must-staple")
-    );
 
     let client = TlsClient::new(ClientTlsConfig {
         provider: provider.clone(),

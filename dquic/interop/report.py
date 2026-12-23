@@ -99,7 +99,7 @@ def render_report(artifacts, run, jobs):
         *sections,
         scope + " The endpoint supports "
         "16 supplied certificates by default, including the Runner's nine-certificate chain. "
-        "Certificate chains, names and signatures remain verified; ocsp-must-staple is disabled to permit missing OCSP.", "",
+        "Certificate chains, names, signatures and supplied OCSP are verified. Runner hostnames may omit OCSP.", "",
         "Outside this matrix: Retry, resumption, 0-RTT, QUIC v2, "
         "preferred-address migration and ECN. Performance measurements are not included in these counts.", "",
         f"[Full logs, packet captures and TLS key logs]({url}#artifacts) (retained for seven days).", "",

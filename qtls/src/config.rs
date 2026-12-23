@@ -75,6 +75,7 @@ pub struct TlsClient {
     resumption: ClientResumptionConfig,
     limits: TlsLimits,
     keylog: bool,
+    ocsp_must_staple: bool,
 }
 
 pub struct TlsServer {
@@ -102,12 +103,19 @@ impl TlsClient {
             resumption: config.resumption,
             limits: config.limits,
             keylog: false,
+            ocsp_must_staple: false,
         })
     }
 
     /// Enable NSS key logging to the file named by SSLKEYLOGFILE for new handshakes.
     pub fn set_keylog(&mut self, enabled: bool) {
         self.keylog = enabled;
+    }
+
+    /// Require a stapled server OCSP response on subsequent handshakes.
+    /// This forces full handshakes even if session storage is configured.
+    pub fn ocsp_must_staple(&mut self) {
+        self.ocsp_must_staple = true;
     }
 
     pub fn initial_keys(&self, quic_version: QuicVersion, dcid: &[u8]) -> Result<BidirectionalKeys, crate::CryptoError> {
@@ -120,8 +128,13 @@ impl TlsClient {
 
     pub fn start(&self, input: ClientStart) -> Result<TlsHandshake, TlsError> {
         let peer = PeerState::new();
-        let verifier =
-            Arc::new(crate::handshake::ServerVerifier::new(self.roots.clone(), self.provider.clone(), peer.clone(), self.limits)?);
+        let verifier = Arc::new(crate::handshake::ServerVerifier::new(
+            self.roots.clone(),
+            self.provider.clone(),
+            peer.clone(),
+            self.limits,
+            self.ocsp_must_staple,
+        )?);
         let client_cert = Arc::new(crate::handshake::OptionalClientCert::new(self.authority.clone(), peer.clone(), self.limits));
 
         let mut config = ClientConfig::builder_with_provider(self.provider.clone())
@@ -135,9 +148,9 @@ impl TlsClient {
             config.key_log = Arc::new(rustls::KeyLogFile::new());
         }
         config.enable_early_data = false;
+        // A resumed handshake would skip the server certificate and its staple.
         config.resumption = match &self.resumption {
-            ClientResumptionConfig::Disabled => rustls::client::Resumption::disabled(),
-            ClientResumptionConfig::Enabled { namespace, store, seal_keys } => {
+            ClientResumptionConfig::Enabled { namespace, store, seal_keys } if !self.ocsp_must_staple => {
                 rustls::client::Resumption::store(Arc::new(crate::resumption::ClientStoreAdapter::new(
                     namespace.clone(),
                     input.quic_version,
@@ -150,6 +163,7 @@ impl TlsClient {
                     self.limits,
                 )))
             }
+            _ => rustls::client::Resumption::disabled(),
         };
         require_fips(config.fips())?;
 

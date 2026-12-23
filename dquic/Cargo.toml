@@ -21,6 +21,3 @@ qtransport.workspace = true
 [dev-dependencies]
 netwatcher.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "io-util", "signal"] }
-
-[features]
-ocsp-must-staple = ["qconnection/ocsp-must-staple"]

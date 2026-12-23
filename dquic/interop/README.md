@@ -7,21 +7,19 @@ container entry point live in this directory.
 See [validation results](VALIDATION.md) for completed checks and the
 aioquic-client to dquic-server handshake fix.
 
-## Features and key logging
+## OCSP and key logging
 
-Default builds allow peers and local credentials without OCSP.
-The optional `ocsp-must-staple` feature requires OCSP for all certificates,
-independently of the certificate's TLS Feature extension. Leave it disabled for
-the Runner. Certificate names, chains, signatures and validity are still checked,
-and supplied OCSP is always validated.
+`QuicEndpoint::connect` requires server OCSP only for targets ending in
+`.dhttp.net`. The Runner names `server`, `server4`, `server6` and `server46`
+can omit server OCSP. The interop client connects anonymously. Clients that
+present a certificate must staple OCSP. Certificate names, chains, signatures
+and validity are still checked, and supplied OCSP is always validated.
 The workspace supports chains of up to 16 supplied certificates by default,
 including the Runner's nine-certificate amplification test. It uses a
 published `qwebpki` dependency through `qrustls`; certificate byte limits and
 all other validation rules remain enabled. Consumers need no local Cargo patch.
-Cargo features apply to every use of the enabled crate within the same build;
-use a separate build when a different OCSP policy is needed.
 
-TLS key logging is a runtime API, independent of `ocsp-must-staple`:
+Use the runtime API to enable TLS key logging.
 
 ```rust,no_run
 let mut endpoint = dquic::QuicEndpoint::anonymous();
@@ -54,7 +52,7 @@ Run from the repository root:
 cargo build --manifest-path dquic/interop/Cargo.toml --bin interop
 cargo test --manifest-path dquic/interop/Cargo.toml --test interop
 cargo test -p qtls --tests -- --test-threads=1
-cargo test -p qtls --features ocsp-must-staple --tests -- --test-threads=1
+cargo test -p qconnection --test connect
 ```
 
 The interop tests include a real loopback QUIC connection, binary file transfers
@@ -62,8 +60,8 @@ over 128 streams, small receive windows, FIN handling and file root containment.
 They also cover a 3 MiB download with an explicit key update, concurrent HTTP/3
 downloads on one connection, empty files, HTTP errors, and a reset response that
 must leave only a `.part` file.
-The QUIC test omits OCSP by default and supplies a valid staple when
-`ocsp-must-staple` is enabled. These tests do not require Docker.
+The interop transfers omit OCSP. The connection tests cover both required
+and optional OCSP in the same build. These tests do not require Docker.
 
 ## Runner contract
 
@@ -191,8 +189,7 @@ does not expose HTTP/3, so only its two `http3` checks are not selected; the rep
 marks them with `—`. Its `keyupdate` checks remain required.
 A failed, unsupported, missing, duplicate
 or unrun result fails CI. Automatic conversion of failures to unsupported is
-disabled. The workspace and interop regressions run with default features and
-with `ocsp-must-staple` enabled.
+disabled. The workspace and interop regressions run with default features.
 The unsupported features listed above, and the ECN scenario requiring ECN
 marking/validation, are outside this required set. A green workflow only covers
 the selected scenarios.

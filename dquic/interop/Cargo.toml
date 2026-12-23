@@ -29,9 +29,6 @@ tokio = { version = "1", features = [
     "time",
 ] }
 
-[features]
-ocsp-must-staple = ["dquic/ocsp-must-staple"]
-
 [[bin]]
 name = "interop"
 path = "main.rs"

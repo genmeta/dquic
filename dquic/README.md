@@ -78,15 +78,19 @@ See the [connection API documentation](../qconnection/README.md) and the
 [runnable traversal examples](../qconnection/examples/traversal/README.md)
 for the complete setup.
 
-## Interop testing and TLS key logging
+## OCSP, interop testing and TLS key logging
+
+`Endpoint::new` accepts an empty OCSP response. The peer enforces its policy during the handshake.
+`QuicEndpoint::connect` requires the server to staple a valid OCSP response
+when the target hostname ends in `.dhttp.net`. The check ignores case, a final
+dot and the port. Other targets, including `dhttp.net` itself, may omit OCSP.
+Servers require a valid OCSP response whenever a client presents a certificate.
+Anonymous clients can still connect. Peers always verify supplied OCSP responses
+along with certificate names, chains, signatures and validity.
 
 The [interop endpoint](https://github.com/genmeta/dquic/tree/main/dquic/interop#quic-interop-endpoint) (`dquic/interop`) provides an HTTP/0.9
-and HTTP/3 client and server for the QUIC Interop Runner. Default builds allow
-missing peer and local OCSP. Enable `--features ocsp-must-staple` to require
-OCSP for all certificates. This is a local policy independent of the
-certificate's TLS Feature extension. Both modes check certificate names, chains,
-signatures and validity, and reject invalid supplied OCSP. The interop endpoint
-needs no extra features.
+and HTTP/3 client and server for the QUIC Interop Runner. The Runner's hostnames
+do not require OCSP.
 
 TLS key logging is controlled by code and is disabled by default:
 
@@ -97,7 +101,7 @@ endpoint.set_keylog(true);
 
 Subsequent connections and listeners write NSS key logs to `SSLKEYLOGFILE`
 when the variable is set. Call `set_keylog(false)` to disable logging for
-future connections and listeners. This API is independent of `ocsp-must-staple`.
+future connections and listeners.
 
 ## Echo examples
 

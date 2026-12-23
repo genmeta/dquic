@@ -39,8 +39,8 @@ fn server() -> Arc<rustls::ServerConfig> {
     ))
 }
 
-fn connect(server: &Arc<rustls::ServerConfig>, store: &Arc<ReplayStore>, seal_keys: SessionSealKeyRing, namespace: &str) -> HandshakeKind {
-    let client = TlsClient::new(ClientTlsConfig {
+fn client(store: &Arc<ReplayStore>, seal_keys: SessionSealKeyRing, namespace: &str) -> TlsClient {
+    TlsClient::new(ClientTlsConfig {
         provider: Arc::new(qtls::default_provider()),
         alpn: vec![b"h3".to_vec()],
         authority: None,
@@ -52,12 +52,16 @@ fn connect(server: &Arc<rustls::ServerConfig>, store: &Arc<ReplayStore>, seal_ke
         limits: Default::default(),
     })
     .unwrap()
-    .start(ClientStart {
-        server_name: "localhost".try_into().unwrap(),
-        quic_version: QuicVersion::V1,
-        local_transport_parameters: Bytes::from_static(b"client-params"),
-    })
-    .unwrap();
+}
+
+fn connect(server: &Arc<rustls::ServerConfig>, client: &TlsClient) -> HandshakeKind {
+    let client = client
+        .start(ClientStart {
+            server_name: "localhost".try_into().unwrap(),
+            quic_version: QuicVersion::V1,
+            local_transport_parameters: Bytes::from_static(b"client-params"),
+        })
+        .unwrap();
     let peer = rustls::quic::ServerConnection::new(server.clone(), rustls::quic::Version::V1, b"server-params".to_vec()).unwrap();
     let (summary, peer) = drive(client, peer.into()).unwrap();
     assert_eq!(summary.remote.unwrap().name(), "localhost");
@@ -68,10 +72,21 @@ fn connect(server: &Arc<rustls::ServerConfig>, store: &Arc<ReplayStore>, seal_ke
 }
 
 #[test]
+fn requiring_ocsp_forces_a_fresh_server_certificate() {
+    let server = server();
+    let store = Arc::new(ReplayStore::default());
+    let mut client = client(&store, SessionSealKeyRing::new(1, [0x11; 32]), "ocsp");
+    assert_eq!(connect(&server, &client), HandshakeKind::Full);
+    assert_eq!(connect(&server, &client), HandshakeKind::Resumed);
+    client.ocsp_must_staple();
+    assert_eq!(connect(&server, &client), HandshakeKind::Full);
+}
+
+#[test]
 fn seal_key_rotation_opens_records_from_the_previous_key() {
     let server = server();
     let store = Arc::new(ReplayStore::default());
-    assert_eq!(connect(&server, &store, SessionSealKeyRing::new(1, [0x11; 32]), "rotation"), HandshakeKind::Full);
+    assert_eq!(connect(&server, &client(&store, SessionSealKeyRing::new(1, [0x11; 32]), "rotation")), HandshakeKind::Full);
     let record = store.record.lock().unwrap().clone().unwrap();
     for previous in [false, true] {
         *store.record.lock().unwrap() = Some(record.clone());
@@ -79,7 +94,7 @@ fn seal_key_rotation_opens_records_from_the_previous_key() {
         if previous {
             keys = keys.with_previous(1, [0x11; 32]);
         }
-        let kind = connect(&server, &store, keys, "rotation");
+        let kind = connect(&server, &client(&store, keys, "rotation"));
         assert_eq!(
             kind,
             if previous {
@@ -96,7 +111,7 @@ fn seal_key_rotation_opens_records_from_the_previous_key() {
 fn sealed_record_rejects_ciphertext_and_metadata_tampering() {
     let server = server();
     let store = Arc::new(ReplayStore::default());
-    assert_eq!(connect(&server, &store, SessionSealKeyRing::new(1, [0x11; 32]), "original"), HandshakeKind::Full);
+    assert_eq!(connect(&server, &client(&store, SessionSealKeyRing::new(1, [0x11; 32]), "original")), HandshakeKind::Full);
     let (key, original) = store.record.lock().unwrap().clone().unwrap();
     for tamper in ["ciphertext", "expiry", "store key", "none"] {
         let mut session = original.clone();
@@ -115,7 +130,7 @@ fn sealed_record_rejects_ciphertext_and_metadata_tampering() {
             _ => "original",
         };
         *store.record.lock().unwrap() = Some((key.clone(), session));
-        let kind = connect(&server, &store, SessionSealKeyRing::new(1, [0x11; 32]), namespace);
+        let kind = connect(&server, &client(&store, SessionSealKeyRing::new(1, [0x11; 32]), namespace));
         assert_eq!(
             kind,
             if tamper == "none" {
