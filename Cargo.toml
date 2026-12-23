@@ -86,19 +86,19 @@ clap = { version = "4", features = ["derive"] }
 tracing-subscriber = "0.3"
 
 # members
-qmacro = { path = "./qmacro", version = "0.6.0" }
-qbase = { path = "./qbase", version = "0.10.0" }
-qevent = { path = "./qevent", version = "0.10.0" }
-qudp = { path = "./qudp", version = "0.11.0" }
-# qdatagram = { path = "./qdatagram", version = "0.10.0" }
-qdns = { path = "./qdns", version = "0.11.0" }
-qrecovery = { path = "./qrecovery", version = "0.10.0" }
-qcongestion = { path = "./qcongestion", version = "0.10.0" }
-qconnection = { path = "./qconnection", version = "0.13.0" }
-qtls = { path = "./qtls", version = "0.3.1" }
-qprotocol = { path = "./qprotocol", version = "0.10.0" }
-qtransport = { path = "./qtransport", version = "0.5.0" }
-qtraversal = { path = "./qtraversal", version = "0.11.0" }
+qmacro = { path = "./qmacro", version = "0.7.0" }
+qbase = { path = "./qbase", version = "0.11.0" }
+qevent = { path = "./qevent", version = "0.11.0" }
+qudp = { path = "./qudp", version = "0.12.0" }
+# qdatagram = { path = "./qdatagram", version = "0.11.0" }
+qdns = { path = "./qdns", version = "0.12.0" }
+qrecovery = { path = "./qrecovery", version = "0.11.0" }
+qcongestion = { path = "./qcongestion", version = "0.11.0" }
+qconnection = { path = "./qconnection", version = "0.14.0" }
+qtls = { path = "./qtls", version = "0.4.0" }
+qprotocol = { path = "./qprotocol", version = "0.11.0" }
+qtransport = { path = "./qtransport", version = "0.6.0" }
+qtraversal = { path = "./qtraversal", version = "0.12.0" }
 
 [profile.bench]
 debug = true
