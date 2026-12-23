@@ -50,6 +50,9 @@ mod endpoint {
             .unwrap();
             let mut server: QuicEndpoint = identity.into();
             configure(&mut server, Role::Server, false, testcase).unwrap();
+            if testcase == "http3" {
+                server.set_parameters(Role::Server, ParameterId::InitialMaxStreamDataBidiRemote, 64_u32).unwrap();
+            }
             let (accepted, mut incoming) = tokio::sync::mpsc::unbounded_channel();
             server
                 .listen(Scope::Loopback, move |connection| {
@@ -109,6 +112,38 @@ mod endpoint {
                 .await
                 .expect("HTTP/3 failures must finish");
                 assert!(!directory.join("missing.bin").exists());
+
+                // Keep the request larger than the receive window so STOP_SENDING precedes its FIN.
+                for (name, reset_response) in [("early.bin", false), ("truncated.bin", true)] {
+                    let request = Request::parse(&format!("https://{authority}/{}/{name}", "x".repeat(128))).unwrap();
+                    let serve = async {
+                        use tokio::io::AsyncWriteExt;
+
+                        let (_, _, native) = incoming.recv().await.unwrap();
+                        let _h3 = http3::connection(native.clone(), h3x::Role::Server).unwrap();
+                        let (_, (mut reader, mut writer)) = native.accept_bi_stream().await.unwrap();
+                        let code = h3x::ErrorCode::NoError.as_u64();
+                        dquic::StopSending::stop(&mut reader, code);
+                        writer.write_all(b"\x01\x03\x00\x00\xd9\x00\x03abc").await.unwrap();
+                        if reset_response {
+                            writer.flush().await.unwrap();
+                            dquic::CancelStream::cancel(&mut writer, code);
+                        } else {
+                            let _ = writer.shutdown().await;
+                        }
+                        let _ = native.accept_bi_stream().await;
+                    };
+                    let download = download_files(&client, vec![request], &directory, testcase);
+                    let ((), result) =
+                        tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(serve, download) }).await.unwrap();
+                    if reset_response {
+                        assert!(result.is_err());
+                        assert!(!directory.join(name).exists());
+                    } else {
+                        result.unwrap();
+                        assert_eq!(std::fs::read(directory.join(name)).unwrap(), b"abc");
+                    }
+                }
 
                 tokio::time::timeout(Duration::from_secs(10), async {
                     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -201,8 +236,8 @@ async fn unacked_stream() -> (dquic::qtransport::DataStreams, dquic::StreamWrite
 }
 
 #[tokio::test]
-async fn http09_response_sends_fin_before_body_ack() {
-    use std::{future::poll_fn, path::Path, time::Duration};
+async fn http09_small_response_sends_fin_with_body_before_ack() {
+    use std::{future::poll_fn, time::Duration};
 
     use dquic::qbase::{
         frame::GuaranteedFrame,
@@ -210,29 +245,29 @@ async fn http09_response_sends_fin_before_body_ack() {
     };
 
     let (mut streams, writer) = unacked_stream().await;
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let serve = http09::serve(b"GET /Cargo.toml\r\n".as_slice(), writer, root);
+    let root = std::env::temp_dir().join(format!("dquic-http09-fin-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("tiny.bin"), [0; 1024]).unwrap();
+    let serve = http09::serve(b"GET /tiny.bin\r\n".as_slice(), writer, &root);
     let receive = async {
         let ty = OneRttHeader::new(Default::default(), Default::default()).get_type();
         let mut frames = Vec::new();
-        while !matches!(frames.last(), Some(GuaranteedFrame::Stream(frame)) if frame.is_fin()) {
-            poll_fn(|cx| {
-                let mut bytes = [0; 1200];
-                streams.poll_dump(cx, &mut PacketBuffer::new(&mut bytes.as_mut_slice(), false, 1200, &mut frames, Metadata::new(ty), 0))
-            })
-            .await;
-        }
-        for frame in frames {
-            let GuaranteedFrame::Stream(frame) = frame else {
-                unreachable!()
-            };
-            streams.on_data_acked(frame);
-        }
+        poll_fn(|cx| {
+            let mut bytes = [0; 1200];
+            streams.poll_dump(cx, &mut PacketBuffer::new(&mut bytes.as_mut_slice(), false, 1200, &mut frames, Metadata::new(ty), 0))
+        })
+        .await;
+        let [GuaranteedFrame::Stream(frame)] = frames.as_slice() else {
+            panic!("expected one STREAM frame, got {frames:?}");
+        };
+        assert!(frame.is_fin() && frame.len() == 1024, "{frame:?}");
+        streams.on_data_acked(*frame);
     };
     let (sent, ()) = tokio::time::timeout(Duration::from_secs(2), async { tokio::join!(serve, receive) })
         .await
         .expect("FIN must be sent even if all body ACKs are lost");
-    assert_eq!(sent.unwrap(), include_bytes!("Cargo.toml").len() as u64);
+    assert_eq!(sent.unwrap(), 1024);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
