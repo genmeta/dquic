@@ -118,6 +118,36 @@ fn test_data_sent_sender() {
 }
 
 #[test]
+fn lost_fin_is_retransmitted_once_with_or_without_body() {
+    for separate in [false, true] {
+        let (mut streams, mut writer) = stream(4096);
+        let mut cx = Context::from_waker(Waker::noop());
+        writer.write(Bytes::from_static(b"body")).unwrap();
+        let body = separate.then(|| send(&mut streams));
+        assert!(writer.poll_shutdown(&mut cx).is_pending());
+        let original = send(&mut streams);
+        let [GuaranteedFrame::Stream(fin)] = original.as_slice() else {
+            panic!("expected one STREAM frame");
+        };
+        assert!(fin.is_fin());
+        assert_eq!(fin.is_empty(), separate);
+        streams.may_loss_data(fin);
+        assert_eq!(send(&mut streams), original);
+        assert!(send(&mut streams).is_empty());
+        streams.on_data_acked(*fin);
+        if let Some(body) = body {
+            let GuaranteedFrame::Stream(frame) = body[0] else {
+                panic!("expected body");
+            };
+            streams.may_loss_data(&frame);
+            assert_eq!(send(&mut streams), body);
+            streams.on_data_acked(frame);
+        }
+        assert!(matches!(writer.poll_shutdown(&mut cx), Poll::Ready(Ok(()))));
+    }
+}
+
+#[test]
 fn test_data_sent_sender_polling() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     #[derive(Default)]
