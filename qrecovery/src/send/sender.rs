@@ -463,17 +463,18 @@ impl<TX> DataSentSender<TX> {
         let total_size = self.sndbuf.written();
         self.sndbuf
             .pick_up(&predicate, flow_limit)
-            .map(|(range, is_fresh, data)| (range.clone(), is_fresh, data, range.end == total_size))
             .or_else(|availability| {
-                if self.fin_state == FinState::Lost {
-                    predicate(total_size).ok_or(Poll::Ready(()))?;
-                    self.fin_state = FinState::Sent;
-                    Ok((total_size..total_size, false, vec![], true))
-                } else {
-                    Err(availability)
+                if self.fin_state != FinState::Lost {
+                    return Err(availability);
                 }
+                predicate(total_size).ok_or(Poll::Ready(()))?;
+                Ok((total_size..total_size, false, Vec::new()))
             })
-            .map(|(range, is_fresh, data, is_eos)| {
+            .map(|(range, is_fresh, data)| {
+                let is_eos = range.end == total_size && self.fin_state != FinState::Rcvd;
+                if is_eos {
+                    self.fin_state = FinState::Sent;
+                }
                 qevent::event!(StreamDataMoved {
                     stream_id: self.stream_id,
                     offset: range.start,
@@ -516,7 +517,9 @@ impl<TX> DataSentSender<TX> {
         if frame.is_fin() && self.fin_state != FinState::Rcvd {
             self.fin_state = FinState::Lost;
         }
-        self.sndbuf.may_loss_data(&frame.range())
+        if !frame.is_empty() {
+            self.sndbuf.may_loss_data(&frame.range());
+        }
     }
 
     pub(super) fn poll_flush(&mut self, cx: &mut Context<'_>) -> Poll<()> {

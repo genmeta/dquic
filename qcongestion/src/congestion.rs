@@ -382,24 +382,24 @@ impl CongestionController {
                 // Send an anti-deadlock packet: Initial is padded
                 // to earn more anti-amplification credit,
                 // a Handshake packet proves address ownership.
-                self.send_ack_eliciting_packet(Epoch::Handshake, 1);
+                self.probe(Epoch::Handshake, 1);
             } else {
-                self.send_ack_eliciting_packet(Epoch::Initial, 1);
+                self.probe(Epoch::Initial, 1);
             }
         } else if let Some((_, epoch)) = self.get_pto_time_and_epoch() {
             if epoch == Epoch::Data {
-                self.send_ack_eliciting_packet(epoch, 1);
+                self.probe(epoch, 1);
             } else if !self.packet_spaces[Epoch::Initial].no_ack_eliciting_in_flight()
                 && !self.packet_spaces[Epoch::Handshake].no_ack_eliciting_in_flight()
             {
                 // RFC 9002 §6.2.4: coalesce both spaces. The client may still need
                 // ServerHello in Initial to decrypt the Handshake packet.
-                self.send_ack_eliciting_packet(Epoch::Initial, 1);
-                self.send_ack_eliciting_packet(Epoch::Handshake, 1);
+                self.probe(Epoch::Initial, 1);
+                self.probe(Epoch::Handshake, 1);
             } else {
                 // After a lost probe, use both datagrams for the remaining space.
                 let repeat = self.pto_count > 0 && self.need_probe(epoch) == 0;
-                self.send_ack_eliciting_packet(epoch, if repeat { 2 } else { 1 });
+                self.probe(epoch, if repeat { 2 } else { 1 });
             }
         }
 
@@ -504,7 +504,7 @@ impl CongestionController {
         self.algorithm.process_ecn(ack, sent_time, epoch);
     }
 
-    fn send_ack_eliciting_packet(&mut self, epoch: Epoch, count: usize) {
+    fn probe(&mut self, epoch: Epoch, count: usize) {
         self.need_probe[epoch] += count;
         self.wake_sender();
     }
@@ -1017,7 +1017,7 @@ mod tests {
             assert!(quota >= MSS);
             assert_eq!(Epoch::EPOCHS.map(|epoch| cc.probe_quota(epoch)), [0; 3]);
 
-            cc.send_ack_eliciting_packet(target, 2);
+            cc.probe(target, 2);
             cc.prepare_burst_budget(&mut cx).unwrap();
             assert_eq!(cc.burst_budget(), quota);
             for epoch in Epoch::EPOCHS {

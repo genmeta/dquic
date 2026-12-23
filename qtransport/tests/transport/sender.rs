@@ -90,3 +90,37 @@ impl Drop for Sender {
         }
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn ack_of_the_single_control_probe_recovers_the_stream_tail() {
+    use qbase::frame::{HandshakeDoneFrame, io::SendFrame};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let [(client, ct, cp), (server, st, sp)] = pair(1);
+    let mut sender = Sender::new(st.clone(), sp.clone());
+    let (_, mut writer) = server.open_uni_stream().await.unwrap().unwrap();
+    writer.write_all(b"tail").await.unwrap();
+    let mut shutdown = Box::pin(writer.shutdown());
+    assert!(futures::poll!(&mut shutdown).is_pending());
+    emit(&mut sender);
+    st.data.reliable_frames.send_frame([HandshakeDoneFrame]);
+    emit(&mut sender);
+
+    // Lose the first probe too. HANDSHAKE_DONE is now ahead of the stream in the recovery queue.
+    tokio::time::advance(sp.cc.get_pto(Epoch::Data)).await;
+    emit(&mut sender);
+    assert!(!sender.prepare().unwrap());
+    tokio::time::advance(sp.cc.get_pto(Epoch::Data)).await;
+    let control = emit(&mut sender);
+    let (pn, mut frames) = keys(&ct).open_data(parse(&control), |pn| ct.data.rcvd_journal.decode_pn(pn), Duration::ZERO).unwrap().unwrap();
+    assert!(frames.any(|frame| matches!(frame.unwrap().0, Frame::HandshakeDone(_))));
+    assert!(!sender.prepare().unwrap(), "a repeated Data PTO still sends only one probe");
+    acknowledge(&st, ack(pn), &sp).unwrap();
+    let pn = receive(&ct, &cp, &emit(&mut sender)).unwrap();
+    let (_, mut reader) = client.accept_uni_stream().now_or_never().unwrap().unwrap();
+    let mut body = Vec::new();
+    reader.read_to_end(&mut body).now_or_never().unwrap().unwrap();
+    assert_eq!(body, b"tail");
+    acknowledge(&st, ack(pn), &sp).unwrap();
+    shutdown.now_or_never().unwrap().unwrap();
+}
