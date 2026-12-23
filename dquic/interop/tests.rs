@@ -41,11 +41,7 @@ mod endpoint {
                 "localhost",
                 vec![CertificateDer::from_pem_slice(include_bytes!("../../qtls/tests/keychain/localhost/server.cert")).unwrap()],
                 PrivateKeyDer::from_pem_slice(include_bytes!("../../qtls/tests/keychain/localhost/server.key")).unwrap(),
-                if cfg!(feature = "ocsp-must-staple") {
-                    include_bytes!("../../qtls/tests/keychain/localhost/server.ocsp").to_vec()
-                } else {
-                    Vec::new()
-                },
+                Vec::new(),
             )
             .unwrap();
             let mut server: QuicEndpoint = identity.into();
@@ -362,11 +358,7 @@ async fn quic_http09_transfers_with_small_windows() {
         "localhost",
         vec![CertificateDer::from_pem_slice(include_bytes!("../../qtls/tests/keychain/localhost/server.cert")).unwrap()],
         PrivateKeyDer::from_pem_slice(include_bytes!("../../qtls/tests/keychain/localhost/server.key")).unwrap(),
-        if cfg!(feature = "ocsp-must-staple") {
-            include_bytes!("../../qtls/tests/keychain/localhost/server.ocsp").to_vec()
-        } else {
-            Vec::new()
-        },
+        Vec::new(),
     )
     .unwrap();
     let server_socket = Dock::global().ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();

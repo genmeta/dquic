@@ -55,16 +55,11 @@ impl LocalAuthority {
 
     fn from_certified_key(
         name: Arc<str>,
-        mut certified_key: CertifiedKey,
+        certified_key: CertifiedKey,
         public_key: SubjectPublicKeyInfoDer<'static>,
         ocsp: Vec<u8>,
     ) -> Result<Self, InvalidLocalAuthority> {
         rustls::pki_types::DnsName::try_from(name.as_ref()).map_err(|_| InvalidLocalAuthority::InvalidName)?;
-        if ocsp.is_empty() && cfg!(feature = "ocsp-must-staple") {
-            return Err(InvalidLocalAuthority::EmptyOcsp);
-        }
-
-        certified_key.ocsp = (!ocsp.is_empty()).then(|| ocsp.clone());
         Ok(Self { name, certificates: certified_key.cert.into(), public_key, ocsp, signing_key: certified_key.key })
     }
 

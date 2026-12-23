@@ -36,8 +36,6 @@ pub enum InvalidLocalAuthority {
     InvalidName,
     #[error("authority certificate chain is empty")]
     EmptyCertificateChain,
-    #[error("authority OCSP staple is empty")]
-    EmptyOcsp,
     #[error("authority leaf certificate is invalid: {0}")]
     InvalidCertificate(String),
     #[error("authority private key is invalid or does not match its certificate: {0}")]

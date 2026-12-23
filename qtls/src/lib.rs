@@ -3,9 +3,10 @@
 //! `qtls` owns no socket, QUIC connection, CRYPTO stream, runtime, or waker.
 //! Callers feed contiguous CRYPTO bytes and pull typed events.
 //!
-//! Missing OCSP is allowed by default; `ocsp-must-staple` requires it for all
-//! certificates. Certificate verification and supplied OCSP validation remain
-//! enabled in both modes. TLS key logging is controlled
+//! Server OCSP is optional unless [`TlsClient::ocsp_must_staple`] is called.
+//! Clients may remain anonymous. If they present a certificate, they must
+//! staple a valid OCSP response. All supplied responses are verified.
+//! TLS key logging is controlled
 //! by [`TlsClient::set_keylog`] and [`TlsServer::set_keylog`], independently of features.
 
 mod authority;

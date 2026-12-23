@@ -36,11 +36,7 @@ pub(crate) fn verify(
     algorithms: WebPkiSupportedAlgorithms,
 ) -> Result<(), rustls::Error> {
     if response.is_empty() {
-        return if cfg!(feature = "ocsp-must-staple") {
-            Err(invalid())
-        } else {
-            Ok(())
-        };
+        return Err(invalid());
     }
 
     let certificate = Certificate::from_der(end_entity.as_ref()).map_err(|_| invalid())?;

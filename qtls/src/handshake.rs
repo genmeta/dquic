@@ -379,6 +379,7 @@ pub(crate) struct ServerVerifier {
     algorithms: rustls::crypto::WebPkiSupportedAlgorithms,
     peer: PeerState,
     limits: TlsLimits,
+    ocsp_must_staple: bool,
 }
 
 impl ServerVerifier {
@@ -387,12 +388,13 @@ impl ServerVerifier {
         provider: Arc<rustls::crypto::CryptoProvider>,
         peer: PeerState,
         limits: TlsLimits,
+        ocsp_must_staple: bool,
     ) -> Result<Self, TlsConfigError> {
         let algorithms = provider.signature_verification_algorithms;
         let inner = WebPkiServerVerifier::builder_with_provider(roots.store.clone(), provider)
             .build()
             .map_err(|error| TlsConfigError::Invalid(error.to_string()))?;
-        Ok(Self { inner, roots, algorithms, peer, limits })
+        Ok(Self { inner, roots, algorithms, peer, limits, ocsp_must_staple })
     }
 }
 
@@ -414,10 +416,10 @@ impl ServerCertVerifier for ServerVerifier {
         let certificates = chain(end_entity, intermediates);
         validate_peer_limits(&certificates, ocsp_response, self.limits)?;
         self.inner.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)?;
-        // A configured DDNS fallback must pass the same mandatory OCSP checks
-        // as a peer staple.
+        // A configured DDNS fallback must pass the same checks as a peer staple.
+        let allow_ddns_ocsp_fallback = !self.ocsp_must_staple && ocsp_response.is_empty();
         let fetched_ocsp =
-            if ocsp_response.is_empty() && matches!(server_name, ServerName::DnsName(name) if name.as_ref() == "ddns.genmeta.net") {
+            if allow_ddns_ocsp_fallback && matches!(server_name, ServerName::DnsName(name) if name.as_ref() == "ddns.genmeta.net") {
                 std::env::var_os("DQUIC_DDNS_OCSP_FILE")
                     .map(|path| {
                         use std::io::Read as _;
@@ -432,14 +434,10 @@ impl ServerCertVerifier for ServerVerifier {
             } else {
                 None
             };
-        crate::ocsp::verify(
-            fetched_ocsp.as_deref().unwrap_or(ocsp_response),
-            end_entity,
-            intermediates,
-            &self.roots,
-            now,
-            self.algorithms,
-        )?;
+        let response = fetched_ocsp.as_deref().unwrap_or(ocsp_response);
+        if self.ocsp_must_staple || !response.is_empty() {
+            crate::ocsp::verify(response, end_entity, intermediates, &self.roots, now, self.algorithms)?;
+        }
         let name: Arc<str> = match server_name {
             ServerName::DnsName(name) => Arc::from(name.as_ref()),
             _ => return Err(CertificateError::NotValidForName.into()),

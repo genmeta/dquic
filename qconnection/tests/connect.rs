@@ -79,12 +79,53 @@ async fn connect_uses_dns_and_global_addresses_and_lets_discovery_finish() {
     let _ = tracing_subscriber::fmt().with_max_level(tracing::Level::WARN).with_test_writer().try_init();
     connect_case(false, b"h3").await;
     connect_case(true, b"test-quic").await;
+    missing_ocsp_depends_on_connect_target().await;
     reject_wrong_server_identity().await;
-    reject_invalid_client_certificate().await;
+    reject_invalid_client_ocsp(&[]).await;
+    reject_invalid_client_ocsp(b"invalid OCSP").await;
     cancel_queued_connection().await;
     for anonymous in [false, true] {
         cancel_lookup(anonymous).await;
         cancel_handshake(anonymous).await;
+    }
+}
+
+async fn missing_ocsp_depends_on_connect_target() {
+    use qtls::{CertificateDer, PemObject, PrivateKeyDer};
+
+    let server_socket = Registration::new(false);
+    let _local = Registration::new(true);
+    let client = QuicEndpoint::anonymous();
+    let cert = CertificateDer::from_pem_slice(include_bytes!("keychain/localhost/ocsp-targets.cert")).unwrap();
+    let key = PrivateKeyDer::from_pem_slice(include_bytes!("keychain/localhost/server.key")).unwrap();
+    // The same certificate covers every target, including all four Interop Runner names.
+    for (name, required) in [
+        ("server", false),
+        ("node.dhttp.net", true),
+        ("server4", false),
+        ("a.node.DHTTP.NET.", true),
+        ("server6", false),
+        ("server46", false),
+        ("dhttp.net", false),
+        ("notdhttp.net", false),
+        ("node.dhttp.net.example", false),
+    ] {
+        let sni = name.trim_end_matches('.');
+        let identity = qbase::endpoint::Endpoint::new(sni, vec![cert.clone()], key.clone_key(), Vec::new()).unwrap();
+        QuicEndpoint::from(identity).listen(Scope::Loopback, |_| {}).unwrap();
+        let hostname = format!("{name}:{}", server_socket.0.address().port());
+        let (send, records) = mpsc::unbounded();
+        NameService::add(Arc::new(StreamingResolver { hostname: hostname.clone(), records: Mutex::new(Some(records)) }));
+        send.unbounded_send((qdns::Source::System, server_socket.0.address().into())).unwrap();
+        let result = timeout(Duration::from_secs(5), client.connect(hostname)).await.unwrap();
+        ServerRegistry::global().remove(sni);
+        if required {
+            let alert = tls_backend::AlertDescription::BadCertificateStatusResponse;
+            assert_eq!(result.err().expect(name).kind(), qbase::error::ErrorKind::Crypto(alert.into()), "{name}");
+        } else {
+            let (_, _, connection) = result.unwrap();
+            connection.close(0u32.into(), "test complete");
+        }
     }
 }
 
@@ -354,7 +395,7 @@ async fn reject_wrong_server_identity() {
     ServerRegistry::global().remove("wrong.test");
 }
 
-async fn reject_invalid_client_certificate() {
+async fn reject_invalid_client_ocsp(ocsp: &[u8]) {
     use tls_backend::pki_types::pem::PemObject;
     let server_socket = Registration::new(false);
     let _local = Registration::new(true);
@@ -370,7 +411,7 @@ async fn reject_invalid_client_certificate() {
         "localhost",
         identity.cert_chain().to_vec(),
         qtls::PrivateKeyDer::from_pem_slice(include_bytes!("keychain/localhost/server.key")).unwrap(),
-        b"invalid OCSP".to_vec(),
+        ocsp.to_vec(),
     )
     .unwrap();
     let mut client = QuicEndpoint::from(invalid);

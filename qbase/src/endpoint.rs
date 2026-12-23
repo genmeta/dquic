@@ -43,16 +43,13 @@ impl Endpoint {
     /// Names and certificate material are retained as supplied. The handshake
     /// checks the certificate chain, key match, validity and trust.
     /// An unusable private key is returned immediately as an error.
-    /// Empty OCSP is rejected when the `ocsp-must-staple` feature is enabled.
+    /// An empty OCSP staple is allowed here. The peer enforces its handshake policy.
     pub fn new(
         name: &str,
         certs: Vec<CertificateDer<'static>>,
         key: PrivateKeyDer<'static>,
         ocsp: Vec<u8>,
     ) -> Result<Arc<Self>, qtls::RustlsError> {
-        if ocsp.is_empty() && cfg!(feature = "ocsp-must-staple") {
-            return Err(qtls::RustlsError::General("endpoint OCSP staple is empty".into()));
-        }
         let signing_key = qtls::default_provider().key_provider.load_private_key(key)?;
         Ok(Arc::new(Self { name: name.to_owned(), cert: certs, key: signing_key, ocsp }))
     }

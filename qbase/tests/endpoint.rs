@@ -39,9 +39,11 @@ fn construction_rejects_unloadable_private_key() {
 }
 
 #[test]
-fn empty_ocsp_follows_must_staple_feature() {
-    let result = Endpoint::new("localhost", vec![certificate(CERT)], PrivateKeyDer::from_pem_slice(KEY).unwrap(), Vec::new());
-    assert_eq!(result.is_ok(), !cfg!(feature = "ocsp-must-staple"));
+fn construction_defers_ocsp_requirements_to_the_handshake() {
+    for name in ["localhost", "client.dhttp.net"] {
+        let endpoint = Endpoint::new(name, vec![certificate(CERT)], PrivateKeyDer::from_pem_slice(KEY).unwrap(), Vec::new()).unwrap();
+        assert!(endpoint.ocsp().is_empty());
+    }
 }
 
 #[test]

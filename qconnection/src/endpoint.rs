@@ -149,6 +149,7 @@ impl QuicEndpoint {
 
     /// Resolve the peer in the background and pair discovered peers with the current ArcAddrBook endpoints.
     /// Uses the sources registered with [`qdns::NameService::add`].
+    /// Targets ending in `.dhttp.net` must staple OCSP. Any supplied response is verified.
     /// The client lifecycle owns discovery and stops it when the connection closes.
     /// Dropping this future before delivery closes the pending connection and discovery.
     pub async fn connect(&self, server_name: String) -> Result<Connected, Error> {
@@ -162,7 +163,7 @@ impl QuicEndpoint {
                 .set(ParameterId::ClientName, authority.name().to_owned())
                 .map_err(|error| internal_error(error.to_string()))?;
         }
-        let mut identity = qtls::TlsClient::new(qtls::ClientTlsConfig {
+        let mut tls_client = qtls::TlsClient::new(qtls::ClientTlsConfig {
             provider: Arc::new(qtls::default_provider()),
             alpn: self.alpn.clone(),
             authority: local,
@@ -170,18 +171,21 @@ impl QuicEndpoint {
             limits: Default::default(),
         })
         .map_err(|error| internal_error(error.to_string()))?;
-        identity.set_keylog(self.keylog);
+        tls_client.set_keylog(self.keylog);
+        if tls_name.trim_end_matches('.').to_ascii_lowercase().ends_with(".dhttp.net") {
+            tls_client.ocsp_must_staple();
+        }
         let origin_dcid = ConnectionId::random_gen(8);
         let initial_keys =
-            identity.initial_keys(qtls::QuicVersion::V1, origin_dcid.as_ref()).map_err(|error| internal_error(error.to_string()))?;
+            tls_client.initial_keys(qtls::QuicVersion::V1, origin_dcid.as_ref()).map_err(|error| internal_error(error.to_string()))?;
         let reliable_frames = ArcReliableFrames::with_capacity(0);
         let (inbox, rcvd_pkt) = channel::new();
         let router_registry = QuicRouter::global().registry_on_issuing_scid(inbox, reliable_frames.clone());
         let initial_scid = router_registry.gen_unique_cid();
         let mut client_params = client_parameters;
         client_params.set(ParameterId::InitialSourceConnectionId, initial_scid).map_err(|error| internal_error(error.to_string()))?;
-        let tls = TlsContext::client(
-            &identity,
+        let tls_context = TlsContext::client(
+            &tls_client,
             tls_name.clone().try_into().map_err(|error| internal_error(format!("invalid server name: {error}")))?,
             &client_params,
         )?;
@@ -204,7 +208,7 @@ impl QuicEndpoint {
         let pending_paths = paths.clone();
 
         let tick = crate::recv::tick(paths.clone());
-        let growing = client_growing(initial_space, server_name, client_params, paths, rcvd_pkt, tls, token, move |result| {
+        let growing = client_growing(initial_space, server_name, client_params, paths, rcvd_pkt, tls_context, token, move |result| {
             if let Err(Ok((_, _, connection))) = deliver.send(result) {
                 connection.close(0u32.into(), "connection request cancelled");
             }
