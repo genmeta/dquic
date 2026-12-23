@@ -9,7 +9,7 @@ use bytes::Bytes;
 use futures::Stream;
 use qbase::{
     frame::{MaxStreamDataFrame, StopSendingFrame, io::SendFrame},
-    varint::VARINT_MAX,
+    varint::VarInt,
 };
 use qevent::quic::transport::{GranularStreamStates, StreamSide, StreamStateUpdated};
 use tokio::io::{AsyncRead, ReadBuf};
@@ -23,15 +23,14 @@ pub trait StopSending {
     /// If all data has been received (the stream has closed), or the stream has been reset, this method will do
     /// nothing.
     ///
-    /// Otherwise, a [`STOP_SENDING frame`] will be sent to the peer, and then the stream will be reset by peer,
-    /// neither new data nor lost data will be sent.
+    /// Otherwise, send a [`STOP_SENDING frame`] and wake the pending reader. If FIN and all
+    /// stream data arrive before the next read, the data remains readable. Once a read returns
+    /// [`StreamError::Stopped`], later reads keep returning the same error.
     ///
-    /// Unlike TCP, stopping a QUIC stream needs an error code, which is used to indicate
-    /// the reason for the stopping. The error code should be a `u64` value,
-    /// defined by the application protocol using QUIC, such as HTTP/3 or gRPC.
+    /// The application protocol defines the meaning of the [`VarInt`] error code.
     ///
     /// [`STOP_SENDING frame`]: https://www.rfc-editor.org/rfc/rfc9000.html#name-stop_sending-frames
-    fn stop(&mut self, error_code: u64);
+    fn stop(&mut self, error_code: VarInt);
 }
 
 /// The reader part of a QUIC stream.
@@ -54,8 +53,7 @@ pub trait StopSending {
 /// Alternatively, if the [`read`] result an error, its indicates that the stream has been `reset`, or
 /// closed duo to other reasons. It's also okay to drop the [`Reader`] after that.
 ///
-/// You can call [`stop`] to tell the peer to stop sending data with the given error code, the [`Reader`]
-/// will be consumed, and the error code will be sent to the peer.
+/// Calling [`stop`] asks the peer to stop sending and wakes a pending read.
 ///
 /// # Example
 ///
@@ -110,8 +108,8 @@ impl<TX> Reader<TX> {
         let receiving_state = recver.as_mut().map_err(|e| e.clone())?;
         // 能相当清楚地看到应用层读取数据驱动的接收状态演变
         match receiving_state {
-            Recver::Recv(r) => r.poll_read(cx, buf).map(Ok),
-            Recver::SizeKnown(r) => r.poll_read(cx, buf).map(Ok),
+            Recver::Recv(r) => r.poll_read(cx, buf),
+            Recver::SizeKnown(r) => r.poll_read(cx, buf),
             Recver::DataRcvd(r) => {
                 r.poll_read(buf);
                 if r.is_all_read() {
@@ -137,7 +135,6 @@ impl<TX> Reader<TX> {
         }
     }
 
-    #[inline]
     pub fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Bytes, StreamError>>>
     where
         TX: SendFrame<MaxStreamDataFrame>,
@@ -146,10 +143,9 @@ impl<TX> Reader<TX> {
 
         let mut recver = self.inner.recver();
         let receiving_state = recver.as_mut().map_err(|e| e.clone())?;
-        // 能相当清楚地看到应用层读取数据驱动的接收状态演变
         match receiving_state {
-            Recver::Recv(r) => r.poll_next(cx).map(Ok).map(Some),
-            Recver::SizeKnown(r) => r.poll_next(cx).map(Ok).map(Some),
+            Recver::Recv(r) => r.poll_next(cx).map(Some),
+            Recver::SizeKnown(r) => r.poll_next(cx).map(Some),
             Recver::DataRcvd(r) => {
                 let Some(data) = r.poll_next() else {
                     return Poll::Ready(None);
@@ -182,30 +178,13 @@ impl<TX> StopSending for Reader<TX>
 where
     TX: SendFrame<StopSendingFrame>,
 {
-    /// Tell peer to stop sending data with the given error code.
-    ///
-    /// If all data has been received(the stream has closed), or the stream has been reset, this method will do
-    /// nothing.
-    ///
-    /// Otherwise, a [`STOP_SENDING frame`] will be sent to the peer, and then the stream will be reset by peer.
-    ///
-    /// [`STOP_SENDING frame`]: https://www.rfc-editor.org/rfc/rfc9000.html#name-stop_sending-frames
-    fn stop(&mut self, error_code: u64) {
+    fn stop(&mut self, error_code: VarInt) {
         let _span = (self.qlog_span.enter(), self.tracing_span.enter());
 
-        debug_assert!(error_code <= VARINT_MAX);
-        let mut recver = self.inner.recver();
-        let inner = recver.deref_mut();
-        if let Ok(receiving_state) = inner {
-            match receiving_state {
-                Recver::Recv(r) => {
-                    r.stop(error_code);
-                }
-                Recver::SizeKnown(r) => {
-                    r.stop(error_code);
-                }
-                _ => (),
-            }
+        match self.inner.recver().as_mut() {
+            Ok(Recver::Recv(r)) => r.stop(error_code),
+            Ok(Recver::SizeKnown(r)) => r.stop(error_code),
+            _ => (),
         }
     }
 }
@@ -237,7 +216,7 @@ impl<TX> Drop for Reader<TX> {
         let inner = recver.deref_mut();
         if let Ok(receiving_state) = inner {
             match receiving_state {
-                Recver::Recv(r) if !r.is_stopped() => {
+                Recver::Recv(r) if r.is_stopped().is_none() => {
                     #[cfg(debug_assertions)]
                     tracing::warn!(
                         target: "dquic",
@@ -251,7 +230,7 @@ impl<TX> Drop for Reader<TX> {
                         r.stream_id(),
                     );
                 }
-                Recver::SizeKnown(r) if !r.is_stopped() => {
+                Recver::SizeKnown(r) if r.stop_code().is_none() => {
                     #[cfg(debug_assertions)]
                     tracing::warn!(
                         target: "dquic",

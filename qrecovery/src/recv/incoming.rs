@@ -7,6 +7,7 @@ use qbase::{
 };
 
 use super::recver::{ArcRecver, Recver};
+use crate::streams::error::StreamError;
 
 /// An struct for protocol layer to manage the receiving part of a stream.
 #[derive(Debug, Clone)]
@@ -39,7 +40,7 @@ where
                         fresh_data = size_known.recv(stream_frame, body)?;
                         if size_known.is_all_rcvd() {
                             is_into_rcvd = true;
-                            *receiving_state = Recver::DataRcvd(size_known.upgrade());
+                            *inner = size_known.upgrade().map(Recver::DataRcvd);
                         } else {
                             *receiving_state = Recver::SizeKnown(size_known);
                         }
@@ -51,7 +52,7 @@ where
                     fresh_data = r.recv(stream_frame, body)?;
                     if r.is_all_rcvd() {
                         is_into_rcvd = true;
-                        *receiving_state = Recver::DataRcvd(r.upgrade());
+                        *inner = r.upgrade().map(Recver::DataRcvd);
                     }
                 }
                 _ => {}
@@ -70,17 +71,21 @@ where
         let mut recver = self.0.recver();
         let inner = recver.deref_mut();
         if let Ok(receiving_state) = inner {
-            match receiving_state {
+            let stop_code = match receiving_state {
                 Recver::Recv(r) => {
                     sync_fresh_data = r.recv_reset(&reset_frame)?;
-                    *receiving_state = Recver::ResetRcvd(reset_frame);
+                    r.is_stopped()
                 }
                 Recver::SizeKnown(r) => {
                     r.recv_reset(&reset_frame)?;
-                    *receiving_state = Recver::ResetRcvd(reset_frame);
+                    r.stop_code()
                 }
                 _ => unreachable!(),
-            }
+            };
+            *inner = match stop_code {
+                Some(code) => Err(StreamError::Stopped(code)),
+                None => Ok(Recver::ResetRcvd(reset_frame)),
+            };
         }
         Ok(sync_fresh_data)
     }
@@ -100,14 +105,17 @@ impl<TX> Incoming<TX> {
     pub fn on_error(&self, err: &Error) {
         let mut recver = self.0.recver();
         let inner = recver.deref_mut();
-        match inner {
-            Ok(receiving_state) => match receiving_state {
-                Recver::Recv(r) => r.wake_reader(),
-                Recver::SizeKnown(r) => r.wake_reader(),
-                _ => return,
-            },
-            Err(_) => return,
+        let stop_code = match inner {
+            Ok(Recver::Recv(r)) => {
+                r.wake_reader();
+                r.is_stopped()
+            }
+            Ok(Recver::SizeKnown(r)) => {
+                r.wake_reader();
+                r.stop_code()
+            }
+            _ => return,
         };
-        *inner = Err(err.clone());
+        *inner = Err(stop_code.map_or_else(|| err.clone().into(), StreamError::Stopped));
     }
 }

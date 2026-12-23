@@ -72,7 +72,7 @@ async fn completing_or_cancelling_a_stream_does_not_add_a_drop_notification() {
         assert!(source.poll_dump(&mut cx, &mut buffer).is_pending());
         if cancel {
             // This fixture's broker ignores RESET_STREAM; only that queue should notify senders.
-            writer.cancel(0);
+            writer.cancel(0u32.into());
         } else {
             source.on_data_acked(frame);
             assert!(matches!(writer.poll_shutdown(&mut Context::from_waker(Waker::noop())), Poll::Ready(Ok(()))));
@@ -130,8 +130,8 @@ async fn streams_own_waiters_across_states_and_cancel_each_path() {
     assert_eq!(b.0.load(Ordering::Relaxed), before + 1);
     other_writer.write_all(b"other").await.unwrap();
     assert_eq!(c.0.load(Ordering::Relaxed), 1);
-    writer.cancel(0);
-    other_writer.cancel(0);
+    writer.cancel(0u32.into());
+    other_writer.cancel(0u32.into());
 }
 
 #[tokio::test]
@@ -169,5 +169,5 @@ async fn retransmissions_need_no_fresh_credit_and_fin_waits_for_space() {
     let mut buffer = PacketBuffer::new(&mut writer_4, false, limits_quota, &mut frames, Metadata::new(ty), 0);
     assert!(matches!(source.poll_dump(&mut cx, &mut buffer), Poll::Ready(1)));
     assert_eq!(frames, vec![GuaranteedFrame::Stream(frame)]);
-    writer.cancel(0);
+    writer.cancel(0u32.into());
 }

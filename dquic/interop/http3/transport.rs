@@ -36,7 +36,10 @@ impl<S> TransportError for Stream<S> {
         match error.get_ref().and_then(|source| source.downcast_ref::<StreamError>()) {
             Some(StreamError::Connection(error)) => connection_error(error),
             Some(StreamError::Reset(error)) => {
-                ErrorCode::try_from(error.error_code()).unwrap_or(ErrorCode::InternalError).stream(error.to_string())
+                ErrorCode::try_from(error.error_code().into_u64()).unwrap_or(ErrorCode::InternalError).stream(error.to_string())
+            }
+            Some(StreamError::Stopped(code)) => {
+                ErrorCode::try_from(code.into_u64()).unwrap_or(ErrorCode::InternalError).stream(error.to_string())
             }
             _ => Error::from_stream_io(error),
         }
@@ -65,13 +68,13 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Stream<S> {
 
 impl<S: StopSending> qrecovery::recv::StopSending for Stream<S> {
     fn stop(&mut self, code: u64) {
-        self.0.stop(code);
+        self.0.stop(VarInt::try_from(code).expect("HTTP/3 error code must fit in a QUIC variable-length integer"));
     }
 }
 
 impl<S: CancelStream> qrecovery::send::CancelStream for Stream<S> {
     fn cancel(&mut self, code: u64) {
-        self.0.cancel(code);
+        self.0.cancel(VarInt::try_from(code).expect("HTTP/3 error code must fit in a QUIC variable-length integer"));
     }
 }
 

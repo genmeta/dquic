@@ -1,6 +1,6 @@
 use std::io;
 
-use qbase::{error::Error, frame::ResetStreamError};
+use qbase::{error::Error, frame::ResetStreamError, varint::VarInt};
 use thiserror::Error;
 
 #[derive(Error, Debug, Clone, PartialEq, Eq)]
@@ -9,6 +9,8 @@ pub enum StreamError {
     Connection(#[from] Error),
     #[error(transparent)]
     Reset(#[from] ResetStreamError),
+    #[error("reading stopped locally with application error code {0}")]
+    Stopped(VarInt),
     #[error("can not write any more after being finished")]
     Finished,
 }
@@ -16,7 +18,9 @@ pub enum StreamError {
 impl From<StreamError> for io::Error {
     fn from(value: StreamError) -> Self {
         match value {
-            error @ (StreamError::Connection(..) | StreamError::Reset(..)) => io::Error::new(io::ErrorKind::BrokenPipe, error),
+            error @ (StreamError::Connection(..) | StreamError::Reset(..) | StreamError::Stopped(_)) => {
+                io::Error::new(io::ErrorKind::BrokenPipe, error)
+            }
             error @ StreamError::Finished => io::Error::new(io::ErrorKind::Unsupported, error),
         }
     }

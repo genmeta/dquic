@@ -126,7 +126,7 @@ async fn schedule_adds_one_path_per_base_pto_of_sustained_backlog() {
     check([true, false, false]);
     advance(pto).await;
     check([true, false, false]);
-    burst.cancel(0);
+    burst.cancel(0u32.into());
 
     let (_, mut small) = streams.open_uni().await.unwrap().unwrap();
     small.write_all(&vec![0; window]).await.unwrap();
@@ -143,7 +143,7 @@ async fn schedule_adds_one_path_per_base_pto_of_sustained_backlog() {
     extra.write_all(&[1]).await.unwrap();
     check([true, false, false]);
     advance(pto / 2).await;
-    extra.cancel(0);
+    extra.cancel(0u32.into());
     check([true, false, false]);
     large.write_all(&[1]).await.unwrap();
     check([true, false, false]);
@@ -155,14 +155,14 @@ async fn schedule_adds_one_path_per_base_pto_of_sustained_backlog() {
     advance(pto).await;
     check([true, true, true]);
     check([true, true, true]);
-    large.cancel(0);
+    large.cancel(0u32.into());
     // A and B have two windows of work left, but B's window is partly occupied.
     b.cc.on_pkt_sent(Epoch::Data, 0, PacketContent::EffectivePayload, MSS, true, None);
     check([true, true, true]);
-    medium.cancel(0);
+    medium.cancel(0u32.into());
     check([true, true, false]);
     check([true, false, false]);
-    small.cancel(0);
+    small.cancel(0u32.into());
     paths.metrics.add_pending((1 << 20) + 1);
     check([true, false, false]);
     advance(pto).await;

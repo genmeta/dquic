@@ -122,7 +122,7 @@ mod endpoint {
                         let (_, _, native) = incoming.recv().await.unwrap();
                         let _h3 = http3::connection(native.clone(), h3x::Role::Server).unwrap();
                         let (_, (mut reader, mut writer)) = native.accept_bi_stream().await.unwrap();
-                        let code = h3x::ErrorCode::NoError.as_u64();
+                        let code = dquic::VarInt::try_from(h3x::ErrorCode::NoError.as_u64()).unwrap();
                         dquic::StopSending::stop(&mut reader, code);
                         writer.write_all(b"\x01\x03\x00\x00\xd9\x00\x03abc").await.unwrap();
                         if reset_response {
@@ -156,7 +156,8 @@ mod endpoint {
                         // A 200 HEADERS frame and DATA, followed by RESET instead of FIN.
                         writer.write_all(b"\x01\x03\x00\x00\xd9\x00\x03abc").await.unwrap();
                         writer.flush().await.unwrap();
-                        dquic::CancelStream::cancel(&mut writer, h3x::ErrorCode::RequestCancelled.as_u64());
+                        let code = dquic::VarInt::try_from(h3x::ErrorCode::RequestCancelled.as_u64()).unwrap();
+                        dquic::CancelStream::cancel(&mut writer, code);
                         let _ = native.accept_bi_stream().await;
                         drop(h3);
                     };
