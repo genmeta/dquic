@@ -9,15 +9,16 @@ use bytes::Bytes;
 use futures::Stream;
 use qbase::{
     frame::{MaxStreamDataFrame, StopSendingFrame, io::SendFrame},
+    sid::StreamId,
     varint::VarInt,
 };
 use qevent::quic::transport::{GranularStreamStates, StreamSide, StreamStateUpdated};
 use tokio::io::{AsyncRead, ReadBuf};
 
 use super::recver::{ArcRecver, Recver};
-use crate::streams::error::StreamError;
+use crate::streams::{GetStreamId, error::StreamError};
 
-pub trait StopSending {
+pub trait StopSending: GetStreamId {
     /// Tell peer to stop sending data with the given error code.
     ///
     /// If all data has been received (the stream has closed), or the stream has been reset, this method will do
@@ -97,6 +98,14 @@ impl<TX> Reader<TX> {
         Self { inner, qlog_span: qevent::telemetry::Span::current(), tracing_span: tracing::Span::current() }
     }
 
+    /// Returns the stream ID, even after the stream finishes or fails.
+    pub fn stream_id(&self) -> StreamId {
+        match &*self.inner.recver() {
+            Ok(recver) => recver.stream_id(),
+            Err((sid, _)) => *sid,
+        }
+    }
+
     #[inline]
     pub fn poll_read(&mut self, cx: &mut Context<'_>, buf: &mut impl bytes::BufMut) -> Poll<Result<(), StreamError>>
     where
@@ -105,7 +114,7 @@ impl<TX> Reader<TX> {
         let _span = (self.qlog_span.enter(), self.tracing_span.enter());
 
         let mut recver = self.inner.recver();
-        let receiving_state = recver.as_mut().map_err(|e| e.clone())?;
+        let receiving_state = recver.as_mut().map_err(|(_, e)| e.clone())?;
         // 能相当清楚地看到应用层读取数据驱动的接收状态演变
         match receiving_state {
             Recver::Recv(r) => r.poll_read(cx, buf),
@@ -113,12 +122,11 @@ impl<TX> Reader<TX> {
             Recver::DataRcvd(r) => {
                 r.poll_read(buf);
                 if r.is_all_read() {
-                    r.upgrade();
-                    *receiving_state = Recver::DataRead;
+                    *receiving_state = Recver::DataRead(r.upgrade());
                 }
                 Poll::Ready(Ok(()))
             }
-            Recver::DataRead => Poll::Ready(Ok(())),
+            Recver::DataRead(_) => Poll::Ready(Ok(())),
             Recver::ResetRcvd(r) => {
                 qevent::event!(StreamStateUpdated {
                     stream_id: r.stream_id().id(),
@@ -127,9 +135,9 @@ impl<TX> Reader<TX> {
                     new: GranularStreamStates::ResetRead,
                     stream_side: StreamSide::Receiving
                 });
-                let reset_stream_error = (&*r).into();
-                *receiving_state = Recver::ResetRead(reset_stream_error);
-                Poll::Ready(Err(reset_stream_error.into()))
+                let error = StreamError::from(*r);
+                *receiving_state = Recver::ResetRead(*r);
+                Poll::Ready(Err(error))
             }
             Recver::ResetRead(r) => Poll::Ready(Err((*r).into())),
         }
@@ -142,7 +150,7 @@ impl<TX> Reader<TX> {
         let _span = (self.qlog_span.enter(), self.tracing_span.enter());
 
         let mut recver = self.inner.recver();
-        let receiving_state = recver.as_mut().map_err(|e| e.clone())?;
+        let receiving_state = recver.as_mut().map_err(|(_, e)| e.clone())?;
         match receiving_state {
             Recver::Recv(r) => r.poll_next(cx).map(Some),
             Recver::SizeKnown(r) => r.poll_next(cx).map(Some),
@@ -151,12 +159,11 @@ impl<TX> Reader<TX> {
                     return Poll::Ready(None);
                 };
                 if r.is_all_read() {
-                    r.upgrade();
-                    *receiving_state = Recver::DataRead;
+                    *receiving_state = Recver::DataRead(r.upgrade());
                 }
                 Poll::Ready(Some(Ok(data)))
             }
-            Recver::DataRead => Poll::Ready(None),
+            Recver::DataRead(_) => Poll::Ready(None),
             Recver::ResetRcvd(r) => {
                 qevent::event!(StreamStateUpdated {
                     stream_id: r.stream_id().id(),
@@ -165,12 +172,18 @@ impl<TX> Reader<TX> {
                     new: GranularStreamStates::ResetRead,
                     stream_side: StreamSide::Receiving
                 });
-                let reset_stream_error = (&*r).into();
-                *receiving_state = Recver::ResetRead(reset_stream_error);
-                Poll::Ready(Some(Err(reset_stream_error.into())))
+                let error = StreamError::from(*r);
+                *receiving_state = Recver::ResetRead(*r);
+                Poll::Ready(Some(Err(error)))
             }
             Recver::ResetRead(r) => Poll::Ready(Some(Err((*r).into()))),
         }
+    }
+}
+
+impl<TX> GetStreamId for Reader<TX> {
+    fn stream_id(&self) -> StreamId {
+        Reader::stream_id(self)
     }
 }
 

@@ -7,7 +7,7 @@ use std::{
 use bytes::{BufMut, Bytes};
 use qbase::{
     error::{ErrorKind, QuicError},
-    frame::{GetFrameType, MaxStreamDataFrame, ResetStreamError, ResetStreamFrame, StopSendingFrame, StreamFrame, io::SendFrame},
+    frame::{GetFrameType, MaxStreamDataFrame, ResetStreamFrame, StopSendingFrame, StreamFrame, io::SendFrame},
     sid::StreamId,
     varint::{VARINT_MAX, VarInt},
 };
@@ -383,7 +383,7 @@ impl<TX> SizeKnown<TX>
 where
     TX: SendFrame<StopSendingFrame> + Clone + Send + 'static,
 {
-    pub(super) fn upgrade(&mut self) -> Result<DataRcvd, StreamError> {
+    pub(super) fn upgrade(&mut self) -> Result<DataRcvd, (StreamId, StreamError)> {
         qevent::event!(StreamStateUpdated {
             stream_id: self.stream_id.id(),
             stream_type: self.stream_id.dir(),
@@ -393,7 +393,7 @@ where
         });
         self.wake_reader();
         if let StopState::Read(code) = self.stop_state {
-            return Err(StreamError::Stopped(code));
+            return Err((self.stream_id, StreamError::Stopped(code)));
         }
         Ok(DataRcvd { stream_id: self.stream_id, rcvbuf: std::mem::take(&mut self.rcvbuf) })
     }
@@ -478,7 +478,7 @@ fn log_reset_event(stream_id: StreamId, old: GranularStreamStates) {
 }
 
 impl DataRcvd {
-    pub(super) fn upgrade(&self) {
+    pub(super) fn upgrade(&self) -> StreamId {
         qevent::event!(StreamStateUpdated {
             stream_id: self.stream_id.id(),
             stream_type: self.stream_id.dir(),
@@ -486,6 +486,7 @@ impl DataRcvd {
             new: GranularStreamStates::DataRead,
             stream_side: StreamSide::Receiving
         });
+        self.stream_id
     }
 }
 
@@ -499,19 +500,29 @@ pub(super) enum Recver<TX> {
     SizeKnown(SizeKnown<TX>),
     DataRcvd(DataRcvd),
     ResetRcvd(ResetStreamFrame),
-    DataRead,
-    ResetRead(ResetStreamError),
+    DataRead(StreamId),
+    ResetRead(ResetStreamFrame),
 }
 
 impl<TX> Recver<TX> {
     pub(super) fn new(stream_id: StreamId, buf_size: u64, frames_tx: TX) -> Self {
         Self::Recv(Recv::new(stream_id, buf_size, frames_tx))
     }
+
+    pub(super) fn stream_id(&self) -> StreamId {
+        match self {
+            Self::Recv(r) => r.stream_id(),
+            Self::SizeKnown(r) => r.stream_id(),
+            Self::DataRcvd(r) => r.stream_id,
+            Self::DataRead(sid) => *sid,
+            Self::ResetRcvd(reset) | Self::ResetRead(reset) => reset.stream_id(),
+        }
+    }
 }
 
 /// The internal representations of [`Incoming`] and [`Reader`].
 ///
-/// The outer result preserves a terminal read error after the receive state is released.
+/// The outer result preserves the stream ID and terminal read error after the receive state is released.
 ///
 /// For the application layer, this structure is represented as [`Reader`]. The application can use it
 /// to read the data from the peer on the stream, or ask the peer stop sending.
@@ -522,8 +533,9 @@ impl<TX> Recver<TX> {
 ///
 /// [`Incoming`]: super::Incoming
 /// [`Reader`]: super::Reader
+#[allow(clippy::type_complexity)]
 #[derive(Debug, Clone)]
-pub struct ArcRecver<TX>(Arc<Mutex<Result<Recver<TX>, StreamError>>>);
+pub struct ArcRecver<TX>(Arc<Mutex<Result<Recver<TX>, (StreamId, StreamError)>>>);
 
 impl<TX> ArcRecver<TX>
 where
@@ -536,7 +548,7 @@ where
 }
 
 impl<TX> ArcRecver<TX> {
-    pub(super) fn recver(&'_ self) -> MutexGuard<'_, Result<Recver<TX>, StreamError>> {
+    pub(super) fn recver(&'_ self) -> MutexGuard<'_, Result<Recver<TX>, (StreamId, StreamError)>> {
         self.0.lock().unwrap()
     }
 }
