@@ -27,22 +27,36 @@
   times out only after at least ten PTOs and 30 seconds of recovery.
 - NewReno halves the congestion window once per recovery period and reduces
   it to two datagrams on persistent congestion.
+- Track the packet length in `Metadata::pktlen` during assembly. Sealing
+  adds the authentication tag to that length.
 
 ### Fixed
 
 - Credit Data ACKs to the paths that sent the packets. Take an RTT sample
   only when the ACK returns on the path that sent the largest acknowledged
   packet.
-- Keep probe credit separate for each packet number space. Initial and
-  Handshake packets can carry outstanding CRYPTO in spare space. Data probes
-  can retransmit control frames such as HANDSHAKE_DONE as well as stream data.
+- Send the server's first Initial ACK with ServerHello and Handshake data
+  when available. If the ClientHello is incomplete or congestion credit is
+  low, the server can send an unpadded ACK on its own.
+- Keep probe credit separate for each packet number space. Use spare room
+  in Initial datagrams to retransmit outstanding Initial and Handshake
+  CRYPTO. Data probes can retransmit control frames such as HANDSHAKE_DONE
+  as well as stream data.
+- Wake the sender for loss recovery when a deadline expires. A pending PTO
+  no longer wakes it on every timer tick.
+- Retransmit a lost STREAM FIN with the last bytes or in an empty STREAM
+  frame. Once the peer acknowledges the FIN, retransmitting earlier bytes
+  no longer sends it again.
 - Count each acknowledged STREAM byte once, discard cancelled stream data
   from the counters and wake flow-blocked senders on loss.
 - Retain PATH_RESPONSE frames until UDP submission succeeds. On Linux and
   Android, apply UDP segmentation only to the messages that need it in a
   mixed batch.
 - Let the HTTP/0.9 interop client read the response while the request FIN is
-  pending and let the server queue its FIN before the body is acknowledged.
+  pending. The server queues its FIN as soon as it writes the last byte.
+- Keep reading the HTTP/3 interop response when the server stops the
+  request stream with `H3_NO_ERROR`. The client still checks the response
+  status and reads the body to completion.
 
 ### Migration
 
@@ -60,8 +74,20 @@
   `DataStreams::new`. Use `on_sent(pn, in_flight, retention)` on packet
   spaces and sent journals. Remove their `on_tick` calls and drive path
   recovery with `qtransport::recv::tick`.
-- Use `Metadata::new` or initialize the new `path_responses` field to zero
-  when constructing packet metadata.
+- If you drive the server handshake yourself, call `facts.allow_send()`
+  and `paths.wake_all_to_send()` after processing the first Initial and
+  polling TLS. `QuicEndpoint` handles this automatically.
+- In `qrecovery::crypto`, replace `CryptoStreamWriter` and
+  `CryptoStreamOutgoing` with `CryptoWriter` and `CryptoOutgoing`.
+- Use `PacketBuffer::new(buffer, written, credit, frames, meta, tag_len)`.
+  Set `written` to true only if another packet precedes this one in the
+  datagram. Use `Metadata::new(packet_type)` for a new packet or pass the
+  existing metadata to resume assembly. Initialize `path_responses` to zero
+  in new metadata literals.
+- In custom frame sources, read `buffer.meta.pktlen` in place of
+  `buffer.written()`. Replace `for_frame` and `can_fit` with a size check
+  against `buffer.estimate(frame_type)`. Limit writes to that budget.
+  `remaining_mut()` reserves space for the tag only.
 
 ### Crates
 
