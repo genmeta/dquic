@@ -13,6 +13,9 @@ pub struct LocalAddress {
     pub frame: AddAddressFrame,
 }
 
+/// Most peer addresses kept per connection; the peer chooses how many it advertises.
+const MAX_REMOTE_ADDRESSES: usize = 64;
+
 /// Only the per-connection ADD_ADDRESS state. Local endpoint publication belongs to qprotocol.
 #[derive(Default)]
 pub struct PunchAddresses {
@@ -38,8 +41,10 @@ impl PunchAddresses {
         seqs.into_iter().map(|seq| RemoveAddressFrame { seq_num: seq.into() }).collect()
     }
 
+    /// Stores a peer address. Returns `false` if it is already known, or if the peer already has
+    /// `MAX_REMOTE_ADDRESSES` of them.
     pub fn add_remote(&mut self, frame: AddAddressFrame) -> bool {
-        if self.remote.contains_key(&frame.seq_num()) {
+        if self.remote.contains_key(&frame.seq_num()) || self.remote.len() >= MAX_REMOTE_ADDRESSES {
             return false;
         }
         self.remote.insert(frame.seq_num(), frame);

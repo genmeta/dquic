@@ -77,3 +77,15 @@ fn removing_a_link_preserves_another_socket_with_the_same_outer_address() {
     assert_eq!(addresses.local_for_seq(second_frame.seq_num()).unwrap().link, second);
     assert_eq!(addresses.local_frames(), vec![second_frame]);
 }
+
+#[test]
+fn remote_addresses_are_bounded_until_the_peer_removes_some() {
+    let mut addresses = PunchAddresses::default();
+    let frame = |seq| AddAddressFrame::new(seq, "198.51.100.2:6000".parse().unwrap(), 0, NatType::FullCone);
+    let accepted = (0..10_000).filter(|&seq| addresses.add_remote(frame(seq))).count();
+    assert_eq!(accepted, 64);
+    assert_eq!(addresses.remote_frames().len(), 64);
+
+    assert!(addresses.remove_remote(0).is_some());
+    assert!(addresses.add_remote(frame(10_000)));
+}
