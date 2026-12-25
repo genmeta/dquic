@@ -23,6 +23,7 @@ fn local_defaults_advertise_usable_flow_control_and_idle_timeout() {
             (ParameterId::InitialMaxStreamDataBidiRemote, 1 << 20),
             (ParameterId::InitialMaxStreamDataUni, 1 << 20),
             (ParameterId::ActiveConnectionIdLimit, 10),
+            (ParameterId::ActiveCandidateLimit, 64),
         ] {
             assert!(params.contains(id), "{id:?} must be advertised");
             assert_eq!(params.get::<u64>(id), expected);
@@ -43,6 +44,7 @@ fn absent_peer_parameters_keep_protocol_defaults() {
         assert_eq!(params.get::<u64>(ParameterId::InitialMaxData), 0);
         assert_eq!(params.get::<u64>(ParameterId::InitialMaxStreamsBidi), 0);
         assert_eq!(params.get::<u64>(ParameterId::ActiveConnectionIdLimit), 2);
+        assert_eq!(params.get::<u64>(ParameterId::ActiveCandidateLimit), 2);
         assert_eq!(params.get::<Duration>(ParameterId::MaxIdleTimeout), Duration::ZERO);
     }
     check(&ClientParameters::parse_from_bytes(&[15, 0]).unwrap());
@@ -264,4 +266,12 @@ fn idle_timeout_is_symmetric_and_uses_the_minimum_nonzero_value() {
             assert_eq!(params.negotiated_max_idle_timeout(), expected);
         }
     }
+}
+
+#[test]
+fn active_candidate_limit_is_parsed_and_bounded() {
+    // ID 0x3d7e90 as a 4-byte varint, one byte of value, then initial_source_connection_id.
+    let params = ClientParameters::parse_from_bytes(&[0x80, 0x3d, 0x7e, 0x90, 1, 5, 15, 0]).unwrap();
+    assert_eq!(params.get::<u64>(ParameterId::ActiveCandidateLimit), 5);
+    assert!(ClientParameters::parse_from_bytes(&[0x80, 0x3d, 0x7e, 0x90, 1, 1, 15, 0]).is_err());
 }

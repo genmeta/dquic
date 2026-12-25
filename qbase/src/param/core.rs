@@ -214,6 +214,9 @@ pub enum ParameterId {
     /// Genemta extension parameter.
     #[param(value_type = Bytes)]
     ClientName = 0xffee,
+    /// Genmeta extension parameter: how many peer candidates this endpoint keeps.
+    #[param(value_type = VarInt, default = 2u32, bound = 2..=VARINT_MAX)]
+    ActiveCandidateLimit = 0x3d7e90,
 }
 
 impl ParameterId {
@@ -297,7 +300,7 @@ pub type ClientParameters = Parameters<Client>;
 pub type ServerParameters = Parameters<Server>;
 
 #[cfg(target_os = "espidf")]
-const DEFAULT_INITIAL_LIMITS: [(ParameterId, u32); 8] = [
+const DEFAULT_INITIAL_LIMITS: [(ParameterId, u32); 9] = [
     (ParameterId::MaxUdpPayloadSize, crate::datagram::MAX_DATAGRAM_SIZE as u32),
     (ParameterId::InitialMaxStreamsBidi, 2),
     (ParameterId::InitialMaxStreamsUni, 3),
@@ -306,9 +309,10 @@ const DEFAULT_INITIAL_LIMITS: [(ParameterId, u32); 8] = [
     (ParameterId::InitialMaxStreamDataBidiRemote, 4 * 1024),
     (ParameterId::InitialMaxStreamDataUni, 4 * 1024),
     (ParameterId::ActiveConnectionIdLimit, 2),
+    (ParameterId::ActiveCandidateLimit, 8),
 ];
 #[cfg(not(target_os = "espidf"))]
-const DEFAULT_INITIAL_LIMITS: [(ParameterId, u32); 8] = [
+const DEFAULT_INITIAL_LIMITS: [(ParameterId, u32); 9] = [
     (ParameterId::MaxUdpPayloadSize, crate::datagram::MAX_DATAGRAM_SIZE as u32),
     (ParameterId::InitialMaxStreamsBidi, 100),
     (ParameterId::InitialMaxStreamsUni, 100),
@@ -317,6 +321,7 @@ const DEFAULT_INITIAL_LIMITS: [(ParameterId, u32); 8] = [
     (ParameterId::InitialMaxStreamDataBidiRemote, 1 << 20),
     (ParameterId::InitialMaxStreamDataUni, 1 << 20),
     (ParameterId::ActiveConnectionIdLimit, 10),
+    (ParameterId::ActiveCandidateLimit, 64),
 ];
 
 impl Default for ClientParameters {
@@ -358,6 +363,7 @@ impl ServerParameters {
             ParameterId::InitialMaxStreamsUni,
             ParameterId::ActiveConnectionIdLimit,
             ParameterId::MaxDatagramFrameSize,
+            ParameterId::ActiveCandidateLimit,
         ]
         .into_iter()
         .all(|id| self.get::<VarInt>(id) <= server_params.get::<VarInt>(id))
