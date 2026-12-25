@@ -327,8 +327,8 @@ frame_packages!(
     PunchDoneFrame,
     NewConnectionIdFrame,
     RetireConnectionIdFrame,
-    AddAddressFrame,
-    RemoveAddressFrame,
+    NewCandidateFrame,
+    RetireCandidateFrame,
     PunchMeNowFrame
 );
 

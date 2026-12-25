@@ -10,7 +10,7 @@ use bytes::BytesMut;
 use dashmap::{DashMap, mapref::entry::Entry};
 use qbase::{
     frame::{
-        AddAddressFrame, PunchDoneFrame, PunchHelloFrame, PunchMeNowFrame, ReliableFrame,
+        NewCandidateFrame, PunchDoneFrame, PunchHelloFrame, PunchMeNowFrame, ReliableFrame,
         io::{ReceiveFrame, SendFrame},
     },
     net::{
@@ -88,7 +88,7 @@ where
         let (local, remotes) = {
             let mut addresses = self.0.addresses.lock().unwrap();
             let frame = addresses.add_local(link, tire, nat);
-            self.0.reliable_frames.send_frame([ReliableFrame::AddAddress(frame)]);
+            self.0.reliable_frames.send_frame([ReliableFrame::NewCandidate(frame)]);
             (addresses.local_for_seq(frame.seq_num()).unwrap(), addresses.remote_frames())
         };
         for remote in remotes {
@@ -101,7 +101,7 @@ where
             let mut addresses = self.0.addresses.lock().unwrap();
             let removed = addresses.remove_local_link(link);
             for frame in &removed {
-                self.0.reliable_frames.send_frame([ReliableFrame::RemoveAddress(*frame)]);
+                self.0.reliable_frames.send_frame([ReliableFrame::RetireCandidate(*frame)]);
             }
             removed
         };
@@ -110,7 +110,7 @@ where
         }
     }
 
-    pub fn recv_add_address(&self, frame: AddAddressFrame) {
+    pub fn recv_new_candidate(&self, frame: NewCandidateFrame) {
         let added = self.0.addresses.lock().unwrap().add_remote(frame);
         if added {
             let local = self.0.addresses.lock().unwrap().pick_local(frame);
@@ -120,13 +120,13 @@ where
         }
     }
 
-    pub fn recv_remove_address(&self, seq: u32) {
+    pub fn recv_retire_candidate(&self, seq: u32) {
         if self.0.addresses.lock().unwrap().remove_remote(seq).is_some() {
             self.cancel_transactions_using_remote(seq);
         }
     }
 
-    fn try_start_active(&self, local: LocalAddress, remote: AddAddressFrame) {
+    fn try_start_active(&self, local: LocalAddress, remote: NewCandidateFrame) {
         if local.frame.tire() != remote.tire()
             || *local.frame == *remote
             || !EndpointAddr::direct(*local.frame).can_connect_to(EndpointAddr::direct(*remote))
@@ -379,7 +379,7 @@ where
             .ok_or_else(timed_out)
     }
 
-    async fn punch_actively(&self, local: LocalAddress, remote: AddAddressFrame, tx: Arc<Transaction>) -> io::Result<()> {
+    async fn punch_actively(&self, local: LocalAddress, remote: NewCandidateFrame, tx: Arc<Transaction>) -> io::Result<()> {
         use NatType::*;
         let id = (&local.frame, &remote).punch_id();
         let local_nat = local.frame.nat_type();

@@ -312,12 +312,12 @@ pub async fn receive_1rtt_pkt_and_deliver_frames(
                         terminator.recv_conn_close_frame(frame.clone(), path.cc.pto_base(Epoch::Data));
                         return Ok(());
                     }
-                    Frame::AddAddress(frame) => paths.puncher.recv_add_address(frame),
-                    Frame::RemoveAddress(frame) => {
+                    Frame::NewCandidate(frame) => paths.puncher.recv_new_candidate(frame),
+                    Frame::RetireCandidate(frame) => {
                         // Unknown sequence numbers are ignored; do not truncate a
                         // wire VarInt into an existing 32-bit punch address ID.
                         if let Ok(seq) = u32::try_from(frame.seq_num.inner()) {
-                            paths.puncher.recv_remove_address(seq);
+                            paths.puncher.recv_retire_candidate(seq);
                         }
                     }
                     Frame::PunchMeNow(frame) => paths.puncher.recv_punch_me_now(path.pathway, frame),

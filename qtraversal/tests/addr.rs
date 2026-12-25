@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 
 use qbase::{
-    frame::AddAddressFrame,
+    frame::NewCandidateFrame,
     net::{NatType, addr::EndpointAddr, route::Link},
 };
 use qtraversal::addr::PunchAddresses;
@@ -14,13 +14,13 @@ fn default_group_prefers_nat_priority_and_falls_back_to_another_binding() {
     for (endpoint, nat) in [(restricted, NatType::RestrictedPort), (cone, NatType::FullCone)] {
         addresses.add_local(Link::new(endpoint.addr(), endpoint.addr()), 0, nat);
     }
-    let remote = AddAddressFrame::new(9, "127.0.0.1:6000".parse().unwrap(), 0, NatType::FullCone);
+    let remote = NewCandidateFrame::new(9, "127.0.0.1:6000".parse().unwrap(), 0, NatType::FullCone);
     assert_eq!(addresses.pick_local(remote).unwrap().link.dst, cone.addr());
     addresses.remove_local_link(Link::new(cone.addr(), cone.addr()));
     assert_eq!(addresses.pick_local(remote).unwrap().link.dst, restricted.addr());
-    let other_group = AddAddressFrame::new(9, *remote, 1, NatType::FullCone);
+    let other_group = NewCandidateFrame::new(9, *remote, 1, NatType::FullCone);
     assert!(addresses.pick_local(other_group).is_none());
-    let other_family = AddAddressFrame::new(9, "[::1]:6000".parse().unwrap(), 0, NatType::FullCone);
+    let other_family = NewCandidateFrame::new(9, "[::1]:6000".parse().unwrap(), 0, NatType::FullCone);
     assert!(addresses.pick_local(other_family).is_none());
 }
 
@@ -29,7 +29,7 @@ fn a_shared_address_is_not_a_punch_target_even_with_a_different_peer_sequence() 
     let mut addresses = PunchAddresses::default();
     let endpoint = EndpointAddr::direct("127.0.0.1:5000".parse().unwrap());
     addresses.add_local(Link::new(endpoint.addr(), endpoint.addr()), 0, NatType::FullCone);
-    let remote = AddAddressFrame::new(9, endpoint.addr(), 0, NatType::FullCone);
+    let remote = NewCandidateFrame::new(9, endpoint.addr(), 0, NatType::FullCone);
     assert!(addresses.pick_local(remote).is_none());
 }
 
@@ -39,7 +39,7 @@ fn local_and_remote_addresses_keep_connection_sequences() {
     let bound: SocketAddr = "127.0.0.1:5000".parse().unwrap();
     let link = Link::new(bound, "198.51.100.1:5000".parse().unwrap());
     let local = addresses.add_local(link, 7, NatType::RestrictedCone);
-    let remote = AddAddressFrame::new(9, "198.51.100.2:6000".parse().unwrap(), 7, NatType::FullCone);
+    let remote = NewCandidateFrame::new(9, "198.51.100.2:6000".parse().unwrap(), 7, NatType::FullCone);
     assert_eq!(addresses.pick_local(remote).unwrap().frame, local);
     assert!(addresses.add_remote(remote));
     assert!(!addresses.add_remote(remote));
@@ -54,12 +54,12 @@ fn loopback_and_bridge_candidates_cannot_pair_in_either_direction() {
     for (local, remote) in [(loopback, bridge), (bridge, loopback)] {
         let mut addresses = PunchAddresses::default();
         addresses.add_local(Link::new(local.addr(), local.addr()), 0, NatType::RestrictedPort);
-        let remote = AddAddressFrame::new(9, remote.addr(), 0, NatType::RestrictedPort);
+        let remote = NewCandidateFrame::new(9, remote.addr(), 0, NatType::RestrictedPort);
         assert!(addresses.pick_local(remote).is_none());
     }
     let mut addresses = PunchAddresses::default();
     addresses.add_local(Link::new(bridge.addr(), bridge.addr()), 0, NatType::RestrictedPort);
-    let public = AddAddressFrame::new(9, "8.8.8.8:6000".parse().unwrap(), 0, NatType::RestrictedPort);
+    let public = NewCandidateFrame::new(9, "8.8.8.8:6000".parse().unwrap(), 0, NatType::RestrictedPort);
     assert!(addresses.pick_local(public).is_some(), "private-to-public NAT candidates remain valid");
 }
 
@@ -81,7 +81,7 @@ fn removing_a_link_preserves_another_socket_with_the_same_outer_address() {
 #[test]
 fn remote_addresses_are_bounded_until_the_peer_removes_some() {
     let mut addresses = PunchAddresses::default();
-    let frame = |seq| AddAddressFrame::new(seq, "198.51.100.2:6000".parse().unwrap(), 0, NatType::FullCone);
+    let frame = |seq| NewCandidateFrame::new(seq, "198.51.100.2:6000".parse().unwrap(), 0, NatType::FullCone);
     let accepted = (0..10_000).filter(|&seq| addresses.add_remote(frame(seq))).count();
     assert_eq!(accepted, 64);
     assert_eq!(addresses.remote_frames().len(), 64);

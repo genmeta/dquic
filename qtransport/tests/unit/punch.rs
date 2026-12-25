@@ -6,8 +6,8 @@ use qbase::{
     Epoch,
     error::ErrorKind,
     frame::{
-        AddAddressFrame, ConnectionCloseFrame, Frame, FrameReader, HandshakeDoneFrame, PingFrame, PunchDoneFrame, PunchHelloFrame,
-        PunchMeNowFrame, RemoveAddressFrame,
+        NewCandidateFrame, ConnectionCloseFrame, Frame, FrameReader, HandshakeDoneFrame, PingFrame, PunchDoneFrame, PunchHelloFrame,
+        PunchMeNowFrame, RetireCandidateFrame,
     },
     net::{
         NatType,
@@ -429,11 +429,11 @@ async fn both_roles_dispatch_all_five_authenticated_punch_frames() {
         let encoder = encoder(sender);
         let hello = PunchHelloFrame::new(11, 22, 33);
         let packets = vec![
-            encoder.encode_probe(AddAddressFrame::new(11, "127.0.0.1:41002".parse().unwrap(), 0, NatType::FullCone)).unwrap(),
+            encoder.encode_probe(NewCandidateFrame::new(11, "127.0.0.1:41002".parse().unwrap(), 0, NatType::FullCone)).unwrap(),
             encoder.encode_probe(PunchMeNowFrame::new(11, 22, "127.0.0.1:41002".parse().unwrap(), 0, NatType::FullCone)).unwrap(),
             encoder.encode_probe(hello).unwrap(),
             encoder.encode_probe(PunchDoneFrame::new(11, 22, 33)).unwrap(),
-            encoder.encode_probe(RemoveAddressFrame { seq_num: 11u32.into() }).unwrap(),
+            encoder.encode_probe(RetireCandidateFrame { seq_num: 11u32.into() }).unwrap(),
         ];
         let link = Link::new("127.0.0.1:41001".parse().unwrap(), "127.0.0.1:41002".parse().unwrap());
         receive(receiver, packets, link.into(), link).await;

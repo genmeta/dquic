@@ -6,28 +6,28 @@ use super::{
 };
 use crate::varint::{VarInt, WriteVarInt, be_varint};
 
-/// REMOVE_ADDRESS Frame {
+/// RETIRE_CANDIDATE Frame {
 ///     Type (i) = 0x3d7e94,
 ///     Sequence Number (i),
 /// }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deref)]
-pub struct RemoveAddressFrame {
+pub struct RetireCandidateFrame {
     #[deref]
     pub seq_num: VarInt,
 }
 
-pub(crate) fn be_remove_address_frame(input: &[u8]) -> nom::IResult<&[u8], RemoveAddressFrame> {
+pub(crate) fn be_retire_candidate_frame(input: &[u8]) -> nom::IResult<&[u8], RetireCandidateFrame> {
     let (input, sequence_number) = be_varint(input)?;
-    Ok((input, RemoveAddressFrame { seq_num: sequence_number }))
+    Ok((input, RetireCandidateFrame { seq_num: sequence_number }))
 }
 
-impl GetFrameType for RemoveAddressFrame {
+impl GetFrameType for RetireCandidateFrame {
     fn frame_type(&self) -> super::FrameType {
-        super::FrameType::RemoveAddress
+        super::FrameType::RetireCandidate
     }
 }
 
-impl EncodeSize for RemoveAddressFrame {
+impl EncodeSize for RetireCandidateFrame {
     fn max_encoding_size(&self) -> usize {
         4 + 8
     }
@@ -37,8 +37,8 @@ impl EncodeSize for RemoveAddressFrame {
     }
 }
 
-impl<T: bytes::BufMut> WriteFrame<RemoveAddressFrame> for T {
-    fn put_frame(&mut self, frame: &RemoveAddressFrame) {
+impl<T: bytes::BufMut> WriteFrame<RetireCandidateFrame> for T {
+    fn put_frame(&mut self, frame: &RetireCandidateFrame) {
         self.put_frame_type(frame.frame_type());
         self.put_varint(&frame.seq_num);
     }

@@ -74,7 +74,7 @@ DQUIC_TEST_STREAMS=4 cargo test -p qconnection --test local_transfer -- --ignore
 
 `QuicEndpoint::connect(server_name)` 将名称传给 `client_growing`，查询全局 NameService 并持续消费 `lookup(server_name, "", None)` 返回的流。每条普通 DNS 记录通过 `ArcAddrBook::matches(peer_ep_addr)` 取得可连接的本地 EndpointAddr，返回 `SmallVec<[EndpointAddr; 4]>`；mDNS 的 `Source::Mdns { nic_ip }` 通过 `mdns_query(nic_ip)` 选取本地实际 socket 地址。地址簿使用 `EndpointAddr::can_connect_to` 筛选类型、地址族、可用性和回环范围；客户端发现模块直接调用 `paths.add_path`，socket 或传输失败由 Path 的发送和退休流程处理。重复 Pathway 复用已有路径。显式端口用于解析，TLS 使用去掉端口的主机名。解析失败或流结束后仍无可用路径时通知连接关闭；服务端不启动 DNS 查询。
 
-Endpoint 列表与 NAT 分类独立，outer 就绪即可用于普通通信。握手后，客户端和服务端通过 `ArcAddrBook::attach` 观察 Candidate；Puncher 按连接 scopes 过滤 Link 的 outer，生成 ADD_ADDRESS。NAT 刷新与候选撤销只更新对应完整 Link 的通告和打洞事务，不自动退休已有路径。临时打洞 socket 不加入地址簿。
+Endpoint 列表与 NAT 分类独立，outer 就绪即可用于普通通信。握手后，客户端和服务端通过 `ArcAddrBook::attach` 观察 Candidate；Puncher 按连接 scopes 过滤 Link 的 outer，生成 NEW_CANDIDATE。NAT 刷新与候选撤销只更新对应完整 Link 的通告和打洞事务，不自动退休已有路径。临时打洞 socket 不加入地址簿。
 
 网络所有者通过 `tokio::spawn(ArcAddrBook::global().clone().change_then_publish_with_scope(qdns::NameService::get(), scopes))` 启动发布观察任务并持有句柄。任务先发布当前列表，再等待变化；按 scopes 过滤后调用 `qdns::Publish::publish`，空列表也发布以撤销旧记录。每次聚合发布将完整列表并发交给快照内的所有服务，等待全部完成，任一失败返回错误；相邻两次发布串行执行，失败记录日志并继续处理后续变化，慢发布期间的变化合并为最新列表。取消任务即停止观察及待完成的发布。域名与后端配置由 Publish 实现持有，trait 不再接收域名参数；watch 借用不会跨 publish 的 await。所有后端应在创建快照前注册。
 
@@ -151,7 +151,7 @@ Initial、Handshake、1-RTT 各自持有 typed receiver 并独立等待该空间
 
 ### Puncher 接线
 
-客户端和服务端创建 `Paths` 时就创建并持有 `ArcPuncher`，复用连接的可靠帧队列。`ProbeEncoder` 持有共享 Spaces 和握手 CID 句柄，在实际编码时查找 Data space，复用其 1-RTT 密钥和包号。地址观察仍在握手确认后启动；关闭时取消 Puncher 事务并释放临时 socket。1-RTT 接收流程解密认证后，将 `ADD_ADDRESS`、`REMOVE_ADDRESS`、`PUNCH_ME_NOW`、`PUNCH_HELLO`、`PUNCH_DONE` 交给该 Puncher；后两者保留收到数据报时的实际 `Link`，不从广告地址重建 UDP 地址。
+客户端和服务端创建 `Paths` 时就创建并持有 `ArcPuncher`，复用连接的可靠帧队列。`ProbeEncoder` 持有共享 Spaces 和握手 CID 句柄，在实际编码时查找 Data space，复用其 1-RTT 密钥和包号。地址观察仍在握手确认后启动；关闭时取消 Puncher 事务并释放临时 socket。1-RTT 接收流程解密认证后，将 `NEW_CANDIDATE`、`RETIRE_CANDIDATE`、`PUNCH_ME_NOW`、`PUNCH_HELLO`、`PUNCH_DONE` 交给该 Puncher；后两者保留收到数据报时的实际 `Link`，不从广告地址重建 UDP 地址。
 
 Puncher 不接收 STUN server 参数。应用在创建常驻 socket 前调用 `Dock::bootstrap4(nodes)`、`bootstrap6(nodes)`，对应地址族的节点供自动映射探测和 NAT 分类使用。`StunProtocol::global()` 不做 DNS 查询，`stun_servers4(&self)`、`stun_servers6(&self)` 分别返回 Arc<[SocketAddrV4]>、Arc<[SocketAddrV6]> 快照，未配置时为空数组；DNS 和接口发现由外部负责。动态打洞创建临时 socket 后，从同一 STUN 实例取得对应地址族数组的首个节点并主动探测其映射。打洞本地端口统一传 0，由系统分配。
 

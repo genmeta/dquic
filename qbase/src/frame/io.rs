@@ -1,12 +1,12 @@
 use bytes::Bytes;
 
 use super::{
-    ack::ack_frame_with_ecn, add_address::be_add_address_frame, connection_close::connection_close_frame_at_layer, crypto::be_crypto_frame,
+    ack::ack_frame_with_ecn, new_candidate::be_new_candidate_frame, connection_close::connection_close_frame_at_layer, crypto::be_crypto_frame,
     data_blocked::be_data_blocked_frame, datagram::datagram_frame_with_flag, max_data::be_max_data_frame,
     max_stream_data::be_max_stream_data_frame, max_streams::max_streams_frame_with_dir, new_connection_id::be_new_connection_id_frame,
     new_token::be_new_token_frame, path_challenge::be_path_challenge_frame, path_response::be_path_response_frame,
     punch_done::be_punch_done_frame, punch_hello::be_punch_hello_frame, punch_me_now::be_punch_me_now_frame,
-    remove_address::be_remove_address_frame, reset_stream::be_reset_stream_frame, retire_connection_id::be_retire_connection_id_frame,
+    retire_candidate::be_retire_candidate_frame, reset_stream::be_reset_stream_frame, retire_connection_id::be_retire_connection_id_frame,
     stop_sending::be_stop_sending_frame, stream::stream_frame_with_flag, stream_data_blocked::be_stream_data_blocked_frame,
     streams_blocked::streams_blocked_frame_with_dir, *,
 };
@@ -80,8 +80,8 @@ fn complete_frame(frame_type: FrameType, raw: Bytes, ack_delay_exponent: u32) ->
                 }
             }
         }
-        FrameType::AddAddress(family) => map(be_add_address_frame(family), Frame::AddAddress).parse(input),
-        FrameType::RemoveAddress => map(be_remove_address_frame, Frame::RemoveAddress).parse(input),
+        FrameType::NewCandidate(family) => map(be_new_candidate_frame(family), Frame::NewCandidate).parse(input),
+        FrameType::RetireCandidate => map(be_retire_candidate_frame, Frame::RetireCandidate).parse(input),
         FrameType::PunchMeNow(family) => map(be_punch_me_now_frame(family), Frame::PunchMeNow).parse(input),
         FrameType::PunchHello => map(be_punch_hello_frame, Frame::PunchHello).parse(input),
         FrameType::PunchDone => map(be_punch_done_frame, Frame::PunchDone).parse(input),
@@ -134,8 +134,8 @@ where
             Frame::Ack(f) => put(&mut buf, f),
             Frame::Close(f) => put(&mut buf, f),
             Frame::NewToken(f) => put(&mut buf, f),
-            Frame::AddAddress(f) => put(&mut buf, f),
-            Frame::RemoveAddress(f) => put(&mut buf, f),
+            Frame::NewCandidate(f) => put(&mut buf, f),
+            Frame::RetireCandidate(f) => put(&mut buf, f),
             Frame::PunchMeNow(f) => put(&mut buf, f),
             Frame::PunchHello(f) => put(&mut buf, f),
             Frame::PunchDone(f) => put(&mut buf, f),

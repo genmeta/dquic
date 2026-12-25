@@ -9,7 +9,7 @@ use std::{
 
 use bytes::BytesMut;
 use qbase::{
-    frame::{AddAddressFrame, Frame, PunchMeNowFrame, ReliableFrame, io::SendFrame},
+    frame::{NewCandidateFrame, Frame, PunchMeNowFrame, ReliableFrame, io::SendFrame},
     net::{
         NatType,
         addr::EndpointAddr,
@@ -49,7 +49,7 @@ struct Peer {
     puncher: TestPuncher,
     encoder: Encoder,
     request_tasks: Arc<Mutex<Vec<Id>>>,
-    address: AddAddressFrame,
+    address: NewCandidateFrame,
     nat: NatType,
     outer: SocketAddr,
 }
@@ -70,7 +70,7 @@ impl Peer {
         let request_tasks = Arc::new(Mutex::new(Vec::new()));
         let puncher = TestPuncher::new(Broker(sender, request_tasks.clone()), encoder.clone());
         puncher.on_local_added(Link::new(bound, outer), 0, nat);
-        let ReliableFrame::AddAddress(address) = receiver.recv().await.unwrap() else {
+        let ReliableFrame::NewCandidate(address) = receiver.recv().await.unwrap() else {
             panic!("first broker frame must advertise the endpoint");
         };
         (Self { socket, puncher, encoder, request_tasks, address, nat, outer }, receiver)
@@ -138,12 +138,12 @@ impl Harness {
     async fn start(&mut self, start: Start) {
         let [a, b] = &self.peers;
         match start {
-            Start::A => a.puncher.recv_add_address(b.address),
-            Start::B => b.puncher.recv_add_address(a.address),
+            Start::A => a.puncher.recv_new_candidate(b.address),
+            Start::B => b.puncher.recv_new_candidate(a.address),
             Start::Both { a_larger } => {
                 assert_eq!(a.outer > b.outer, a_larger, "network layout must match arbitration case");
-                a.puncher.recv_add_address(b.address);
-                b.puncher.recv_add_address(a.address);
+                a.puncher.recv_new_candidate(b.address);
+                b.puncher.recv_new_candidate(a.address);
                 // Hold reliable requests until BOTH active strategies send NOW.
                 // UDP probes may queue meanwhile, but none are delivered to a
                 // transaction before this explicit simultaneous-active barrier.
@@ -229,8 +229,8 @@ async fn run(a: NatType, b: NatType, start: Start, blocked: bool) {
     if unsupported {
         // Give both public entry points the unsupported pair. Neither strategy
         // may send NOW or HELLO, and completion must still suppress replay.
-        test.peers[0].puncher.recv_add_address(test.peers[1].address);
-        test.peers[1].puncher.recv_add_address(test.peers[0].address);
+        test.peers[0].puncher.recv_new_candidate(test.peers[1].address);
+        test.peers[1].puncher.recv_new_candidate(test.peers[0].address);
     } else {
         test.start(start).await;
     }

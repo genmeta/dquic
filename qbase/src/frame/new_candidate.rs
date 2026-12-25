@@ -11,7 +11,7 @@ use crate::{
     varint::{VarInt, WriteVarInt, be_varint},
 };
 
-// ADD_ADDRESS Frame {
+// NEW_CANDIDATE Frame {
 //     Type (i) = 0x3d7e90..0x3d7e91,
 //     Sequence Number (i),
 //     [ IPv4 (32) ],
@@ -21,7 +21,7 @@ use crate::{
 //     NAT Type (i),
 // }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deref)]
-pub struct AddAddressFrame {
+pub struct NewCandidateFrame {
     #[deref]
     address: SocketAddr,
     seq_num: VarInt,
@@ -29,7 +29,7 @@ pub struct AddAddressFrame {
     nat_type: NatType,
 }
 
-pub(crate) fn be_add_address_frame(family: Family) -> impl Fn(&[u8]) -> nom::IResult<&[u8], AddAddressFrame> {
+pub(crate) fn be_new_candidate_frame(family: Family) -> impl Fn(&[u8]) -> nom::IResult<&[u8], NewCandidateFrame> {
     move |input| {
         let (remain, seq_num) = be_varint(input)?;
         let (remain, addr) = be_socket_addr(remain, family)?;
@@ -37,17 +37,17 @@ pub(crate) fn be_add_address_frame(family: Family) -> impl Fn(&[u8]) -> nom::IRe
         let (remain, nat_type) = be_varint(remain)?;
         let nat_type =
             NatType::try_from(nat_type).map_err(|_| nom::Err::Error(nom::error::Error::new(remain, nom::error::ErrorKind::Verify)))?;
-        Ok((remain, AddAddressFrame { seq_num, address: addr, tire, nat_type }))
+        Ok((remain, NewCandidateFrame { seq_num, address: addr, tire, nat_type }))
     }
 }
 
-impl GetFrameType for AddAddressFrame {
+impl GetFrameType for NewCandidateFrame {
     fn frame_type(&self) -> super::FrameType {
-        super::FrameType::AddAddress(self.address.family())
+        super::FrameType::NewCandidate(self.address.family())
     }
 }
 
-impl EncodeSize for AddAddressFrame {
+impl EncodeSize for NewCandidateFrame {
     fn max_encoding_size(&self) -> usize {
         4 // frame type
             + 8 // seq_num
@@ -70,7 +70,7 @@ impl EncodeSize for AddAddressFrame {
     }
 }
 
-impl AddAddressFrame {
+impl NewCandidateFrame {
     pub fn new(seq_num: u32, address: SocketAddr, tire: u32, nat_type: NatType) -> Self {
         Self { seq_num: VarInt::from_u32(seq_num), address, tire: VarInt::from_u32(tire), nat_type }
     }
@@ -88,8 +88,8 @@ impl AddAddressFrame {
     }
 }
 
-impl<T: bytes::BufMut> WriteFrame<AddAddressFrame> for T {
-    fn put_frame(&mut self, frame: &AddAddressFrame) {
+impl<T: bytes::BufMut> WriteFrame<NewCandidateFrame> for T {
+    fn put_frame(&mut self, frame: &NewCandidateFrame) {
         self.put_frame_type(frame.frame_type());
         self.put_varint(&frame.seq_num);
         self.put_socket_addr(&frame.address);

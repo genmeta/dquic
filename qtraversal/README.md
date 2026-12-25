@@ -53,7 +53,7 @@ scopes. Endpoint publication and candidate observation are independent.
   the reliable frame sender and packet encoder.
 
 Punch addresses retain their Link: `link.src` finds the actual socket in Dock,
-while `link.dst` is advertised in ADD_ADDRESS. Temporary probes use the actual
+while `link.dst` is advertised in NEW_CANDIDATE. Temporary probes use the actual
 bound IP with a new port and never register candidates in ArcAddrBook.
 Remote agents come from the application's earlier `Dock::bootstrap4(nodes)` / `bootstrap6(nodes)` calls.
 The iterators yield `SocketAddrV4` and `SocketAddrV6` respectively; each call stores all nodes in order for that family.

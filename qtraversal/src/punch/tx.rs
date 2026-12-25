@@ -1,7 +1,7 @@
 use std::fmt;
 
 use qbase::{
-    frame::{AddAddressFrame, PunchDoneFrame, PunchHelloFrame, PunchMeNowFrame, io::ReceiveFrame},
+    frame::{NewCandidateFrame, PunchDoneFrame, PunchHelloFrame, PunchMeNowFrame, io::ReceiveFrame},
     net::route::Link,
 };
 use tokio::sync::SetOnce;
@@ -50,7 +50,7 @@ impl AsPunchId for PunchMeNowFrame {
     }
 }
 
-impl AsPunchId for (&AddAddressFrame, &AddAddressFrame) {
+impl AsPunchId for (&NewCandidateFrame, &NewCandidateFrame) {
     fn punch_id(&self) -> PunchId {
         PunchId::new(self.0.seq_num(), self.1.seq_num())
     }
