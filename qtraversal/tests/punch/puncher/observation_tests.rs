@@ -9,7 +9,7 @@ use std::{
 
 use bytes::BytesMut;
 use qbase::{
-    frame::{AddAddressFrame, Frame, PunchDoneFrame, PunchHelloFrame, PunchMeNowFrame, ReliableFrame, io::SendFrame},
+    frame::{NewCandidateFrame, Frame, PunchDoneFrame, PunchHelloFrame, PunchMeNowFrame, ReliableFrame, io::SendFrame},
     net::{
         NatType,
         addr::EndpointAddr,
@@ -37,14 +37,14 @@ impl Frames {
     }
 
     // Reconstruct what a peer has been told from the public reliable queue.
-    fn advertised(&self) -> Vec<AddAddressFrame> {
+    fn advertised(&self) -> Vec<NewCandidateFrame> {
         let mut addresses = HashMap::new();
         for frame in self.snapshot() {
             match frame {
-                ReliableFrame::AddAddress(frame) => {
+                ReliableFrame::NewCandidate(frame) => {
                     addresses.insert(frame.seq_num(), frame);
                 }
-                ReliableFrame::RemoveAddress(frame) => {
+                ReliableFrame::RetireCandidate(frame) => {
                     addresses.remove(&(frame.seq_num.inner() as u32));
                 }
                 _ => {}
@@ -142,7 +142,7 @@ async fn replay_advertises_explicit_candidates_and_refreshes_each_link() {
     let puncher = ArcPuncher::new(frames.clone(), Encoder);
     let (close, closed) = oneshot::channel::<()>();
     let task = puncher.observe_candidates(attach(&book), Scopes::ALL, closed);
-    assert!(matches!(frames.snapshot().as_slice(), [ReliableFrame::AddAddress(frame)]
+    assert!(matches!(frames.snapshot().as_slice(), [ReliableFrame::NewCandidate(frame)]
         if **frame == inner.addr() && frame.nat_type() == NatType::FullCone && frame.tire() == 0));
     for endpoint in [outer, alias] {
         let link = Link::new(binding.bound(), endpoint.addr());
@@ -192,7 +192,7 @@ async fn endpoint_withdrawal_is_independent_and_socket_withdrawal_removes_all_li
     book.del_candidate(Link::new(binding.bound(), alias.addr()));
     book.add_candidate(Link::new(binding.bound(), replacement.addr()), NatType::RestrictedCone);
     let recorded = frames.wait_for(6).await;
-    assert!(matches!(&recorded[4..], [ReliableFrame::RemoveAddress(_), ReliableFrame::AddAddress(frame)]
+    assert!(matches!(&recorded[4..], [ReliableFrame::RetireCandidate(_), ReliableFrame::NewCandidate(frame)]
         if **frame == replacement.addr() && frame.nat_type() == NatType::RestrictedCone));
     book.del_sock_addr(binding.bound());
     frames.wait_for(8).await;
@@ -202,7 +202,7 @@ async fn endpoint_withdrawal_is_independent_and_socket_withdrawal_removes_all_li
     assert_eq!(frames.snapshot().len(), 8, "reusing a socket does not inherit old candidates");
     book.add_candidate(Link::new(binding.bound(), outer.addr()), NatType::FullCone);
     let recorded = frames.wait_for(9).await;
-    assert!(matches!(recorded.last(), Some(ReliableFrame::AddAddress(frame)) if frame.nat_type() == NatType::FullCone));
+    assert!(matches!(recorded.last(), Some(ReliableFrame::NewCandidate(frame)) if frame.nat_type() == NatType::FullCone));
     close.send(()).unwrap();
     task.await.unwrap();
 }
@@ -335,7 +335,7 @@ async fn nat_refresh_stops_old_probes_and_allows_new_address_transactions() {
 
     book.add_candidate(Link::new(binding.bound(), outer.addr()), NatType::Dynamic);
     let recorded = frames.wait_for(3).await;
-    let [ReliableFrame::RemoveAddress(removed), ReliableFrame::AddAddress(added)] = &recorded[1..] else {
+    let [ReliableFrame::RetireCandidate(removed), ReliableFrame::NewCandidate(added)] = &recorded[1..] else {
         panic!("NAT refresh withdraws the old address and advertises its replacement");
     };
     assert_eq!(removed.seq_num.inner(), u64::from(old_seq));

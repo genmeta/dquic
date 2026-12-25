@@ -1,7 +1,7 @@
 # 中转握手、公网直连和内网直连
 
 两个独立程序：`traversal-server` 提供 echo 服务，`traversal-client` 每两秒发一句问候。
-初始连接只使用中转端点。握手后，连接通过 `ADD_ADDRESS` / `PUNCH_ME_NOW` 等帧交换地址、
+初始连接只使用中转端点。握手后，连接通过 `NEW_CANDIDATE` / `PUNCH_ME_NOW` 等帧交换地址、
 执行打洞并验证公网和内网直连路径。
 
 ## 运行

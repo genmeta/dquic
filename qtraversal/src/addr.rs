@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use qbase::{
-    frame::{AddAddressFrame, RemoveAddressFrame},
+    frame::{NewCandidateFrame, RetireCandidateFrame},
     net::{NatType, addr::EndpointAddr, route::Link},
 };
 
@@ -10,40 +10,40 @@ use qbase::{
 #[derive(Clone)]
 pub struct LocalAddress {
     pub link: Link,
-    pub frame: AddAddressFrame,
+    pub frame: NewCandidateFrame,
 }
 
 /// Most peer addresses kept per connection; the peer chooses how many it advertises.
 const MAX_REMOTE_ADDRESSES: usize = 64;
 
-/// Only the per-connection ADD_ADDRESS state. Local endpoint publication belongs to qprotocol.
+/// Only the per-connection NEW_CANDIDATE state. Local endpoint publication belongs to qprotocol.
 #[derive(Default)]
 pub struct PunchAddresses {
     local: HashMap<u32, LocalAddress>,
-    remote: HashMap<u32, AddAddressFrame>,
+    remote: HashMap<u32, NewCandidateFrame>,
     next_local_seq: u32,
 }
 
 impl PunchAddresses {
-    pub fn add_local(&mut self, link: Link, tire: u32, nat: NatType) -> AddAddressFrame {
+    pub fn add_local(&mut self, link: Link, tire: u32, nat: NatType) -> NewCandidateFrame {
         let seq = self.next_local_seq;
         self.next_local_seq += 1;
-        let frame = AddAddressFrame::new(seq, link.dst, tire, nat);
+        let frame = NewCandidateFrame::new(seq, link.dst, tire, nat);
         self.local.insert(seq, LocalAddress { link, frame });
         frame
     }
 
-    pub fn remove_local_link(&mut self, link: Link) -> Vec<RemoveAddressFrame> {
+    pub fn remove_local_link(&mut self, link: Link) -> Vec<RetireCandidateFrame> {
         let seqs = self.local.iter().filter_map(|(&seq, local)| (local.link == link).then_some(seq)).collect::<Vec<_>>();
         for seq in &seqs {
             self.local.remove(seq);
         }
-        seqs.into_iter().map(|seq| RemoveAddressFrame { seq_num: seq.into() }).collect()
+        seqs.into_iter().map(|seq| RetireCandidateFrame { seq_num: seq.into() }).collect()
     }
 
     /// Stores a peer address. Returns `false` if it is already known, or if the peer already has
     /// `MAX_REMOTE_ADDRESSES` of them.
-    pub fn add_remote(&mut self, frame: AddAddressFrame) -> bool {
+    pub fn add_remote(&mut self, frame: NewCandidateFrame) -> bool {
         if self.remote.contains_key(&frame.seq_num()) || self.remote.len() >= MAX_REMOTE_ADDRESSES {
             return false;
         }
@@ -51,7 +51,7 @@ impl PunchAddresses {
         true
     }
 
-    pub fn remove_remote(&mut self, seq: u32) -> Option<AddAddressFrame> {
+    pub fn remove_remote(&mut self, seq: u32) -> Option<NewCandidateFrame> {
         self.remote.remove(&seq)
     }
 
@@ -59,15 +59,15 @@ impl PunchAddresses {
         self.local.get(&seq).cloned()
     }
 
-    pub fn remote_frames(&self) -> Vec<AddAddressFrame> {
+    pub fn remote_frames(&self) -> Vec<NewCandidateFrame> {
         self.remote.values().copied().collect()
     }
 
-    pub fn local_frames(&self) -> Vec<AddAddressFrame> {
+    pub fn local_frames(&self) -> Vec<NewCandidateFrame> {
         self.local.values().map(|address| address.frame).collect()
     }
 
-    pub fn pick_local(&self, remote: AddAddressFrame) -> Option<LocalAddress> {
+    pub fn pick_local(&self, remote: NewCandidateFrame) -> Option<LocalAddress> {
         const PRIORITY: [NatType; 5] =
             [NatType::FullCone, NatType::RestrictedCone, NatType::RestrictedPort, NatType::Dynamic, NatType::Symmetric];
         self.local

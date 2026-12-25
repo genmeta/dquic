@@ -8,7 +8,7 @@ use std::{
 
 use bytes::BytesMut;
 use qbase::{
-    frame::{AddAddressFrame, Frame, PunchDoneFrame, PunchHelloFrame, PunchMeNowFrame, ReliableFrame, io::SendFrame},
+    frame::{NewCandidateFrame, Frame, PunchDoneFrame, PunchHelloFrame, PunchMeNowFrame, ReliableFrame, io::SendFrame},
     net::{
         NatType,
         route::{Link, Pathway},
@@ -133,14 +133,14 @@ async fn simultaneous_active_peers_agree_on_roles_in_both_delivery_orders() {
             for (puncher, bound, nat) in [(&low, lower, low_nat), (&high, higher, high_nat)] {
                 puncher.on_local_added(Link::new(bound, bound), 0, nat);
             }
-            let ReliableFrame::AddAddress(low_address) = low_received.recv().await.unwrap().0 else {
-                panic!("expected ADD_ADDRESS");
+            let ReliableFrame::NewCandidate(low_address) = low_received.recv().await.unwrap().0 else {
+                panic!("expected NEW_CANDIDATE");
             };
-            let ReliableFrame::AddAddress(high_address) = high_received.recv().await.unwrap().0 else {
-                panic!("expected ADD_ADDRESS");
+            let ReliableFrame::NewCandidate(high_address) = high_received.recv().await.unwrap().0 else {
+                panic!("expected NEW_CANDIDATE");
             };
-            low.recv_add_address(high_address);
-            high.recv_add_address(low_address);
+            low.recv_new_candidate(high_address);
+            high.recv_new_candidate(low_address);
 
             // Observe the calling task at the public SendFrame / encoder boundaries.
             // The smaller peer must switch owners; the larger must keep its owner.
@@ -247,12 +247,12 @@ async fn stale_active_completion_preserves_passive_transaction_and_done_delivery
     let encoder = Encoder::default();
     let puncher = ArcPuncher::new(CallbackFrames { frames: Frames(sender), on_done: on_done.clone() }, encoder.clone());
     puncher.on_local_added(Link::new(local, local), 0, NatType::FullCone);
-    let ReliableFrame::AddAddress(address) = received.recv().await.unwrap().0 else {
-        panic!("expected ADD_ADDRESS");
+    let ReliableFrame::NewCandidate(address) = received.recv().await.unwrap().0 else {
+        panic!("expected NEW_CANDIDATE");
     };
     let local_seq = address.seq_num();
     let remote_seq = 7;
-    puncher.recv_add_address(AddAddressFrame::new(remote_seq, remote, 0, NatType::RestrictedPort));
+    puncher.recv_new_candidate(NewCandidateFrame::new(remote_seq, remote, 0, NatType::RestrictedPort));
     let (_, active) = next_now(&mut received).await;
     encoder.wait_for_hello(|task| task == active).await;
 

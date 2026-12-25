@@ -1,7 +1,7 @@
 #[path = "frame/ack.rs"]
 mod ack;
-#[path = "frame/add_address.rs"]
-mod add_address;
+#[path = "frame/new_candidate.rs"]
+mod new_candidate;
 #[path = "frame/connection_close.rs"]
 mod connection_close;
 #[path = "frame/crypto.rs"]
@@ -34,8 +34,8 @@ mod path_response;
 mod ping;
 #[path = "frame/punch_me_now.rs"]
 mod punch_me_now;
-#[path = "frame/remove_address.rs"]
-mod remove_address;
+#[path = "frame/retire_candidate.rs"]
+mod retire_candidate;
 #[path = "frame/reset_stream.rs"]
 mod reset_stream;
 #[path = "frame/retire_connection_id.rs"]
@@ -132,28 +132,28 @@ fn test_invalid_frame_type() {
 }
 
 #[test]
-fn test_frame_reader_parses_add_address_frame() {
+fn test_frame_reader_parses_new_candidate_frame() {
     use qbase::frame::io::WriteFrame;
 
-    let add_address = AddAddressFrame::new(1, "127.0.0.1:4433".parse::<SocketAddr>().unwrap(), 2, qbase::net::NatType::RestrictedPort);
-    let expected = add_address;
+    let new_candidate = NewCandidateFrame::new(1, "127.0.0.1:4433".parse::<SocketAddr>().unwrap(), 2, qbase::net::NatType::RestrictedPort);
+    let expected = new_candidate;
     let mut buf = bytes::BytesMut::new();
-    buf.put_frame(&ReliableFrame::AddAddress(add_address));
+    buf.put_frame(&ReliableFrame::NewCandidate(new_candidate));
 
     let mut reader = FrameReader::new(buf.freeze(), Type::Short(OneRtt(0.into())), 3);
     let (frame, frame_type) = reader.next().unwrap().unwrap();
 
-    assert_eq!(frame_type, FrameType::AddAddress(Family::V4));
-    assert_eq!(frame, Frame::AddAddress(expected));
+    assert_eq!(frame_type, FrameType::NewCandidate(Family::V4));
+    assert_eq!(frame, Frame::NewCandidate(expected));
     assert!(reader.next().is_none());
 }
 
 #[test]
-fn test_frame_reader_rejects_add_address_frame_in_non_data_packets() {
+fn test_frame_reader_rejects_new_candidate_frame_in_non_data_packets() {
     use qbase::frame::io::WriteFrame;
 
     let mut buf = bytes::BytesMut::new();
-    buf.put_frame(&ReliableFrame::AddAddress(AddAddressFrame::new(
+    buf.put_frame(&ReliableFrame::NewCandidate(NewCandidateFrame::new(
         7,
         "127.0.0.1:8443".parse::<SocketAddr>().unwrap(),
         4,
@@ -162,7 +162,7 @@ fn test_frame_reader_rejects_add_address_frame_in_non_data_packets() {
 
     for packet_type in [Type::Long(V1(Ver1::INITIAL)), Type::Long(V1(Ver1::HANDSHAKE))] {
         let mut reader = FrameReader::new(buf.clone().freeze(), packet_type, 3);
-        assert_eq!(reader.next().unwrap().unwrap_err(), Error::WrongType(FrameType::AddAddress(Family::V4), packet_type));
+        assert_eq!(reader.next().unwrap().unwrap_err(), Error::WrongType(FrameType::NewCandidate(Family::V4), packet_type));
     }
 }
 
