@@ -8,7 +8,7 @@ use std::{
 
 use bytes::BytesMut;
 use qbase::{
-    frame::{NewCandidateFrame, Frame, PunchDoneFrame, PunchHelloFrame, PunchMeNowFrame, ReliableFrame, io::SendFrame},
+    frame::{Frame, NewCandidateFrame, PunchDoneFrame, PunchHelloFrame, PunchMeNowFrame, ReliableFrame, io::SendFrame},
     net::{
         NatType,
         route::{Link, Pathway},
@@ -139,8 +139,8 @@ async fn simultaneous_active_peers_agree_on_roles_in_both_delivery_orders() {
             let ReliableFrame::NewCandidate(high_address) = high_received.recv().await.unwrap().0 else {
                 panic!("expected NEW_CANDIDATE");
             };
-            low.recv_new_candidate(high_address);
-            high.recv_new_candidate(low_address);
+            low.recv_new_candidate(high_address).unwrap();
+            high.recv_new_candidate(low_address).unwrap();
 
             // Observe the calling task at the public SendFrame / encoder boundaries.
             // The smaller peer must switch owners; the larger must keep its owner.
@@ -252,7 +252,9 @@ async fn stale_active_completion_preserves_passive_transaction_and_done_delivery
     };
     let local_seq = address.seq_num();
     let remote_seq = 7;
-    puncher.recv_new_candidate(NewCandidateFrame::new(remote_seq, remote, 0, NatType::RestrictedPort));
+    puncher
+        .recv_new_candidate(NewCandidateFrame::new(remote_seq, remote, 0, NatType::RestrictedPort).with_retire_prior_to(remote_seq))
+        .unwrap();
     let (_, active) = next_now(&mut received).await;
     encoder.wait_for_hello(|task| task == active).await;
 

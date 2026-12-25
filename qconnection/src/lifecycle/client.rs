@@ -109,6 +109,10 @@ pub async fn client_growing(
             ));
             progress.install_data(data_space.clone());
             let puncher = paths.puncher.clone();
+            puncher.set_candidate_limits(
+                parameters.local(ParameterId::ActiveCandidateLimit),
+                parameters.remote(ParameterId::ActiveCandidateLimit),
+            );
 
             let hs_done = ArcHandshakeDone::new_client();
             tokio::spawn(receive_1rtt_pkt_and_deliver_frames(

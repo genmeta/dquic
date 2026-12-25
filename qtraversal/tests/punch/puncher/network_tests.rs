@@ -9,7 +9,7 @@ use std::{
 
 use bytes::BytesMut;
 use qbase::{
-    frame::{NewCandidateFrame, Frame, PunchMeNowFrame, ReliableFrame, io::SendFrame},
+    frame::{Frame, NewCandidateFrame, PunchMeNowFrame, ReliableFrame, io::SendFrame},
     net::{
         NatType,
         addr::EndpointAddr,
@@ -138,12 +138,12 @@ impl Harness {
     async fn start(&mut self, start: Start) {
         let [a, b] = &self.peers;
         match start {
-            Start::A => a.puncher.recv_new_candidate(b.address),
-            Start::B => b.puncher.recv_new_candidate(a.address),
+            Start::A => a.puncher.recv_new_candidate(b.address).unwrap(),
+            Start::B => b.puncher.recv_new_candidate(a.address).unwrap(),
             Start::Both { a_larger } => {
                 assert_eq!(a.outer > b.outer, a_larger, "network layout must match arbitration case");
-                a.puncher.recv_new_candidate(b.address);
-                b.puncher.recv_new_candidate(a.address);
+                a.puncher.recv_new_candidate(b.address).unwrap();
+                b.puncher.recv_new_candidate(a.address).unwrap();
                 // Hold reliable requests until BOTH active strategies send NOW.
                 // UDP probes may queue meanwhile, but none are delivered to a
                 // transaction before this explicit simultaneous-active barrier.
@@ -229,8 +229,8 @@ async fn run(a: NatType, b: NatType, start: Start, blocked: bool) {
     if unsupported {
         // Give both public entry points the unsupported pair. Neither strategy
         // may send NOW or HELLO, and completion must still suppress replay.
-        test.peers[0].puncher.recv_new_candidate(test.peers[1].address);
-        test.peers[1].puncher.recv_new_candidate(test.peers[0].address);
+        test.peers[0].puncher.recv_new_candidate(test.peers[1].address).unwrap();
+        test.peers[1].puncher.recv_new_candidate(test.peers[0].address).unwrap();
     } else {
         test.start(start).await;
     }

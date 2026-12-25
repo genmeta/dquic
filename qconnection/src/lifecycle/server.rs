@@ -111,6 +111,10 @@ pub async fn server_growing(initial_space: Arc<InitialSpace>, rcvd_pkt: RcvdPack
                 paths.mpbuf_states.clone(),
             ));
             let puncher = paths.puncher.clone();
+            puncher.set_candidate_limits(
+                parameters.local(ParameterId::ActiveCandidateLimit),
+                parameters.remote(ParameterId::ActiveCandidateLimit),
+            );
 
             for space in [&initial_space.space, &hs_space.0] {
                 let flight = tls_ctx.read_msg_at(space.epoch).await?;

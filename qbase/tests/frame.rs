@@ -1,7 +1,5 @@
 #[path = "frame/ack.rs"]
 mod ack;
-#[path = "frame/new_candidate.rs"]
-mod new_candidate;
 #[path = "frame/connection_close.rs"]
 mod connection_close;
 #[path = "frame/crypto.rs"]
@@ -20,6 +18,8 @@ mod max_data;
 mod max_stream_data;
 #[path = "frame/max_streams.rs"]
 mod max_streams;
+#[path = "frame/new_candidate.rs"]
+mod new_candidate;
 #[path = "frame/new_connection_id.rs"]
 mod new_connection_id;
 #[path = "frame/new_token.rs"]
@@ -34,10 +34,10 @@ mod path_response;
 mod ping;
 #[path = "frame/punch_me_now.rs"]
 mod punch_me_now;
-#[path = "frame/retire_candidate.rs"]
-mod retire_candidate;
 #[path = "frame/reset_stream.rs"]
 mod reset_stream;
+#[path = "frame/retire_candidate.rs"]
+mod retire_candidate;
 #[path = "frame/retire_connection_id.rs"]
 mod retire_connection_id;
 #[path = "frame/stop_sending.rs"]

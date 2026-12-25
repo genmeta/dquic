@@ -66,7 +66,9 @@ async fn adding_another_default_group_binding_probes_that_specific_socket() {
     let peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let puncher = ArcPuncher::new(RecordedFrames::default(), support::Encoder::default());
     puncher.on_local_added(Link::new(first_addr, first_addr), 0, NatType::FullCone);
-    puncher.recv_new_candidate(NewCandidateFrame::new(9, peer.local_addr().unwrap(), 0, NatType::FullCone));
+    puncher
+        .recv_new_candidate(NewCandidateFrame::new(9, peer.local_addr().unwrap(), 0, NatType::FullCone).with_retire_prior_to(9))
+        .unwrap();
     puncher.on_local_added(Link::new(second_addr, second_addr), 0, NatType::FullCone);
     let mut received = std::collections::HashSet::new();
     tokio::time::timeout(Duration::from_secs(2), async {
