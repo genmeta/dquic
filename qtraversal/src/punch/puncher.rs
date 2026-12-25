@@ -9,6 +9,7 @@ use std::{
 use bytes::BytesMut;
 use dashmap::{DashMap, mapref::entry::Entry};
 use qbase::{
+    error::QuicError,
     frame::{
         NewCandidateFrame, PunchDoneFrame, PunchHelloFrame, PunchMeNowFrame, ReliableFrame,
         io::{ReceiveFrame, SendFrame},
@@ -84,13 +85,21 @@ where
         }))
     }
 
+    /// Apply the `active_candidate_limit` of both endpoints, before candidates are exchanged.
+    pub fn set_candidate_limits(&self, local_limit: u64, remote_limit: u64) {
+        self.0.addresses.lock().unwrap().set_limits(local_limit, remote_limit);
+    }
+
     pub fn on_local_added(&self, link: Link, tire: u32, nat: NatType) {
-        let (local, remotes) = {
+        let (local, remotes, retired) = {
             let mut addresses = self.0.addresses.lock().unwrap();
-            let frame = addresses.add_local(link, tire, nat);
+            let (frame, retired) = addresses.add_local(link, tire, nat);
             self.0.reliable_frames.send_frame([ReliableFrame::NewCandidate(frame)]);
-            (addresses.local_for_seq(frame.seq_num()).unwrap(), addresses.remote_frames())
+            (addresses.local_for_seq(frame.seq_num()).unwrap(), addresses.remote_frames(), retired)
         };
+        for seq in retired {
+            self.cancel_transactions_using_local(seq);
+        }
         for remote in remotes {
             self.try_start_active(local.clone(), remote);
         }
@@ -110,14 +119,18 @@ where
         }
     }
 
-    pub fn recv_new_candidate(&self, frame: NewCandidateFrame) {
-        let added = self.0.addresses.lock().unwrap().add_remote(frame);
+    pub fn recv_new_candidate(&self, frame: NewCandidateFrame) -> Result<(), QuicError> {
+        let (added, retired) = self.0.addresses.lock().unwrap().add_remote(frame)?;
+        for seq in retired {
+            self.cancel_transactions_using_remote(seq);
+        }
         if added {
             let local = self.0.addresses.lock().unwrap().pick_local(frame);
             if let Some(local) = local {
                 self.try_start_active(local, frame);
             }
         }
+        Ok(())
     }
 
     pub fn recv_retire_candidate(&self, seq: u32) {

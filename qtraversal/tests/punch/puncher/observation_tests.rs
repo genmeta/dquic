@@ -9,7 +9,7 @@ use std::{
 
 use bytes::BytesMut;
 use qbase::{
-    frame::{NewCandidateFrame, Frame, PunchDoneFrame, PunchHelloFrame, PunchMeNowFrame, ReliableFrame, io::SendFrame},
+    frame::{Frame, NewCandidateFrame, PunchDoneFrame, PunchHelloFrame, PunchMeNowFrame, ReliableFrame, io::SendFrame},
     net::{
         NatType,
         addr::EndpointAddr,
@@ -178,6 +178,7 @@ async fn endpoint_withdrawal_is_independent_and_socket_withdrawal_removes_all_li
     }
     let frames = Frames::default();
     let puncher = ArcPuncher::new(frames.clone(), Encoder);
+    puncher.set_candidate_limits(8, 8);
     let (close, closed) = oneshot::channel::<()>();
     let task = puncher.observe_candidates(attach(&book), Scopes::ALL, closed);
     assert_eq!(frames.snapshot().len(), 3);

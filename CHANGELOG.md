@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **Wire incompatible:** NAT traversal peers must upgrade together.
+  `ADD_ADDRESS` is now `NEW_CANDIDATE` and carries a Retire Prior To field;
+  `REMOVE_ADDRESS` is now `RETIRE_CANDIDATE`. `AddAddressFrame` and
+  `RemoveAddressFrame` are renamed to `NewCandidateFrame` and
+  `RetireCandidateFrame`.
+- A peer that exceeds the `active_candidate_limit` transport parameter
+  (ID `0x3d7e90`, dquic advertises 64) is closed with `PROTOCOL_VIOLATION`.
+
 ## [0.12.0] - Unreleased
 
 ### Added
