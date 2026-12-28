@@ -3,6 +3,7 @@
 pub mod conn;
 pub mod dir;
 pub mod endpoint;
+pub mod future;
 pub mod net;
 pub mod role;
 pub mod stream;
@@ -11,6 +12,7 @@ pub mod varint;
 pub use conn::{MaybeAppError, Transport};
 pub use dir::Dir;
 pub use endpoint::{Anonymous, Endpoint};
+pub use future::{FutureResult, FutureValue, ReceivingResult, ReceivingValue};
 pub use net::{
     AddrFamily, Family, SocketAddr, SocketAddrSize,
     addr::EndpointAddr,
