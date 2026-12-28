@@ -12,7 +12,7 @@
 //! for handling common data structures in the QUIC protocol.
 //!
 #![allow(clippy::all)]
-pub use dmaterial::{Cancelled, ReceivingResult, ReceivingValue, endpoint, role, varint};
+pub use dbasis::{Cancelled, ReceivingResult, ReceivingValue, endpoint, role, varint};
 
 /// Operations about QUIC connection IDs.
 pub mod cid;

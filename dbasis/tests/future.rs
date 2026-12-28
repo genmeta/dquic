@@ -10,7 +10,7 @@ use std::{
     task::{Context, Poll, Wake, Waker},
 };
 
-use dmaterial::{Cancelled, FutureResult, FutureValue, ReceivingResult, ReceivingValue};
+use dbasis::{Cancelled, FutureResult, FutureValue, ReceivingResult, ReceivingValue};
 
 #[derive(Default)]
 struct WakeCounter(AtomicUsize);

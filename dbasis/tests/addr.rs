@@ -1,6 +1,6 @@
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use dmaterial::net::addr::{EndpointAddr, Routable};
+use dbasis::net::addr::{EndpointAddr, Routable};
 
 #[test]
 fn endpoint_validity_is_independent_of_global_routing() {

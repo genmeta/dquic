@@ -1,6 +1,6 @@
 use std::fmt;
 
-pub use dmaterial::{
+pub use dbasis::{
     dir::Dir,
     stream::{MAX_STREAMS_LIMIT, StreamId, WriteStreamId, be_streamid},
 };

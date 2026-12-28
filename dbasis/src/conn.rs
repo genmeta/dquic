@@ -9,17 +9,17 @@ use crate::{
 pub trait MaybeAppError {
     /// Return the application code and reason for a local or peer application close.
     /// Transport failures without an application code return `None`.
-    fn try_get_app_error(&self) -> Option<(VarInt, Cow<'_, str>)>;
+    fn is_app_error(&self) -> Option<(VarInt, Cow<'_, str>)>;
 }
 
 impl MaybeAppError for std::io::Error {
-    fn try_get_app_error(&self) -> Option<(VarInt, Cow<'_, str>)> {
+    fn is_app_error(&self) -> Option<(VarInt, Cow<'_, str>)> {
         None
     }
 }
 
 impl MaybeAppError for std::convert::Infallible {
-    fn try_get_app_error(&self) -> Option<(VarInt, Cow<'_, str>)> {
+    fn is_app_error(&self) -> Option<(VarInt, Cow<'_, str>)> {
         match *self {}
     }
 }

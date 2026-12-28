@@ -70,7 +70,7 @@ jobs:
           packages=(
             qmacro
             qtls
-            dmaterial
+            dbasis
             qbase
             qdatagram
             qevent
