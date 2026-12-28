@@ -1,3 +1,6 @@
+use std::borrow::Cow;
+
+use dmaterial::MaybeAppError;
 use qbase::{
     error::*,
     frame::{ConnectionCloseFrame, FrameType},
@@ -38,6 +41,15 @@ fn test_error_conversion() {
     // Test Error to io::Error
     let io_err: std::io::Error = err.into();
     assert_eq!(io_err.kind(), std::io::ErrorKind::BrokenPipe);
+}
+
+#[test]
+fn only_application_closes_expose_a_code_and_reason() {
+    let app = Error::App(AppError::new(VarInt::MAX, String::from("server busy")));
+    assert!(matches!(app.try_get_app_error(), Some((VarInt::MAX, Cow::Borrowed("server busy")))));
+
+    let quic = Error::Quic(QuicError::with_default_fty(ErrorKind::Application, "transport close"));
+    assert_eq!(quic.try_get_app_error(), None);
 }
 
 #[test]

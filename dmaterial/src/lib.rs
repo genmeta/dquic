@@ -8,7 +8,7 @@ pub mod role;
 pub mod stream;
 pub mod varint;
 
-pub use conn::Transport;
+pub use conn::{MaybeAppError, Transport};
 pub use dir::Dir;
 pub use endpoint::{Anonymous, Endpoint};
 pub use net::{

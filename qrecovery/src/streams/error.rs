@@ -9,7 +9,8 @@ use thiserror::Error;
 
 #[derive(Error, Debug, Clone, PartialEq, Eq)]
 pub enum StreamError {
-    #[error(transparent)]
+    // Keep the native connection error accessible through Error::source.
+    #[error("{0}")]
     Connection(#[from] Error),
     #[error(transparent)]
     Reset(#[from] ResetStreamError),

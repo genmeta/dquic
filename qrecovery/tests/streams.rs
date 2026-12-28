@@ -14,6 +14,10 @@ fn stream_io_distinguishes_connection_loss_from_a_reset() {
     for (error, kind) in [(close, io::ErrorKind::ConnectionAborted), (reset, io::ErrorKind::BrokenPipe)] {
         let io = io::Error::from(error.clone());
         assert_eq!(io.kind(), kind);
-        assert_eq!(io.get_ref().unwrap().downcast_ref::<StreamError>(), Some(&error));
+        let inner = io.get_ref().unwrap();
+        assert_eq!(inner.downcast_ref::<StreamError>(), Some(&error));
+        if let StreamError::Connection(native) = &error {
+            assert_eq!(inner.source().and_then(|e| e.downcast_ref::<qbase::error::Error>()), Some(native));
+        }
     }
 }
