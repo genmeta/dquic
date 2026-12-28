@@ -9,7 +9,7 @@ use std::{
 use bytes::BufMut;
 
 use crate::{
-    ArcReceiving, Cancelled,
+    Cancelled, ReceivingValue,
     error::Error,
     frame::{
         PathChallengeFrame, PathResponseFrame,
@@ -82,15 +82,15 @@ pub enum Validation {
         charge_cb: Arc<dyn Fn() + Send + Sync>,
         credit_waker: Option<Waker>,
         frames: PathValidateFrames,
-        response: ArcReceiving<PathResponseFrame>,
+        response: ReceivingValue<PathResponseFrame>,
     },
     Validated {
         min_mtu_validated: bool,
         frames: PathValidateFrames,
-        response: ArcReceiving<PathResponseFrame>,
+        response: ReceivingValue<PathResponseFrame>,
     },
     Cancelled {
-        response: ArcReceiving<PathResponseFrame>,
+        response: ReceivingValue<PathResponseFrame>,
     },
 }
 
@@ -115,7 +115,7 @@ impl Default for Validation {
             charge_cb: Arc::new(|| {}),
             credit_waker: None,
             frames: PathValidateFrames::default(),
-            response: ArcReceiving::default(),
+            response: ReceivingValue::default(),
         }
     }
 }
@@ -278,7 +278,7 @@ impl Validation {
                     charge_cb: Arc::new(charge_cb),
                     credit_waker: None,
                     frames: std::mem::take(frames),
-                    response: ArcReceiving::default(),
+                    response: ReceivingValue::default(),
                 };
                 Ok(())
             }
@@ -307,7 +307,7 @@ impl Validation {
 
     /// Clone the response receiver without matching or changing validation state.
     /// The caller owns challenge matching, retries and the validated transition.
-    pub fn respond(&self) -> ArcReceiving<PathResponseFrame> {
+    pub fn respond(&self) -> ReceivingValue<PathResponseFrame> {
         match self {
             Self::Validating { response, .. } | Self::Validated { response, .. } | Self::Cancelled { response } => response.clone(),
         }
@@ -325,7 +325,7 @@ impl Validation {
 
     pub fn recv_path_response_frame(&self, frame: PathResponseFrame) {
         if let Self::Validating { response, .. } = self {
-            response.obtain(frame);
+            response.with_value(frame);
         }
     }
 
@@ -526,7 +526,7 @@ impl ArcValidation {
     }
 
     /// Snapshot this attempt's receiver; only the caller matches and accepts the result.
-    pub fn respond(&self) -> ArcReceiving<PathResponseFrame> {
+    pub fn respond(&self) -> ReceivingValue<PathResponseFrame> {
         self.0.lock().unwrap().respond()
     }
 

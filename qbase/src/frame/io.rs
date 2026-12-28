@@ -10,7 +10,7 @@ use super::{
     retire_connection_id::be_retire_connection_id_frame, stop_sending::be_stop_sending_frame, stream::stream_frame_with_flag,
     stream_data_blocked::be_stream_data_blocked_frame, streams_blocked::streams_blocked_frame_with_dir, *,
 };
-use crate::{ArcReceiving, util::Buffer};
+use crate::{ReceivingValue, util::Buffer};
 
 /// ACK delay exponent used until the peer advertises a value.
 pub const DEFAULT_ACK_DELAY_EXPONENT: u32 = 3;
@@ -195,11 +195,11 @@ pub trait ReceiveFrame<T> {
     fn recv_frame(&self, frame: T) -> Result<Self::Output, crate::error::Error>;
 }
 
-impl<F> ReceiveFrame<F> for ArcReceiving<F> {
+impl<F> ReceiveFrame<F> for ReceivingValue<F> {
     type Output = ();
 
     fn recv_frame(&self, frame: F) -> Result<Self::Output, crate::error::Error> {
-        self.obtain(frame);
+        self.with_value(frame);
         Ok(())
     }
 }

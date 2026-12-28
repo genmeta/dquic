@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use bytes::BytesMut;
 use qbase::{
-    ArcReceiving,
+    ReceivingResult,
     error::{ErrorKind, QuicError},
 };
 use qrecovery::crypto::CryptoStream;
@@ -15,7 +15,7 @@ use crate::{CloseReason, Error, Paths, TLS_BUFFER_SIZE};
 #[derive(Clone)]
 pub struct Interceptor {
     buffer: Arc<Mutex<Option<BytesMut>>>,
-    result: ArcReceiving<Result<ClientHello, Error>>,
+    result: ReceivingResult<ClientHello, Error>,
     max_bytes: usize,
 }
 
@@ -23,7 +23,7 @@ impl Interceptor {
     pub fn new() -> Self {
         Self {
             buffer: Arc::new(Mutex::new(Some(BytesMut::new()))),
-            result: ArcReceiving::default(),
+            result: ReceivingResult::default(),
             max_bytes: TlsLimits::default().max_handshake_bytes,
         }
     }
@@ -60,7 +60,7 @@ impl Interceptor {
             }
         };
         if let Some(result) = result {
-            self.result.set(result);
+            self.result.with_result(result);
             true
         } else {
             false
@@ -70,9 +70,10 @@ impl Interceptor {
     /// Consume the interceptor once a complete ClientHello is available.
     pub async fn read(self) -> Result<ClientHello, Error> {
         match self.result.await {
-            Ok(Some(result)) => result,
+            Ok(Some(hello)) => Ok(hello),
             Ok(None) => Err(QuicError::with_default_fty(ErrorKind::Internal, "ClientHello was already read").into()),
-            Err(_) => Err(QuicError::with_default_fty(ErrorKind::Internal, "ClientHello interception was cancelled").into()),
+            Err(Ok(error)) => Err(error),
+            Err(Err(_)) => Err(QuicError::with_default_fty(ErrorKind::Internal, "ClientHello interception was cancelled").into()),
         }
     }
 }

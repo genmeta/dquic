@@ -660,7 +660,7 @@ async fn router_and_receive_deliver_streams_and_keep_close_receiving() {
     let [(client, ct, cp), (_old_server, st, sp)] = pair(2);
     let paths = paths_fixture::paths(&st.data, st.parameters.role());
     let server = ArcConnection::new(Bytes::from_static(b"h3"), st.data.clone(), paths);
-    let close_seen = qbase::ArcReceiving::default();
+    let close_seen = qbase::ReceivingValue::default();
     let close_sink = close_seen.clone();
     let streams_seen = Arc::new(AtomicUsize::new(0));
     let seen = streams_seen.clone();
