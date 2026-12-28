@@ -172,10 +172,13 @@ async fn bootstrap_uses_each_sockets_family_and_keeps_its_initial_agent() {
     heartbeat_request(&server4, socket4.address()).await;
     heartbeat_request(&server6, socket6.address()).await;
 
-    let socket4 = dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap();
-    let socket6 = dock.use_socket("[::1]:0".parse().unwrap()).unwrap();
-    heartbeat_request(&next4, socket4.address()).await;
-    heartbeat_request(&next6, socket6.address()).await;
+    let next_socket4 = dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap();
+    let next_socket6 = dock.use_socket("[::1]:0".parse().unwrap()).unwrap();
+    heartbeat_request(&next4, next_socket4.address()).await;
+    heartbeat_request(&next6, next_socket6.address()).await;
+    for socket in [socket4, socket6, next_socket4, next_socket6] {
+        dock.recycle(socket.address(), io::ErrorKind::Interrupted.into());
+    }
 }
 
 #[tokio::test]
@@ -192,6 +195,7 @@ async fn bootstrap_for_the_other_family_does_not_start_discovery() {
         let mut bytes = [0; 512];
         assert!(timeout(Duration::from_millis(20), server.recv_from(&mut bytes)).await.is_err());
         assert!(Arc::ptr_eq(&dock.find_socket(bound).unwrap(), &socket));
+        dock.recycle(bound, io::ErrorKind::Interrupted.into());
     }
 }
 
@@ -214,6 +218,7 @@ async fn bootstrap_retries_discovery_after_a_mapping_timeout() {
     assert!(Arc::ptr_eq(&dock.find_socket(bound).unwrap(), &socket));
     dock.bootstrap4([node]);
     heartbeat_request(&server, bound).await;
+    dock.recycle(bound, io::ErrorKind::Interrupted.into());
 }
 
 #[tokio::test]
@@ -235,6 +240,7 @@ async fn default_factory_binds_with_zero_index_and_starts_reception() -> io::Res
         let (received_packet, pathway) = timeout(Duration::from_secs(1), received.recv()).await?.unwrap();
         assert_eq!(received_packet.as_ref(), packet);
         assert_eq!(pathway.local(), EndpointAddr::direct(bound));
+        dock.recycle(bound, io::ErrorKind::Interrupted.into());
     }
     Ok(())
 }
@@ -263,6 +269,7 @@ async fn external_factory_selects_the_interface_for_both_socket_types() {
     wait_until(|| dock.len() == 1).await;
     assert_eq!(dock.len(), 1);
     assert!(closed.try_recv().is_err());
+    dock.recycle(socket.address(), io::ErrorKind::Interrupted.into());
 }
 
 #[tokio::test]
@@ -274,8 +281,9 @@ async fn factory_can_replace_itself_without_holding_a_configuration_lock() {
         UdpSocket::bind(addr, 0)
     }));
     let addr = "127.0.0.1:0".parse().unwrap();
-    let _socket = dock.use_socket(addr).unwrap();
+    let socket = dock.use_socket(addr).unwrap();
     assert_eq!(dock.use_socket(addr).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    dock.recycle(socket.address(), io::ErrorKind::Interrupted.into());
 }
 
 #[tokio::test]
@@ -359,17 +367,23 @@ async fn dropping_the_last_regular_socket_handle_stops_its_receiver() {
 
 #[test]
 fn dropping_the_runtime_releases_a_registered_socket() {
+    use qbase::net::route::Link;
+
     let dock = isolated_dock();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let socket = {
         let _runtime = runtime.enter();
         dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap()
     };
+    let bound = socket.address();
     let weak = Arc::downgrade(&socket);
     drop(socket);
     drop(runtime);
 
     assert!(weak.upgrade().is_none());
+    dock.recycle(bound, io::ErrorKind::Interrupted.into());
+    assert_eq!(qprotocol::ArcAddrBook::global().try_get_nat_type(Link::new(bound, bound)), None);
+    assert!(dock.is_empty());
 }
 
 #[tokio::test]
