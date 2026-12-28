@@ -1,4 +1,4 @@
-use dmaterial::varint::{EncodeBytes, VarInt, WriteVarInt};
+use dbasis::varint::{EncodeBytes, VarInt, WriteVarInt};
 
 #[test]
 fn test_equal() {
@@ -12,27 +12,27 @@ fn test_equal() {
 fn test_be_varint() {
     {
         let buf = &[0b00000001u8, 0x01][..];
-        let r = dmaterial::varint::be_varint(buf);
+        let r = dbasis::varint::be_varint(buf);
         assert_eq!(r, Ok((&[0x01][..], VarInt::from_u64(1).unwrap())));
     }
     {
         let buf = &[0b01000000u8, 0x06u8][..];
-        let r = dmaterial::varint::be_varint(buf);
+        let r = dbasis::varint::be_varint(buf);
         assert_eq!(r, Ok((&[][..], VarInt::from_u64(6).unwrap())));
     }
     {
         let buf = &[0b10000000u8, 1, 1, 1][..];
-        let r = dmaterial::varint::be_varint(buf);
+        let r = dbasis::varint::be_varint(buf);
         assert_eq!(r, Ok((&[][..], VarInt::from_u64(0x010101).unwrap())));
     }
     {
         let buf = &[0b11000000u8, 1, 1, 1, 1, 1, 1, 1][..];
-        let r = dmaterial::varint::be_varint(buf);
+        let r = dbasis::varint::be_varint(buf);
         assert_eq!(r, Ok((&[][..], VarInt::from_u64(0x01010101010101).unwrap())));
     }
     {
         let buf = &[0b11000000u8, 0x06u8][..];
-        let r = dmaterial::varint::be_varint(buf);
+        let r = dbasis::varint::be_varint(buf);
         assert_eq!(r, Err(nom::Err::Incomplete(nom::Needed::new(6))));
     }
 }

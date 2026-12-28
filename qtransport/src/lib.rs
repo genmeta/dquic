@@ -29,7 +29,7 @@ pub mod space;
 pub mod terminate;
 
 pub use connection::ArcConnection;
-pub use dmaterial::Transport;
+pub use dbasis::Transport;
 pub use path::Paths;
 pub use progress::ArcProgress;
 pub use qbase::{error::Error, frame::GuaranteedFrame, param::ArcParameters, role::Role, sid::StreamId, varint::VarInt};

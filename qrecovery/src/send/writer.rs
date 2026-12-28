@@ -5,7 +5,7 @@ use std::{
 };
 
 use bytes::Bytes;
-pub use dmaterial::CancelStream;
+pub use dbasis::CancelStream;
 use futures::Sink;
 use qbase::{
     frame::{ResetStreamFrame, io::SendFrame},

@@ -1,4 +1,4 @@
-pub use dmaterial::net::*;
+pub use dbasis::net::*;
 
 /// Per-path address validation and anti-amplification credit.
 pub mod validate;

@@ -8,7 +8,7 @@
 //! ```
 //! # #[tokio::main(flavor = "current_thread")]
 //! # async fn main() {
-//! use dmaterial::{FutureValue, ReceivingResult};
+//! use dbasis::future::{buf::ReceivingResult, val::FutureValue};
 //!
 //! let shared = FutureValue::default();
 //! assert!(shared.with_async(async || 7).await);
@@ -23,11 +23,11 @@
 //! # }
 //! ```
 
-pub mod buffer;
-pub mod value;
+pub mod buf;
+pub mod val;
 
-pub use buffer::{ReceivingGuard, ReceivingResult, ReceivingValue};
-pub use value::{FutureResult, FutureValue};
+pub use buf::{ReceivingGuard, ReceivingResult, ReceivingValue};
+pub use val::{FutureResult, FutureValue};
 
 pub use crate::Cancelled;
 

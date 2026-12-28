@@ -6,7 +6,7 @@ use std::{
 };
 
 use bytes::Bytes;
-pub use dmaterial::StopSending;
+pub use dbasis::StopSending;
 use futures::Stream;
 use qbase::{
     frame::{MaxStreamDataFrame, StopSendingFrame, io::SendFrame},

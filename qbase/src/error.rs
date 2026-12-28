@@ -1,7 +1,7 @@
 use std::{borrow::Cow, fmt::Display};
 
+use dbasis::MaybeAppError;
 use derive_more::From;
-use dmaterial::MaybeAppError;
 use thiserror::Error;
 
 use crate::{
@@ -278,7 +278,7 @@ impl Error {
 }
 
 impl MaybeAppError for Error {
-    fn try_get_app_error(&self) -> Option<(VarInt, Cow<'_, str>)> {
+    fn is_app_error(&self) -> Option<(VarInt, Cow<'_, str>)> {
         match self {
             Self::App(error) => Some((error.error_code, Cow::Borrowed(error.reason()))),
             Self::Quic(_) => None,

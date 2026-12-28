@@ -1,6 +1,6 @@
 #![doc = include_str!("../README.md")]
 
-pub use dmaterial::{self, Anonymous, CancelStream, Endpoint, GetStreamId, Role, StopSending, StreamId, Transport, VarInt};
+pub use dbasis::{self, Anonymous, CancelStream, Endpoint, GetStreamId, Role, StopSending, StreamId, Transport, VarInt};
 pub use qbase::{
     self,
     param::{self, ClientParameters, ParameterId, ParameterValue, ServerParameters},

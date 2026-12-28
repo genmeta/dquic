@@ -22,7 +22,7 @@ use std::{fmt, ops};
 /// # Example
 ///
 /// ```
-/// use dmaterial::role::Role;
+/// use dbasis::role::Role;
 ///
 /// let local = Role::Client;
 /// let peer = !local;

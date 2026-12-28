@@ -1,4 +1,4 @@
-use dmaterial::net::{AddrFamily, SocketAddr, SocketAddrSize, WriteSocketAddr, addr::EndpointAddr, be_socket_addr, route::*};
+use dbasis::net::{AddrFamily, SocketAddr, SocketAddrSize, WriteSocketAddr, addr::EndpointAddr, be_socket_addr, route::*};
 
 #[test]
 fn pathway_scope_classifies_remote_endpoints() {

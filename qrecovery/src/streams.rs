@@ -43,7 +43,7 @@ mod io;
 mod listener;
 mod op;
 
-pub use dmaterial::GetStreamId;
+pub use dbasis::GetStreamId;
 
 #[derive(Debug, Clone)]
 pub struct Ext<T>(T);
