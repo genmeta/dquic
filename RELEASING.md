@@ -5,6 +5,12 @@ Releases use `.github/workflows/publish-crates.yml`. Pull requests, pushes to
 Pushing a `v*` release tag performs the actual crates.io upload and creates the
 GitHub Release. Do not publish this workspace from a local machine.
 
+## dbasis 1.0.0 standalone release
+
+Push the annotated `dbasis-v1.0.0` tag on the tested release commit to publish
+only `dbasis`. The first upload uses the `CARGO_REGISTRY_TOKEN` Actions secret.
+The GitHub Release leaves the latest dquic release unchanged.
+
 ## Versions for v0.12.0
 
 Use the workspace tag `v0.12.0` to publish all 14 crates in the order below.
