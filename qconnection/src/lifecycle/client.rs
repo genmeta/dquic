@@ -108,11 +108,7 @@ pub async fn client_growing(
                 paths.mpbuf_states.clone(),
             ));
             progress.install_data(data_space.clone());
-            let puncher = paths.puncher.clone();
-            puncher.set_candidate_limits(
-                parameters.local(ParameterId::ActiveCandidateLimit),
-                parameters.remote(ParameterId::ActiveCandidateLimit),
-            );
+            paths.puncher.negotiate(&parameters);
 
             let hs_done = ArcHandshakeDone::new_client();
             tokio::spawn(receive_1rtt_pkt_and_deliver_frames(
@@ -138,13 +134,12 @@ pub async fn client_growing(
                     qtransport::ArcConnection::new(summary.alpn.unwrap_or_default(), data_space, paths.clone()),
                 ),
                 hs_done,
-                puncher,
             ))
         };
         any(establish, terminator.clone()).await.and_then(std::convert::identity)
     };
 
-    let (connected, handshake_done, puncher) = match result {
+    let (connected, handshake_done) = match result {
         Ok(established_connection) => established_connection,
         Err(reason) => {
             established(Err(reason.clone()));
@@ -158,21 +153,7 @@ pub async fn client_growing(
         reason = terminator.clone() => reason,
         () = handshake_done => {
             progress.on_handshake_done(&paths);
-            // Keep Paths alive until observation stops applying address events.
-            let (sender, candidates) = tokio::sync::mpsc::unbounded_channel();
-            ArcAddrBook::global().attach_puncher(sender);
-            let _observer = puncher.observe_candidates(
-                candidates,
-                crate::Scopes::ALL,
-                {
-                    let paths = paths.clone();
-                    async move {
-                        paths.terminator.clone().await;
-                        drop(paths);
-                    }
-                },
-            );
-            terminator.clone().await
+            paths.puncher.observe_addr_book(crate::Scopes::ALL, terminator).await
         }
     }
 }

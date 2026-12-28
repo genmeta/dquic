@@ -6,8 +6,8 @@ use qbase::{
     Epoch,
     error::ErrorKind,
     frame::{
-        ConnectionCloseFrame, Frame, FrameReader, HandshakeDoneFrame, NewCandidateFrame, PingFrame, PunchDoneFrame, PunchHelloFrame,
-        PunchMeNowFrame, RetireCandidateFrame,
+        AddAddressFrame, ConnectionCloseFrame, Frame, FrameReader, HandshakeDoneFrame, NewCandidateFrame, PingFrame, PunchDoneFrame,
+        PunchHelloFrame, PunchMeNowFrame, RetireCandidateFrame,
     },
     net::{
         NatType,
@@ -15,6 +15,7 @@ use qbase::{
         route::{Line, Link, Pathway},
     },
     packet::{DataHeader, OneRttHeader, Packet, PacketContent, PacketNumber, PacketReader},
+    param::{ArcParameters, ClientParameters, ServerParameters},
     role::Role,
     time::heartbeat::ArcHeartbeat,
     token::{ArcTokenRegistry, handy::NoopTokenRegistry},
@@ -423,14 +424,80 @@ async fn authenticated_packets_start_validation_on_new_post_handshake_paths() {
 }
 
 #[tokio::test]
+async fn only_authenticated_legacy_addresses_enable_punching_for_a_peer_without_parameters() {
+    let pair = pair();
+    for (receiver, sender) in [(&pair[0], &pair[1]), (&pair[1], &pair[0])] {
+        let params = match receiver.parameters.role() {
+            Role::Client => ArcParameters::new(Role::Client, Arc::default(), Arc::new(ServerParameters::new())),
+            Role::Server => ArcParameters::new(Role::Server, Arc::new(ClientParameters::new()), Arc::default()),
+        };
+        let puncher = &receiver.paths.puncher;
+        puncher.negotiate(&params);
+        let link = Link::new("127.0.0.1:42001".parse().unwrap(), "127.0.0.1:42002".parse().unwrap());
+        let mut hello = PunchHelloFrame::new(1, 2, 3);
+        let mut address = AddAddressFrame::new(100, link.dst, 0, NatType::FullCone);
+        let packet = encode_frames(sender, [&mut address, &mut hello]);
+        let mut corrupted = packet.clone();
+        *corrupted.last_mut().unwrap() ^= 1;
+        receive(receiver, vec![corrupted, encode_frame(sender, hello)], link.into(), link).await;
+        assert!(puncher.wait_for_candidates().now_or_never().is_none());
+        assert!(take_reliable(receiver).is_empty());
+
+        receive(receiver, vec![packet, encode_frame(sender, address)], link.into(), link).await;
+        assert_eq!(puncher.wait_for_candidates().now_or_never(), Some(true));
+        puncher.on_local_added(link, 0, NatType::FullCone);
+        assert!(matches!(take_reliable(receiver).as_slice(),
+            [Frame::PunchDone(done), Frame::AddAddress(frame)]
+            if *done == PunchDoneFrame::respond_to(&hello) && frame.seq_num() == 0));
+    }
+}
+
+#[tokio::test]
+async fn disabled_traversal_preserves_the_stream_in_the_same_packet() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let pair = pair();
+    for (receiver, sender) in [(&pair[0], &pair[1]), (&pair[1], &pair[0])] {
+        let params = ArcParameters::new(receiver.parameters.role(), Arc::new(ClientParameters::new()), Arc::new(ServerParameters::new()));
+        receiver.paths.puncher.negotiate(&params);
+        let link = Link::new("127.0.0.1:42001".parse().unwrap(), "127.0.0.1:42002".parse().unwrap());
+        let mut streams = sender.spaces.data.streams.clone();
+        let (_, mut writer) = streams.open_uni().await.unwrap().unwrap();
+        writer.write_all(b"stream").await.unwrap();
+        let bytes = encode_frames(
+            sender,
+            [
+                &mut AddAddressFrame::new(100, link.dst, 0, NatType::FullCone),
+                &mut PunchHelloFrame::new(1, 2, 3),
+                &mut NewCandidateFrame::new(7u32.into(), 0u32.into(), link.dst, 0u32.into(), NatType::FullCone),
+                &mut streams,
+            ],
+        );
+        receive(receiver, vec![bytes], link.into(), link).await;
+        assert!(take_reliable(receiver).is_empty());
+        let (_, mut reader) = receiver.spaces.data.streams.accept_uni().now_or_never().unwrap().unwrap();
+        let mut body = [0; 6];
+        reader.read_exact(&mut body).now_or_never().unwrap().unwrap();
+        assert_eq!(&body, b"stream");
+    }
+}
+
+#[tokio::test]
 async fn both_roles_dispatch_all_five_authenticated_punch_frames() {
     let pair = pair();
     for (receiver, sender) in [(&pair[0], &pair[1]), (&pair[1], &pair[0])] {
+        receiver.paths.puncher.negotiate(&receiver.parameters);
         let encoder = encoder(sender);
         let hello = PunchHelloFrame::new(11, 22, 33);
         let packets = vec![
             encoder
-                .encode_probe(NewCandidateFrame::new(11, "127.0.0.1:41002".parse().unwrap(), 0, NatType::FullCone).with_retire_prior_to(11))
+                .encode_probe(NewCandidateFrame::new(
+                    11u32.into(),
+                    11u32.into(),
+                    "127.0.0.1:41002".parse().unwrap(),
+                    0u32.into(),
+                    NatType::FullCone,
+                ))
                 .unwrap(),
             encoder.encode_probe(PunchMeNowFrame::new(11, 22, "127.0.0.1:41002".parse().unwrap(), 0, NatType::FullCone)).unwrap(),
             encoder.encode_probe(hello).unwrap(),
@@ -448,6 +515,7 @@ async fn both_roles_dispatch_all_five_authenticated_punch_frames() {
 async fn unauthenticated_hello_does_not_reach_puncher() {
     let pair = pair();
     for (receiver, sender) in [(&pair[0], &pair[1]), (&pair[1], &pair[0])] {
+        receiver.paths.puncher.negotiate(&receiver.parameters);
         let hello = PunchHelloFrame::new(1, 2, 3);
         let packet = encoder(sender).encode_probe(hello).unwrap();
         let mut corrupted = packet.clone();
@@ -464,6 +532,7 @@ async fn unauthenticated_hello_does_not_reach_puncher() {
 #[tokio::test]
 async fn hello_replies_on_received_link_using_connection_keys_and_packet_numbers() {
     let [receiver, sender] = pair();
+    receiver.paths.puncher.negotiate(&receiver.parameters);
     let local = qprotocol::Dock::global().ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
     let peer = qprotocol::UdpSocket::bind("127.0.0.1:0".parse().unwrap(), crate::common::loopback_ifindex()).unwrap();
     let link = Link::new(local.socket().address(), peer.address());
@@ -612,6 +681,7 @@ async fn address_observation_keeps_paths_alive_until_its_current_event_finishes(
     let entered = Arc::new(tokio::sync::Notify::new());
     let (resume, blocked) = mpsc::channel();
     let puncher = ArcPuncher::new(BlockingFrames(entered.clone(), Arc::new(Mutex::new(blocked))), UnusedEncoder);
+    puncher.set_candidate_limits(2, 2);
     let observer = puncher.observe_candidates(received, Scopes::ALL, {
         let paths = paths.clone();
         async move {

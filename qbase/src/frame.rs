@@ -30,6 +30,7 @@ mod stream;
 mod stream_data_blocked;
 mod streams_blocked;
 
+mod add_address;
 mod new_candidate;
 mod punch_done;
 mod punch_hello;
@@ -42,6 +43,7 @@ pub mod error;
 pub mod io;
 
 pub use ack::{AckFrame, Ecn, EcnCounts};
+pub use add_address::AddAddressFrame;
 pub use connection_close::{AppCloseFrame, ConnectionCloseFrame, Layer, QuicCloseFrame};
 pub use crypto::CryptoFrame;
 pub use data_blocked::DataBlockedFrame;
@@ -191,6 +193,8 @@ pub enum FrameType {
     HandshakeDone,
     /// DATAGRAM frame, see [`DatagramFrame`].
     Datagram(u8),
+    /// ADD_ADDRESS frame, see [`AddAddressFrame`].
+    AddAddress(Family),
     /// NEW_CANDIDATE frame, see [`NewCandidateFrame`].
     NewCandidate(Family),
     /// RETIRE_CANDIDATE frame, see [`RetireCandidateFrame`].
@@ -265,11 +269,12 @@ impl FrameFeature for FrameType {
             },
             FrameType::HandshakeDone => l,
             FrameType::Datagram(_) => o | l,
-            FrameType::NewCandidate(_) => o | l,
-            FrameType::RetireCandidate => o | l,
-            FrameType::PunchMeNow(_) => o | l,
-            FrameType::PunchHello => o | l,
-            FrameType::PunchDone => o | l,
+            FrameType::AddAddress(_) => l,
+            FrameType::NewCandidate(_) => l,
+            FrameType::RetireCandidate => l,
+            FrameType::PunchMeNow(_) => l,
+            FrameType::PunchHello => l,
+            FrameType::PunchDone => l,
         }
     }
 
@@ -329,13 +334,15 @@ impl TryFrom<VarInt> for FrameType {
             // The last bit is the length flag bit, 0 the length field is absent and the Datagram Data
             // field extends to the end of the packet, 1 the length field is present.
             ty @ (0x30 | 0x31) => FrameType::Datagram(ty as u8 & 1),
-            0x3d7e90 => FrameType::NewCandidate(Family::V4),
-            0x3d7e91 => FrameType::NewCandidate(Family::V6),
+            0x3d7e90 => FrameType::AddAddress(Family::V4),
+            0x3d7e91 => FrameType::AddAddress(Family::V6),
             0x3d7e92 => FrameType::PunchMeNow(Family::V4),
             0x3d7e93 => FrameType::PunchMeNow(Family::V6),
             0x3d7e94 => FrameType::RetireCandidate,
             0x3d7e95 => FrameType::PunchHello,
             0x3d7e96 => FrameType::PunchDone,
+            0x3d7e98 => FrameType::NewCandidate(Family::V4),
+            0x3d7e99 => FrameType::NewCandidate(Family::V6),
             // May be extension frame
             _ => return Err(Self::Error::InvalidType(frame_type)),
         })
@@ -375,7 +382,8 @@ impl From<FrameType> for VarInt {
             FrameType::ConnectionClose(Layer::App) => VarInt::from_u32(0x1d),
             FrameType::HandshakeDone => VarInt::from_u32(0x1e),
             FrameType::Datagram(with_len) => VarInt::from(0x30 | with_len),
-            FrameType::NewCandidate(family) => VarInt::from_u32(0x3d7e90 | family as u32),
+            FrameType::AddAddress(family) => VarInt::from_u32(0x3d7e90 | family as u32),
+            FrameType::NewCandidate(family) => VarInt::from_u32(0x3d7e98 | family as u32),
             FrameType::PunchMeNow(family) => VarInt::from_u32(0x3d7e92 | family as u32),
             FrameType::RetireCandidate => VarInt::from_u32(0x3d7e94),
             FrameType::PunchHello => VarInt::from_u32(0x3d7e95),
@@ -427,6 +435,8 @@ pub enum ReliableFrame {
     RetireConnectionId(RetireConnectionIdFrame),
     /// HANDSHAKE_DONE frame, see [`HandshakeDoneFrame`].
     HandshakeDone(HandshakeDoneFrame),
+    /// ADD_ADDRESS frame, see [`AddAddressFrame`].
+    AddAddress(AddAddressFrame),
     /// NEW_CANDIDATE frame, see [`NewCandidateFrame`].
     NewCandidate(NewCandidateFrame),
     /// RETIRE_CANDIDATE frame, see [`RetireCandidateFrame`].
@@ -458,6 +468,7 @@ impl TryFrom<Frame> for GuaranteedFrame {
             Frame::NewConnectionId(frame) => ReliableFrame::NewConnectionId(frame),
             Frame::RetireConnectionId(frame) => ReliableFrame::RetireConnectionId(frame),
             Frame::HandshakeDone(frame) => ReliableFrame::HandshakeDone(frame),
+            Frame::AddAddress(frame) => ReliableFrame::AddAddress(frame),
             Frame::NewCandidate(frame) => ReliableFrame::NewCandidate(frame),
             Frame::RetireCandidate(frame) => ReliableFrame::RetireCandidate(frame),
             Frame::PunchMeNow(frame) => ReliableFrame::PunchMeNow(frame),
@@ -512,6 +523,8 @@ pub enum Frame<D = ()> {
     Crypto(CryptoFrame, D),
     /// DATAGRAM frame and its data, see [`DatagramFrame`].
     Datagram(DatagramFrame, D),
+    /// ADD_ADDRESS frame, see [`AddAddressFrame`].
+    AddAddress(AddAddressFrame),
     /// NEW_CANDIDATE frame, see [`NewCandidateFrame`].
     NewCandidate(NewCandidateFrame),
     /// RETIRE_CANDIDATE frame, see [`RetireCandidateFrame`].
@@ -532,6 +545,7 @@ impl<D> From<ReliableFrame> for Frame<D> {
             ReliableFrame::NewConnectionId(new_connection_id_frame) => Frame::NewConnectionId(new_connection_id_frame),
             ReliableFrame::RetireConnectionId(retire_connection_id_frame) => Frame::RetireConnectionId(retire_connection_id_frame),
             ReliableFrame::HandshakeDone(handshake_done_frame) => Frame::HandshakeDone(handshake_done_frame),
+            ReliableFrame::AddAddress(add_address_frame) => Frame::AddAddress(add_address_frame),
             ReliableFrame::NewCandidate(new_candidate_frame) => Frame::NewCandidate(new_candidate_frame),
             ReliableFrame::RetireCandidate(retire_candidate_frame) => Frame::RetireCandidate(retire_candidate_frame),
             ReliableFrame::PunchMeNow(punch_me_now_frame) => Frame::PunchMeNow(punch_me_now_frame),
@@ -563,6 +577,7 @@ impl<'f, D> TryFrom<&'f Frame<D>> for ReliableFrame {
             Frame::NewConnectionId(new_connection_id_frame) => Ok(ReliableFrame::NewConnectionId(*new_connection_id_frame)),
             Frame::RetireConnectionId(retire_connection_id_frame) => Ok(ReliableFrame::RetireConnectionId(*retire_connection_id_frame)),
             Frame::HandshakeDone(handshake_done_frame) => Ok(ReliableFrame::HandshakeDone(*handshake_done_frame)),
+            Frame::AddAddress(add_address_frame) => Ok(ReliableFrame::AddAddress(*add_address_frame)),
             Frame::NewCandidate(new_candidate_frame) => Ok(ReliableFrame::NewCandidate(*new_candidate_frame)),
             Frame::RetireCandidate(retire_candidate_frame) => Ok(ReliableFrame::RetireCandidate(*retire_candidate_frame)),
             Frame::PunchMeNow(punch_me_now_frame) => Ok(ReliableFrame::PunchMeNow(*punch_me_now_frame)),
@@ -592,6 +607,7 @@ impl<D> GetFrameType for Frame<D> {
             Frame::Stream(f, _) => f.frame_type(),
             Frame::Crypto(f, _) => f.frame_type(),
             Frame::Datagram(f, _) => f.frame_type(),
+            Frame::AddAddress(f) => f.frame_type(),
             Frame::NewCandidate(f) => f.frame_type(),
             Frame::RetireCandidate(f) => f.frame_type(),
             Frame::PunchMeNow(f) => f.frame_type(),
@@ -627,6 +643,7 @@ impl<D> EncodeSize for Frame<D> {
             Frame::Stream(f, _) => f.max_encoding_size(),
             Frame::Crypto(f, _) => f.max_encoding_size(),
             Frame::Datagram(f, _) => f.max_encoding_size(),
+            Frame::AddAddress(f) => f.max_encoding_size(),
             Frame::NewCandidate(f) => f.max_encoding_size(),
             Frame::RetireCandidate(f) => f.max_encoding_size(),
             Frame::PunchMeNow(f) => f.max_encoding_size(),
@@ -653,6 +670,7 @@ impl<D> EncodeSize for Frame<D> {
             Frame::Stream(f, _) => f.encoding_size(),
             Frame::Crypto(f, _) => f.encoding_size(),
             Frame::Datagram(f, _) => f.encoding_size(),
+            Frame::AddAddress(f) => f.encoding_size(),
             Frame::NewCandidate(f) => f.encoding_size(),
             Frame::RetireCandidate(f) => f.encoding_size(),
             Frame::PunchMeNow(f) => f.encoding_size(),
@@ -719,6 +737,7 @@ impl<T: BufMut> WriteFrame<ReliableFrame> for T {
             ReliableFrame::NewConnectionId(frame) => self.put_frame(frame),
             ReliableFrame::RetireConnectionId(frame) => self.put_frame(frame),
             ReliableFrame::HandshakeDone(frame) => self.put_frame(frame),
+            ReliableFrame::AddAddress(frame) => self.put_frame(frame),
             ReliableFrame::NewCandidate(frame) => self.put_frame(frame),
             ReliableFrame::RetireCandidate(frame) => self.put_frame(frame),
             ReliableFrame::PunchMeNow(frame) => self.put_frame(frame),

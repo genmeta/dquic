@@ -131,6 +131,7 @@ async fn simultaneous_active_peers_agree_on_roles_in_both_delivery_orders() {
             let low = ArcPuncher::new(Frames(low_frames), low_encoder.clone());
             let high = ArcPuncher::new(Frames(high_frames), high_encoder.clone());
             for (puncher, bound, nat) in [(&low, lower, low_nat), (&high, higher, high_nat)] {
+                puncher.set_candidate_limits(2, 2);
                 puncher.on_local_added(Link::new(bound, bound), 0, nat);
             }
             let ReliableFrame::NewCandidate(low_address) = low_received.recv().await.unwrap().0 else {
@@ -246,14 +247,15 @@ async fn stale_active_completion_preserves_passive_transaction_and_done_delivery
     let on_done = DoneCallback::default();
     let encoder = Encoder::default();
     let puncher = ArcPuncher::new(CallbackFrames { frames: Frames(sender), on_done: on_done.clone() }, encoder.clone());
+    puncher.set_candidate_limits(2, 2);
     puncher.on_local_added(Link::new(local, local), 0, NatType::FullCone);
     let ReliableFrame::NewCandidate(address) = received.recv().await.unwrap().0 else {
         panic!("expected NEW_CANDIDATE");
     };
-    let local_seq = address.seq_num();
+    let local_seq = u32::try_from(address.sequence().inner()).unwrap();
     let remote_seq = 7;
     puncher
-        .recv_new_candidate(NewCandidateFrame::new(remote_seq, remote, 0, NatType::RestrictedPort).with_retire_prior_to(remote_seq))
+        .recv_new_candidate(NewCandidateFrame::new(remote_seq.into(), remote_seq.into(), remote, 0u32.into(), NatType::RestrictedPort))
         .unwrap();
     let (_, active) = next_now(&mut received).await;
     encoder.wait_for_hello(|task| task == active).await;

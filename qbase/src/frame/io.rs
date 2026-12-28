@@ -1,7 +1,7 @@
 use bytes::Bytes;
 
 use super::{
-    ack::ack_frame_with_ecn, connection_close::connection_close_frame_at_layer, crypto::be_crypto_frame,
+    ack::ack_frame_with_ecn, add_address::be_add_address_frame, connection_close::connection_close_frame_at_layer, crypto::be_crypto_frame,
     data_blocked::be_data_blocked_frame, datagram::datagram_frame_with_flag, max_data::be_max_data_frame,
     max_stream_data::be_max_stream_data_frame, max_streams::max_streams_frame_with_dir, new_candidate::be_new_candidate_frame,
     new_connection_id::be_new_connection_id_frame, new_token::be_new_token_frame, path_challenge::be_path_challenge_frame,
@@ -80,6 +80,7 @@ fn complete_frame(frame_type: FrameType, raw: Bytes, ack_delay_exponent: u32) ->
                 }
             }
         }
+        FrameType::AddAddress(family) => map(be_add_address_frame(family), Frame::AddAddress).parse(input),
         FrameType::NewCandidate(family) => map(be_new_candidate_frame(family), Frame::NewCandidate).parse(input),
         FrameType::RetireCandidate => map(be_retire_candidate_frame, Frame::RetireCandidate).parse(input),
         FrameType::PunchMeNow(family) => map(be_punch_me_now_frame(family), Frame::PunchMeNow).parse(input),
@@ -134,6 +135,7 @@ where
             Frame::Ack(f) => put(&mut buf, f),
             Frame::Close(f) => put(&mut buf, f),
             Frame::NewToken(f) => put(&mut buf, f),
+            Frame::AddAddress(f) => put(&mut buf, f),
             Frame::NewCandidate(f) => put(&mut buf, f),
             Frame::RetireCandidate(f) => put(&mut buf, f),
             Frame::PunchMeNow(f) => put(&mut buf, f),

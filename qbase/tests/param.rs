@@ -29,6 +29,7 @@ fn local_defaults_advertise_usable_flow_control_and_idle_timeout() {
             assert_eq!(params.get::<u64>(id), expected);
         }
         assert_eq!(params.get::<Duration>(ParameterId::MaxIdleTimeout), Duration::from_secs(60));
+        assert!(params.get::<bool>(ParameterId::EnableNatTraversal));
         assert!(!params.contains(ParameterId::InitialSourceConnectionId));
     }
     check(&ClientParameters::default());
@@ -45,6 +46,7 @@ fn absent_peer_parameters_keep_protocol_defaults() {
         assert_eq!(params.get::<u64>(ParameterId::InitialMaxStreamsBidi), 0);
         assert_eq!(params.get::<u64>(ParameterId::ActiveConnectionIdLimit), 2);
         assert_eq!(params.get::<u64>(ParameterId::ActiveCandidateLimit), 2);
+        assert!(!params.get::<bool>(ParameterId::EnableNatTraversal));
         assert_eq!(params.get::<Duration>(ParameterId::MaxIdleTimeout), Duration::ZERO);
     }
     check(&ClientParameters::parse_from_bytes(&[15, 0]).unwrap());
@@ -266,6 +268,33 @@ fn idle_timeout_is_symmetric_and_uses_the_minimum_nonzero_value() {
             assert_eq!(params.negotiated_max_idle_timeout(), expected);
         }
     }
+}
+
+#[test]
+fn traversal_flag_and_candidate_limit_are_encoded_independently() {
+    let (mut client, mut server) = parameter_sets();
+    for enabled in [false, true] {
+        client.set(ParameterId::EnableNatTraversal, enabled).unwrap();
+        server.set(ParameterId::EnableNatTraversal, enabled).unwrap();
+        let mut buf = Vec::new();
+        buf.put_parameters(&client);
+        let peer = ClientParameters::parse_from_bytes(&buf).unwrap();
+        assert_eq!(peer.get::<bool>(ParameterId::EnableNatTraversal), enabled);
+        assert!(peer.contains(ParameterId::ActiveCandidateLimit));
+        buf.clear();
+        buf.put_parameters(&server);
+        let peer = ServerParameters::parse_from_bytes(&buf).unwrap();
+        assert_eq!(peer.get::<bool>(ParameterId::EnableNatTraversal), enabled);
+        assert!(peer.contains(ParameterId::ActiveCandidateLimit));
+    }
+    let mut reduced = server.clone();
+    reduced.set(ParameterId::ActiveCandidateLimit, 2u32).unwrap();
+    assert!(server.is_0rtt_accepted(&reduced));
+}
+
+#[test]
+fn traversal_flag_requires_an_empty_value() {
+    assert!(ClientParameters::parse_from_bytes(&[0x80, 0x3d, 0x7e, 0x91, 1, 1, 15, 0]).is_err());
 }
 
 #[test]

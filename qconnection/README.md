@@ -74,7 +74,7 @@ DQUIC_TEST_STREAMS=4 cargo test -p qconnection --test local_transfer -- --ignore
 
 `QuicEndpoint::connect(server_name)` 将名称传给 `client_growing`，查询全局 NameService 并持续消费 `lookup(server_name, "", None)` 返回的流。每条普通 DNS 记录通过 `ArcAddrBook::matches(peer_ep_addr)` 取得可连接的本地 EndpointAddr，返回 `SmallVec<[EndpointAddr; 4]>`；mDNS 的 `Source::Mdns { nic_ip }` 通过 `mdns_query(nic_ip)` 选取本地实际 socket 地址。地址簿使用 `EndpointAddr::can_connect_to` 筛选类型、地址族、可用性和回环范围；客户端发现模块直接调用 `paths.add_path`，socket 或传输失败由 Path 的发送和退休流程处理。重复 Pathway 复用已有路径。显式端口用于解析，TLS 使用去掉端口的主机名。解析失败或流结束后仍无可用路径时通知连接关闭；服务端不启动 DNS 查询。
 
-Endpoint 列表与 NAT 分类独立，outer 就绪即可用于普通通信。握手后，客户端和服务端通过 `ArcAddrBook::attach` 观察 Candidate；Puncher 按连接 scopes 过滤 Link 的 outer，生成 NEW_CANDIDATE。NAT 刷新与候选撤销只更新对应完整 Link 的通告和打洞事务，不自动退休已有路径。临时打洞 socket 不加入地址簿。
+Endpoint 列表与 NAT 分类独立，outer 就绪即可用于普通通信。握手确认并交付连接后，客户端和服务端调用 `puncher.observe_addr_book(scopes, terminator)`。Puncher 等待打洞模式确定，启用后才订阅全局地址簿，按连接 scopes 过滤候选快照和后续变化。NAT 刷新与候选撤销只更新对应完整 Link 的通告和打洞事务，不自动退休已有路径。临时打洞 socket 不加入地址簿。
 
 网络所有者通过 `tokio::spawn(ArcAddrBook::global().clone().change_then_publish_with_scope(qdns::NameService::get(), scopes))` 启动发布观察任务并持有句柄。任务先发布当前列表，再等待变化；按 scopes 过滤后调用 `qdns::Publish::publish`，空列表也发布以撤销旧记录。每次聚合发布将完整列表并发交给快照内的所有服务，等待全部完成，任一失败返回错误；相邻两次发布串行执行，失败记录日志并继续处理后续变化，慢发布期间的变化合并为最新列表。取消任务即停止观察及待完成的发布。域名与后端配置由 Publish 实现持有，trait 不再接收域名参数；watch 借用不会跨 publish 的 await。所有后端应在创建快照前注册。
 
@@ -151,7 +151,16 @@ Initial、Handshake、1-RTT 各自持有 typed receiver 并独立等待该空间
 
 ### Puncher 接线
 
-客户端和服务端创建 `Paths` 时就创建并持有 `ArcPuncher`，复用连接的可靠帧队列。`ProbeEncoder` 持有共享 Spaces 和握手 CID 句柄，在实际编码时查找 Data space，复用其 1-RTT 密钥和包号。地址观察仍在握手确认后启动；关闭时取消 Puncher 事务并释放临时 socket。1-RTT 接收流程解密认证后，将 `NEW_CANDIDATE`、`RETIRE_CANDIDATE`、`PUNCH_ME_NOW`、`PUNCH_HELLO`、`PUNCH_DONE` 交给该 Puncher；后两者保留收到数据报时的实际 `Link`，不从广告地址重建 UDP 地址。
+客户端和服务端默认声明 `enable_nat_traversal` 和 `active_candidate_limit`。调用 `endpoint.set_parameters(role, ParameterId::EnableNatTraversal, false)?` 可关闭指定角色的打洞。关闭后握手省略 `enable_nat_traversal`，仍发送已配置的 `active_candidate_limit`。连接不订阅候选，也不响应打洞帧。
+
+本端启用时，每条连接只根据本次握手和认证后的 1-RTT 帧选择一次格式。
+
+- 双方都声明打洞且都显式携带上限时，发送带 `retire_prior_to` 的 `NEW_CANDIDATE`。显式上限 2 也算声明。
+- 双方都声明打洞，但任一端缺少上限时，沿用 `ADD_ADDRESS`。旧格式只显式撤销地址。接收窗口跳过队首连续撤销的序号，超出窗口的旧版通告直接忽略。
+- 对端两个参数都缺失时，按普通 QUIC 传输，`connect` 和 `accept` 正常返回。收到合法的旧版 `ADD_ADDRESS` 后才启用旧格式。若 v0.12.0 对端一直没有候选可通告，本端也不会主动通告。
+- 对端只发送上限时，关闭该连接的打洞。未发布的、在旧帧号中加入 `retire_prior_to` 的格式不在兼容范围内。
+
+`Paths` 持有 `ArcPuncher`，复用连接的可靠帧队列。`ProbeEncoder` 持有共享 Spaces 和握手 CID 句柄，在实际编码时查找 Data space，复用其 1-RTT 密钥和包号。解密认证并完整解析后，连接将两种地址通告、`RETIRE_CANDIDATE` 和 `PUNCH_*` 帧交给 Puncher。`PUNCH_HELLO` 和 `PUNCH_DONE` 保留收到数据报时的实际 `Link`。连接关闭时取消打洞事务并释放临时 socket。
 
 Puncher 不接收 STUN server 参数。应用在创建常驻 socket 前调用 `Dock::bootstrap4(nodes)`、`bootstrap6(nodes)`，对应地址族的节点供自动映射探测和 NAT 分类使用。`StunProtocol::global()` 不做 DNS 查询，`stun_servers4(&self)`、`stun_servers6(&self)` 分别返回 Arc<[SocketAddrV4]>、Arc<[SocketAddrV6]> 快照，未配置时为空数组；DNS 和接口发现由外部负责。动态打洞创建临时 socket 后，从同一 STUN 实例取得对应地址族数组的首个节点并主动探测其映射。打洞本地端口统一传 0，由系统分配。
 

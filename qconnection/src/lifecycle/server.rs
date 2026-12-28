@@ -110,11 +110,7 @@ pub async fn server_growing(initial_space: Arc<InitialSpace>, rcvd_pkt: RcvdPack
                 progress.facts(),
                 paths.mpbuf_states.clone(),
             ));
-            let puncher = paths.puncher.clone();
-            puncher.set_candidate_limits(
-                parameters.local(ParameterId::ActiveCandidateLimit),
-                parameters.remote(ParameterId::ActiveCandidateLimit),
-            );
+            paths.puncher.negotiate(&parameters);
 
             for space in [&initial_space.space, &hs_space.0] {
                 let flight = tls_ctx.read_msg_at(space.epoch).await?;
@@ -159,13 +155,14 @@ pub async fn server_growing(initial_space: Arc<InitialSpace>, rcvd_pkt: RcvdPack
             progress.on_handshake_done(&paths);
 
             Ok::<_, Error>((
-                (summary.remote, local, qtransport::ArcConnection::new(summary.alpn.unwrap_or_default(), data_space, paths.clone())),
-                puncher,
+                summary.remote,
+                local,
+                qtransport::ArcConnection::new(summary.alpn.unwrap_or_default(), data_space, paths.clone()),
             ))
         };
         let result = any(establish, terminator.clone()).await.and_then(std::convert::identity);
 
-        let (connection, puncher) = match result {
+        let connection = match result {
             Ok(connection) => connection,
             Err(reason) => {
                 tracing::warn!(error = %reason, "QUIC server handshake failed");
@@ -173,18 +170,8 @@ pub async fn server_growing(initial_space: Arc<InitialSpace>, rcvd_pkt: RcvdPack
             }
         };
 
-        // Keep Paths alive until observation stops applying address events.
-        let (sender, candidates) = tokio::sync::mpsc::unbounded_channel();
-        qprotocol::ArcAddrBook::global().attach_puncher(sender);
-        let _observer = puncher.observe_candidates(candidates, scopes, {
-            let paths = paths.clone();
-            async move {
-                paths.terminator.clone().await;
-                drop(paths);
-            }
-        });
         (server.accept_cb)(connection);
-        terminator.await
+        paths.puncher.observe_addr_book(scopes, terminator).await
     };
 
     let facts = progress.facts();

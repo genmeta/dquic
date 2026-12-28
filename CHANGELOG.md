@@ -4,13 +4,21 @@
 
 ### Changed
 
-- **Wire incompatible:** NAT traversal peers must upgrade together.
-  `ADD_ADDRESS` is now `NEW_CANDIDATE` and carries a Retire Prior To field;
-  `REMOVE_ADDRESS` is now `RETIRE_CANDIDATE`. `AddAddressFrame` and
-  `RemoveAddressFrame` are renamed to `NewCandidateFrame` and
-  `RetireCandidateFrame`.
-- A peer that exceeds the `active_candidate_limit` transport parameter
-  (ID `0x3d7e90`, dquic advertises 64) is closed with `PROTOCOL_VIOLATION`.
+- NAT traversal now uses the `enable_nat_traversal` transport parameter
+  (`0x3d7e91`) and 1-RTT frames. With neither traversal parameter from the
+  peer, dquic waits for an authenticated `ADD_ADDRESS` before advertising
+  local candidates. Released peers such as v0.12.0 can initiate this exchange.
+- When both peers advertise traversal and `active_candidate_limit` (`0x3d7e90`),
+  they use `NEW_CANDIDATE` (`0x3d7e98/99`) with Retire Prior To. Exceeding
+  the negotiated limit results in `PROTOCOL_VIOLATION`. Legacy `ADD_ADDRESS`
+  keeps its original encoding (`0x3d7e90/91`). `RETIRE_CANDIDATE` retains
+  the wire format of `REMOVE_ADDRESS`.
+
+### Migration
+
+- Remove references to `ParameterId::ClientName` (`0xffee`). Clients no longer
+  send it and servers ignore it. Servers that rely on this parameter for
+  client identification, including v0.7.2, may treat named clients as anonymous.
 
 ## [0.12.0] - Unreleased
 

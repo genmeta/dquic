@@ -704,6 +704,9 @@ impl From<&ReliableFrame> for QuicFrame {
                 QuicFrame::RetireConnectionId { sequence_number: retire_connection_id_frame.sequence() as u32 }
             }
             ReliableFrame::HandshakeDone(_handshake_done_frame) => QuicFrame::HandshakeDone {},
+            ReliableFrame::AddAddress(frame) => {
+                QuicFrame::Unknow { frame_type_bytes: VarInt::from(frame.frame_type()).inner() as _, raw: None }
+            }
             ReliableFrame::NewCandidate(frame) => {
                 QuicFrame::Unknow { frame_type_bytes: VarInt::from(frame.frame_type()).inner() as _, raw: None }
             }
@@ -812,6 +815,7 @@ impl<D: Buffer> From<&Frame<D>> for QuicFrame {
             Frame::NewConnectionId(frame) => (&ReliableFrame::from(*frame)).into(),
             Frame::RetireConnectionId(frame) => (&ReliableFrame::from(*frame)).into(),
             Frame::HandshakeDone(frame) => (&ReliableFrame::from(*frame)).into(),
+            Frame::AddAddress(frame) => (&ReliableFrame::from(*frame)).into(),
             Frame::NewCandidate(frame) => (&ReliableFrame::from(*frame)).into(),
             Frame::RetireCandidate(frame) => (&ReliableFrame::from(*frame)).into(),
             Frame::PunchMeNow(frame) => (&ReliableFrame::from(*frame)).into(),
