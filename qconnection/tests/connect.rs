@@ -97,7 +97,7 @@ async fn missing_ocsp_depends_on_connect_target() {
     let _local = Registration::new(true);
     let client = QuicEndpoint::anonymous();
     let cert = CertificateDer::from_pem_slice(include_bytes!("keychain/localhost/ocsp-targets.cert")).unwrap();
-    let key = PrivateKeyDer::from_pem_slice(include_bytes!("keychain/localhost/server.key")).unwrap();
+    let key = qtls::load_private_key(PrivateKeyDer::from_pem_slice(include_bytes!("keychain/localhost/server.key")).unwrap()).unwrap();
     // The same certificate covers every target, including all four Interop Runner names.
     for (name, required) in [
         ("server", false),
@@ -111,7 +111,7 @@ async fn missing_ocsp_depends_on_connect_target() {
         ("node.dhttp.net.example", false),
     ] {
         let sni = name.trim_end_matches('.');
-        let identity = qbase::endpoint::Endpoint::new(sni, vec![cert.clone()], key.clone_key(), Vec::new()).unwrap();
+        let identity = qbase::endpoint::Endpoint::new(sni, vec![cert.clone()], key.clone(), Vec::new());
         QuicEndpoint::from(identity).listen(Scope::Loopback, |_| {}).unwrap();
         let hostname = format!("{name}:{}", server_socket.0.address().port());
         let (send, records) = mpsc::unbounded();
@@ -367,14 +367,12 @@ async fn reject_wrong_server_identity() {
     let server_socket = Registration::new(false);
     let _local = Registration::new(true);
     let identity = common::identity();
-    use tls_backend::pki_types::pem::PemObject;
     let wrong = qbase::endpoint::Endpoint::new(
         "wrong.test",
         identity.cert_chain().to_vec(),
-        qtls::PrivateKeyDer::from_pem_slice(include_bytes!("keychain/localhost/server.key")).unwrap(),
+        identity.signing_key().clone(),
         identity.ocsp().to_vec(),
-    )
-    .unwrap();
+    );
     let mut server = QuicEndpoint::from(wrong);
     for (id, value) in qbase::param::ServerParameters::default().iter() {
         server.set_parameters(Role::Server, *id, value.clone()).unwrap();
@@ -396,7 +394,6 @@ async fn reject_wrong_server_identity() {
 }
 
 async fn reject_invalid_client_ocsp(ocsp: &[u8]) {
-    use tls_backend::pki_types::pem::PemObject;
     let server_socket = Registration::new(false);
     let _local = Registration::new(true);
     let server = common::quic_endpoint();
@@ -407,13 +404,8 @@ async fn reject_invalid_client_ocsp(ocsp: &[u8]) {
         })
         .unwrap();
     let identity = common::identity();
-    let invalid = qbase::endpoint::Endpoint::new(
-        "localhost",
-        identity.cert_chain().to_vec(),
-        qtls::PrivateKeyDer::from_pem_slice(include_bytes!("keychain/localhost/server.key")).unwrap(),
-        ocsp.to_vec(),
-    )
-    .unwrap();
+    let invalid =
+        qbase::endpoint::Endpoint::new("localhost", identity.cert_chain().to_vec(), identity.signing_key().clone(), ocsp.to_vec());
     let mut client = QuicEndpoint::from(invalid);
     for (id, value) in qbase::param::ClientParameters::default().iter() {
         client.set_parameters(Role::Client, *id, value.clone()).unwrap();

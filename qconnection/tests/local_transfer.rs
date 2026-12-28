@@ -139,7 +139,8 @@ fn identity(server: bool) -> Result<Arc<Endpoint>, Error> {
             include_bytes!("keychain/localhost/client.ocsp"),
         )
     };
-    Ok(Endpoint::new(name, vec![qtls::CertificateDer::from_pem_slice(cert)?], qtls::PrivateKeyDer::from_pem_slice(key)?, ocsp.to_vec())?)
+    let key = qtls::load_private_key(qtls::PrivateKeyDer::from_pem_slice(key)?)?;
+    Ok(Endpoint::new(name, vec![qtls::CertificateDer::from_pem_slice(cert)?], key, ocsp.to_vec()))
 }
 
 async fn send(connection: &ArcConnection, payload: Arc<[u8]>, count: usize) -> Result<u64, Error> {

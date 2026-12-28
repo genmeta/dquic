@@ -13,7 +13,7 @@ use std::{
 use clap::Parser;
 use dquic::{
     ArcAddrBook, ArcConnection, CertificateDer, Dock, Endpoint, NameService, ParameterId, PrivateKeyDer, QuicEndpoint, Role, RootCerts,
-    Scopes, ServerRegistry, SystemDNS, qtls::PemObject,
+    Scopes, ServerRegistry, SystemDNS, load_private_key, qtls::PemObject,
 };
 use http09::Request;
 use tokio::{fs, task::JoinSet};
@@ -121,10 +121,10 @@ fn configure(endpoint: &mut QuicEndpoint, role: Role, keylog: bool, testcase: &s
 async fn run_server(options: &Options, testcase: &str) -> Result<(), Error> {
     let certificates = fs::read(options.certs.join("cert.pem")).await?;
     let certificates = CertificateDer::pem_slice_iter(&certificates).collect::<Result<Vec<_>, _>>()?;
-    let key = PrivateKeyDer::from_pem_slice(&fs::read(options.certs.join("priv.key")).await?)?;
+    let key = load_private_key(PrivateKeyDer::from_pem_slice(&fs::read(options.certs.join("priv.key")).await?)?)?;
     let root = Arc::new(fs::canonicalize(&options.www).await?);
     for name in &options.name {
-        let identity = Endpoint::new(name, certificates.clone(), key.clone_key(), Vec::new())?;
+        let identity = Endpoint::new(name, certificates.clone(), key.clone(), Vec::new());
         let mut endpoint: QuicEndpoint = identity.into();
         configure(&mut endpoint, Role::Server, options.keylog, testcase)?;
         let root = root.clone();

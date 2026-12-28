@@ -46,15 +46,13 @@ async fn authenticated_endpoints_exchange_stream_data_on_one_socket() {
     NameService::add(Arc::new(Resolver(peer)));
 
     let server = common::quic_endpoint();
-    let client = QuicEndpoint::from(
-        qbase::endpoint::Endpoint::new(
-            "client",
-            vec![qtls::CertificateDer::from_pem_slice(include_bytes!("keychain/localhost/client.cert")).unwrap()],
-            qtls::PrivateKeyDer::from_pem_slice(include_bytes!("keychain/localhost/client.key")).unwrap(),
-            include_bytes!("keychain/localhost/client.ocsp").to_vec(),
-        )
-        .unwrap(),
-    );
+    let key = qtls::PrivateKeyDer::from_pem_slice(include_bytes!("keychain/localhost/client.key")).unwrap();
+    let client = QuicEndpoint::from(qbase::endpoint::Endpoint::new(
+        "client",
+        vec![qtls::CertificateDer::from_pem_slice(include_bytes!("keychain/localhost/client.cert")).unwrap()],
+        qtls::load_private_key(key).unwrap(),
+        include_bytes!("keychain/localhost/client.ocsp").to_vec(),
+    ));
     let (accepted, mut incoming) = tokio::sync::mpsc::unbounded_channel();
     server
         .listen(Scope::Loopback, move |connection| {

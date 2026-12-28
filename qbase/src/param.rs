@@ -8,7 +8,7 @@ use crate::{
     cid::ConnectionId,
     error::{ErrorKind, QuicError},
     frame::FrameType,
-    role::Role,
+    role::{Client, Role, Server},
 };
 
 pub mod core;
@@ -20,6 +20,22 @@ pub use self::{
     core::{ClientParameters, ParameterId, ParameterValue, ParameterValueType, ServerParameters},
     io::*,
 };
+
+pub trait RequiredParameters {
+    fn required_parameters() -> impl IntoIterator<Item = ParameterId>;
+}
+
+impl RequiredParameters for Client {
+    fn required_parameters() -> impl IntoIterator<Item = ParameterId> {
+        [ParameterId::InitialSourceConnectionId].into_iter()
+    }
+}
+
+impl RequiredParameters for Server {
+    fn required_parameters() -> impl IntoIterator<Item = ParameterId> {
+        [ParameterId::InitialSourceConnectionId, ParameterId::OriginalDestinationConnectionId].into_iter()
+    }
+}
 
 /// Requires that the connection IDs in the transport parameters of
 /// the received Initial packet must match those used during the

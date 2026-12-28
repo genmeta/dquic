@@ -11,6 +11,7 @@ categories.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+dmaterial.workspace = true
 qbase.workspace = true
 qconnection.workspace = true
 qprotocol.workspace = true

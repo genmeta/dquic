@@ -132,6 +132,23 @@ fn test_invalid_frame_type() {
 }
 
 #[test]
+fn reliable_address_frames_report_their_wire_size() {
+    for addr in ["127.0.0.1:4433", "[::1]:4433"] {
+        let addr = addr.parse().unwrap();
+        let nat = qbase::net::NatType::FullCone;
+        for frame in [
+            ReliableFrame::NewCandidate(NewCandidateFrame::new(64, addr, 1, nat)),
+            ReliableFrame::PunchMeNow(PunchMeNowFrame::new(1, 64, addr, 1, nat)),
+        ] {
+            let mut buf = bytes::BytesMut::new();
+            buf.put_frame(&frame);
+            assert_eq!(frame.encoding_size(), buf.len());
+            assert_eq!(frame.max_encoding_size(), 4 + 4 * 8 + 18);
+        }
+    }
+}
+
+#[test]
 fn test_frame_reader_parses_new_candidate_frame() {
     use qbase::frame::io::WriteFrame;
 

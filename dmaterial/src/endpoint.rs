@@ -1,6 +1,6 @@
 use std::{fmt, sync::Arc};
 
-use qtls::{CertificateDer, PrivateKeyDer, SigningKey};
+use rustls::{pki_types::CertificateDer, sign::SigningKey};
 pub use x509_parser::extensions::ExtendedKeyUsage;
 use x509_parser::{
     certificate::X509Certificate, extensions::ParsedExtension, oid_registry::OID_X509_EXT_SUBJECT_KEY_IDENTIFIER, parse_x509_certificate,
@@ -38,20 +38,13 @@ impl fmt::Debug for Endpoint {
 }
 
 impl Endpoint {
-    /// Loads the private key with the default qtls crypto provider.
+    /// Builds an endpoint with an already loaded signing key.
     ///
     /// Names and certificate material are retained as supplied. The handshake
     /// checks the certificate chain, key match, validity and trust.
-    /// An unusable private key is returned immediately as an error.
     /// An empty OCSP staple is allowed here. The peer enforces its handshake policy.
-    pub fn new(
-        name: &str,
-        certs: Vec<CertificateDer<'static>>,
-        key: PrivateKeyDer<'static>,
-        ocsp: Vec<u8>,
-    ) -> Result<Arc<Self>, qtls::RustlsError> {
-        let signing_key = qtls::default_provider().key_provider.load_private_key(key)?;
-        Ok(Arc::new(Self { name: name.to_owned(), cert: certs, key: signing_key, ocsp }))
+    pub fn new(name: &str, certs: Vec<CertificateDer<'static>>, key: Arc<dyn SigningKey>, ocsp: Vec<u8>) -> Arc<Self> {
+        Arc::new(Self { name: name.to_owned(), cert: certs, key, ocsp })
     }
 
     pub fn name(&self) -> &str {

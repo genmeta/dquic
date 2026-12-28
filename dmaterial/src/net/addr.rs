@@ -8,7 +8,7 @@ use std::{
 use bytes::BufMut;
 use serde::{Deserialize, Serialize};
 
-use crate::net::{AddrFamily, Family, be_socket_addr, route::Scope};
+use crate::net::{AddrFamily, Family, SocketAddrSize, be_socket_addr, route::Scope};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
@@ -174,11 +174,11 @@ impl EndpointAddr {
 
     pub fn encoding_size(&self) -> usize {
         match self {
-            EndpointAddr::Direct { addr: SocketAddr::V4(_) } => 2 + 4,
-            EndpointAddr::Direct { addr: SocketAddr::V6(_) } => 2 + 16,
-            EndpointAddr::Mediate { agent: SocketAddr::V4(_), outer: SocketAddr::V4(_) } => 2 + 4 + 2 + 4,
-            EndpointAddr::Mediate { agent: SocketAddr::V6(_), outer: SocketAddr::V6(_) } => 2 + 16 + 2 + 16,
-            _ => unimplemented!("Unix socket addresses are not supported"),
+            Self::Direct { addr } => addr.encoding_size(),
+            Self::Mediate { agent, outer } => {
+                assert_eq!(agent.family(), outer.family());
+                agent.encoding_size() + outer.encoding_size()
+            }
         }
     }
 }

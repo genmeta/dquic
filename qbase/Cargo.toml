@@ -13,7 +13,7 @@ categories.workspace = true
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-bitflags = { workspace = true }
+dmaterial.workspace = true
 bytes = { workspace = true }
 derive_more = { workspace = true, features = [
     "as_ref",
@@ -36,8 +36,6 @@ serde = { workspace = true, features = ["derive"] }
 smallvec = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "time", "io-util"] }
-x509-parser = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util", "macros"] }
-rustls = { workspace = true, features = ["ring"] }

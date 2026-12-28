@@ -28,9 +28,8 @@ impl From<ResetStreamFrame> for StreamError {
 impl From<StreamError> for io::Error {
     fn from(value: StreamError) -> Self {
         match value {
-            error @ (StreamError::Connection(..) | StreamError::Reset(..) | StreamError::Stopped(_)) => {
-                io::Error::new(io::ErrorKind::BrokenPipe, error)
-            }
+            error @ StreamError::Connection(_) => io::Error::new(io::ErrorKind::ConnectionAborted, error),
+            error @ (StreamError::Reset(..) | StreamError::Stopped(_)) => io::Error::new(io::ErrorKind::BrokenPipe, error),
             error @ StreamError::Finished => io::Error::new(io::ErrorKind::Unsupported, error),
         }
     }

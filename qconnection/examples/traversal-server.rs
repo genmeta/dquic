@@ -20,9 +20,9 @@ async fn main() -> Result<(), Error> {
     let identity = Endpoint::new(
         "localhost",
         vec![qtls::CertificateDer::from_pem_slice(include_bytes!("../tests/keychain/localhost/server.cert"))?],
-        qtls::PrivateKeyDer::from_pem_slice(include_bytes!("../tests/keychain/localhost/server.key"))?,
+        qtls::load_private_key(qtls::PrivateKeyDer::from_pem_slice(include_bytes!("../tests/keychain/localhost/server.key"))?)?,
         include_bytes!("../tests/keychain/localhost/server.ocsp").to_vec(),
-    )?;
+    );
     let endpoint = QuicEndpoint::from(identity);
 
     let (sender, mut incoming) = mpsc::unbounded_channel();

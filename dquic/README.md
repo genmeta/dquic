@@ -7,7 +7,7 @@
 
 The crate also exports endpoint identities, stream types and errors, `Role`, transport
 parameters, `Dock`, `UdpSocket`, `ArcAddrBook`, `NameService`, `SystemDNS`,
-`RootCerts`, `CertificateDer`, `PrivateKeyDer`, and `default_provider` at its root. The `qbase`, `qconnection`,
+`RootCerts`, `CertificateDer`, `PrivateKeyDer`, `load_private_key`, and `default_provider` at its root. The `qbase`, `qconnection`,
 `qprotocol`, `qdns`, `qtls`, and `qtransport` crates are available through
 their own namespaces for parameter configuration, network registration,
 resolution, TLS, and lower-level connection wiring.
@@ -42,6 +42,10 @@ with protocol defaults for missing fields. ALPN defaults to `h3`. Configure tran
 `set_parameters(role, id, value)`. `Connected` and `Accepted` report the actual
 handshake identities. Dropping a pending connect future closes its unclaimed
 connection and stops discovery through the normal lifecycle.
+
+`Endpoint::new` takes an `Arc<dyn qtls::SigningKey>` and returns an `Arc<Endpoint>`.
+Use `load_private_key(der)?` to load a DER key with the configured TLS backend.
+Multiple endpoints can share the same signing key.
 
 Use `Endpoint::leaf_cert()` to inspect the local leaf certificate, `usage()`
 for its extended key usages and `subject_id()` for the DHTTP sequence and ID.

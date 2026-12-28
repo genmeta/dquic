@@ -1,7 +1,3 @@
-#[path = "net/addr.rs"]
-mod addr;
-#[path = "net/route.rs"]
-mod route;
 #[path = "net/waker.rs"]
 mod waker;
 

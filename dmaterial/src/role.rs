@@ -1,10 +1,8 @@
 use std::{fmt, ops};
 
-use crate::param::ParameterId;
-
 /// Roles in the QUIC protocol, including client and server.
 ///
-/// The least significant bit (0x01) of the [`StreamId`](crate::sid) identifies the initiator role of the stream.
+/// The least significant bit (0x01) of the [`StreamId`](crate::stream::StreamId) identifies the initiator role of the stream.
 /// Client-initiated streams have even-numbered stream IDs (with the bit set to 0),
 /// and server-initiated streams have odd-numbered stream IDs (with the bit set to 1).
 /// See [section-2.1-3](https://www.rfc-editor.org/rfc/rfc9000.html#section-2.1-3)
@@ -24,7 +22,7 @@ use crate::param::ParameterId;
 /// # Example
 ///
 /// ```
-/// use qbase::role::Role;
+/// use dmaterial::role::Role;
 ///
 /// let local = Role::Client;
 /// let peer = !local;
@@ -63,10 +61,6 @@ pub trait IntoRole {
     fn into_role() -> Role;
 }
 
-pub trait RequiredParameters {
-    fn required_parameters() -> impl IntoIterator<Item = ParameterId>;
-}
-
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Client;
 
@@ -82,12 +76,6 @@ impl IntoRole for Client {
     }
 }
 
-impl RequiredParameters for Client {
-    fn required_parameters() -> impl IntoIterator<Item = ParameterId> {
-        [ParameterId::InitialSourceConnectionId].into_iter()
-    }
-}
-
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Server;
 
@@ -100,11 +88,5 @@ impl From<Server> for Role {
 impl IntoRole for Server {
     fn into_role() -> Role {
         Role::Server
-    }
-}
-
-impl RequiredParameters for Server {
-    fn required_parameters() -> impl IntoIterator<Item = ParameterId> {
-        [ParameterId::InitialSourceConnectionId, ParameterId::OriginalDestinationConnectionId].into_iter()
     }
 }

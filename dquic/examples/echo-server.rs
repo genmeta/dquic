@@ -3,7 +3,9 @@
 //! Omit it to let the OS choose the outgoing interface.
 use std::sync::Arc;
 
-use dquic::{ArcConnection, CertificateDer, Dock, Endpoint, PrivateKeyDer, QuicEndpoint, RootCerts, Scope::Loopback, UdpSocket};
+use dquic::{
+    ArcConnection, CertificateDer, Dock, Endpoint, PrivateKeyDer, QuicEndpoint, RootCerts, Scope::Loopback, UdpSocket, load_private_key,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -24,9 +26,9 @@ async fn main() -> Result<(), Error> {
     let endpoint = Endpoint::new(
         "localhost",
         vec![CertificateDer::from(include_bytes!("keychain/server.der").as_slice())],
-        PrivateKeyDer::try_from(include_bytes!("keychain/server.key.der").as_slice())?,
+        load_private_key(PrivateKeyDer::try_from(include_bytes!("keychain/server.key.der").as_slice())?)?,
         include_bytes!("keychain/server.ocsp").to_vec(),
-    )?;
+    );
     Dock::global().with_socket_factory(Arc::new(move |addr| UdpSocket::bind(addr, ifindex)));
     let _socket = Dock::global().use_socket("127.0.0.1:4433".parse()?)?;
 

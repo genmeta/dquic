@@ -36,14 +36,15 @@ mod endpoint {
         let client_address = client_socket.socket().address();
         ArcAddrBook::global().add_sock_addr(client_address);
         let authority = format!("localhost:{}", server_socket.socket().address().port());
+        let key = PrivateKeyDer::from_pem_slice(include_bytes!("../../qtls/tests/keychain/localhost/server.key")).unwrap();
+        let key = load_private_key(key).unwrap();
         for testcase in ["keyupdate", "http3"] {
             let identity = Endpoint::new(
                 "localhost",
                 vec![CertificateDer::from_pem_slice(include_bytes!("../../qtls/tests/keychain/localhost/server.cert")).unwrap()],
-                PrivateKeyDer::from_pem_slice(include_bytes!("../../qtls/tests/keychain/localhost/server.key")).unwrap(),
+                key.clone(),
                 Vec::new(),
-            )
-            .unwrap();
+            );
             let mut server: QuicEndpoint = identity.into();
             configure(&mut server, Role::Server, false, testcase).unwrap();
             if testcase == "http3" {
@@ -345,7 +346,7 @@ async fn quic_http09_transfers_with_small_windows() {
 
     use dquic::{
         ArcAddrBook, CertificateDer, Dock, Endpoint, NameService, ParameterId, PrivateKeyDer, QuicEndpoint, Role, RootCerts, Scope,
-        ServerRegistry, SystemDNS, qtls::PemObject,
+        ServerRegistry, SystemDNS, load_private_key, qtls::PemObject,
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -354,13 +355,13 @@ async fn quic_http09_transfers_with_small_windows() {
     let payload: Vec<_> = (0..64 * 1024 + 17).map(|n| (n % 251) as u8).collect();
     std::fs::write(root.join("payload.bin"), &payload).unwrap();
     RootCerts::set([CertificateDer::from_pem_slice(include_bytes!("../../qtls/tests/keychain/localhost/ca.cert")).unwrap()]).unwrap();
+    let key = PrivateKeyDer::from_pem_slice(include_bytes!("../../qtls/tests/keychain/localhost/server.key")).unwrap();
     let identity = Endpoint::new(
         "localhost",
         vec![CertificateDer::from_pem_slice(include_bytes!("../../qtls/tests/keychain/localhost/server.cert")).unwrap()],
-        PrivateKeyDer::from_pem_slice(include_bytes!("../../qtls/tests/keychain/localhost/server.key")).unwrap(),
+        load_private_key(key).unwrap(),
         Vec::new(),
-    )
-    .unwrap();
+    );
     let server_socket = Dock::global().ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
     let client_socket = Dock::global().ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
     let client_address = client_socket.socket().address();

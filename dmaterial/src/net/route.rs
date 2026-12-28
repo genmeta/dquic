@@ -5,13 +5,10 @@ use derive_more::{Deref, DerefMut};
 use nom::number::streaming::be_u8;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    frame::EncodeSize,
-    net::{
-        Family,
-        addr::{EndpointAddr, Kind, WriteEndpointAddr, be_endpoint_addr},
-        be_socket_addr,
-    },
+use crate::net::{
+    Family, SocketAddrSize,
+    addr::{EndpointAddr, Kind, WriteEndpointAddr, be_endpoint_addr},
+    be_socket_addr,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -121,8 +118,8 @@ pub trait WritePathway<E> {
 
 impl<T: BufMut> WritePathway<EndpointAddr> for T {
     fn put_pathway(&mut self, pathway: &Pathway<EndpointAddr>) {
-        self.put_endpoint_addr(pathway.local.clone());
-        self.put_endpoint_addr(pathway.remote.clone());
+        self.put_endpoint_addr(pathway.local);
+        self.put_endpoint_addr(pathway.remote);
     }
 }
 
@@ -171,20 +168,16 @@ impl<T: BufMut> WriteLink for T {
     }
 }
 
-impl EncodeSize for Link {
-    fn max_encoding_size(&self) -> usize {
-        1 + self.src.max_encoding_size() + self.dst.max_encoding_size()
-    }
-
-    fn encoding_size(&self) -> usize {
-        1 + self.src.encoding_size() + self.dst.encoding_size()
-    }
-}
-
 impl Link {
+    pub const MAX_SIZE: usize = 1 + 2 * SocketAddr::MAX_SIZE;
+
     #[inline]
     pub fn new(src: SocketAddr, dst: SocketAddr) -> Self {
         Self { src, dst }
+    }
+
+    pub fn encoding_size(&self) -> usize {
+        1 + self.src.encoding_size() + self.dst.encoding_size()
     }
 
     #[inline]
@@ -246,10 +239,8 @@ impl Route {
 
     /// Create a new empty packet header for receive packets.
     pub fn empty() -> Self {
-        let src = SocketAddr::from(([0, 0, 0, 0], 0));
-        let dst = SocketAddr::from(([0, 0, 0, 0], 0));
-        let link = Link::new(SocketAddr::from(src), SocketAddr::from(dst));
-        Self::new(link.into(), Line::default())
+        let line = Line::default();
+        Self::new(line.link.into(), line)
     }
 
     pub fn pathway(&self) -> Pathway {

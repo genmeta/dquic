@@ -785,7 +785,7 @@ mod tests {
         assert!(is_fresh);
         assert_eq!(buf_map.0, vec![State::encode(0, Color::Flighting), State::encode(50, Color::Lost), State::encode(120, Color::Pending)]);
 
-        buf_map.0.get_mut(0).unwrap().set_color(Color::Recved);
+        buf_map.0.front_mut().unwrap().set_color(Color::Recved);
         let (range, is_fresh) = buf_map.pick(|_| Some(20), usize::MAX, u64::MAX).unwrap();
         assert_eq!(range, 50..70);
         assert!(!is_fresh);

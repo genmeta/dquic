@@ -166,9 +166,9 @@ let endpoint = Endpoint::new(
     vec![CertificateDer::from(
         include_bytes!("keychain/server.der").as_slice(),
     )],
-    PrivateKeyDer::try_from(include_bytes!("keychain/server.key.der").as_slice())?,
+    load_private_key(PrivateKeyDer::try_from(include_bytes!("keychain/server.key.der").as_slice())?)?,
     include_bytes!("keychain/server.ocsp").to_vec(),
-)?;
+);
 
 let endpoint: QuicEndpoint = endpoint.into();
 endpoint.listen(Loopback, |(_, _, connection)| {
