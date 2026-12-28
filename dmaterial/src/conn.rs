@@ -1,7 +1,28 @@
+use std::borrow::Cow;
+
 use crate::{
     Role, VarInt,
     stream::{CancelStream, StopSending, StreamId},
 };
+
+/// Application close information carried by a transport error.
+pub trait MaybeAppError {
+    /// Return the application code and reason for a local or peer application close.
+    /// Transport failures without an application code return `None`.
+    fn try_get_app_error(&self) -> Option<(VarInt, Cow<'_, str>)>;
+}
+
+impl MaybeAppError for std::io::Error {
+    fn try_get_app_error(&self) -> Option<(VarInt, Cow<'_, str>)> {
+        None
+    }
+}
+
+impl MaybeAppError for std::convert::Infallible {
+    fn try_get_app_error(&self) -> Option<(VarInt, Cow<'_, str>)> {
+        match *self {}
+    }
+}
 
 /// Stream access on an established QUIC connection.
 ///
@@ -14,7 +35,7 @@ use crate::{
 #[expect(clippy::type_complexity, reason = "Return stream IDs together with their read and write halves")]
 pub trait Transport: Send + Sync + 'static {
     /// Terminal connection error reported by the transport.
-    type Error: std::error::Error + Send + Sync + 'static;
+    type Error: std::error::Error + MaybeAppError + Send + Sync + 'static;
 
     /// FIN reads as EOF. Resets and connection failures are reported through I/O errors.
     type StreamReader: tokio::io::AsyncRead + StopSending + Unpin + Send + 'static;
