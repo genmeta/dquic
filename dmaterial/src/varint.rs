@@ -203,7 +203,7 @@ use nom::{IResult, Parser, bits::streaming::take, combinator::flat_map, error::E
 ///
 /// ## Example
 /// ```
-/// use qbase::varint::be_varint;
+/// use dmaterial::varint::be_varint;
 ///
 /// let input = &[0b01000000, 0x01][..];
 /// let result = be_varint(input);
@@ -230,7 +230,7 @@ pub trait WriteVarInt: BufMut {
     /// # Example
     /// ```rust
     /// use bytes::BufMut;
-    /// use qbase::varint::{EncodeBytes, VarInt, WriteVarInt};
+    /// use dmaterial::varint::{EncodeBytes, VarInt, WriteVarInt};
     ///
     /// let val = VarInt::from_u32(1);
     /// let mut encode_buf = [0u8; 8];

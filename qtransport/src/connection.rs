@@ -66,6 +66,7 @@ impl ArcConnection {
 }
 
 impl Transport for ArcConnection {
+    type Error = Error;
     type StreamReader = StreamReader;
     type StreamWriter = StreamWriter;
 

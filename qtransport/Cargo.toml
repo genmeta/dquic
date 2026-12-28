@@ -8,6 +8,7 @@ repository.workspace = true
 description = "Established QUIC connections and composable packet transport"
 
 [dependencies]
+dmaterial.workspace = true
 qbase.workspace = true
 qrecovery.workspace = true
 qcongestion.workspace = true

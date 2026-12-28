@@ -9,6 +9,8 @@
 //! TLS key logging is controlled
 //! by [`TlsClient::set_keylog`] and [`TlsServer::set_keylog`], independently of features.
 
+use std::sync::Arc;
+
 mod authority;
 mod config;
 mod epoch;
@@ -51,6 +53,11 @@ pub use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime, pem::PemObject},
     sign::SigningKey,
 };
+
+/// Load a DER private key with the signing backend selected by [`default_provider`].
+pub fn load_private_key(key: PrivateKeyDer<'static>) -> Result<Arc<dyn SigningKey>, RustlsError> {
+    default_provider().key_provider.load_private_key(key)
+}
 
 /// QUIC versions whose TLS labels and Initial salts are supported by this crate.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]

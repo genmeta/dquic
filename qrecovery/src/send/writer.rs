@@ -5,6 +5,7 @@ use std::{
 };
 
 use bytes::Bytes;
+pub use dmaterial::CancelStream;
 use futures::Sink;
 use qbase::{
     frame::{ResetStreamFrame, io::SendFrame},
@@ -15,21 +16,6 @@ use tokio::io::{self, AsyncWrite};
 
 use super::sender::{ArcSender, Sender};
 use crate::streams::{GetStreamId, error::StreamError};
-
-pub trait CancelStream {
-    /// Cancels the stream with the given error code.
-    ///
-    /// If all data has been sent and acknowledged by the peer, or the stream has been reset, this
-    /// method will do nothing.
-    ///
-    /// Otherwise, a [`RESET_STREAM frame`] will be sent to the peer, and the stream will be reset,
-    /// neither new data nor lost data will be sent.
-    ///
-    /// The application protocol defines the meaning of the [`VarInt`] error code.
-    ///
-    /// [`RESET_STREAM frame`]: https://www.rfc-editor.org/rfc/rfc9000.html#name-reset_stream-frames
-    fn cancel(&mut self, err_code: VarInt);
-}
 
 /// The writer part of a QUIC stream.
 ///

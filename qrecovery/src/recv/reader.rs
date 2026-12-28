@@ -6,6 +6,7 @@ use std::{
 };
 
 use bytes::Bytes;
+pub use dmaterial::StopSending;
 use futures::Stream;
 use qbase::{
     frame::{MaxStreamDataFrame, StopSendingFrame, io::SendFrame},
@@ -17,22 +18,6 @@ use tokio::io::{AsyncRead, ReadBuf};
 
 use super::recver::{ArcRecver, Recver};
 use crate::streams::{GetStreamId, error::StreamError};
-
-pub trait StopSending {
-    /// Tell peer to stop sending data with the given error code.
-    ///
-    /// If all data has been received (the stream has closed), or the stream has been reset, this method will do
-    /// nothing.
-    ///
-    /// Otherwise, send a [`STOP_SENDING frame`] and wake the pending reader. If FIN and all
-    /// stream data arrive before the next read, the data remains readable. Once a read returns
-    /// [`StreamError::Stopped`], later reads keep returning the same error.
-    ///
-    /// The application protocol defines the meaning of the [`VarInt`] error code.
-    ///
-    /// [`STOP_SENDING frame`]: https://www.rfc-editor.org/rfc/rfc9000.html#name-stop_sending-frames
-    fn stop(&mut self, error_code: VarInt);
-}
 
 /// The reader part of a QUIC stream.
 ///

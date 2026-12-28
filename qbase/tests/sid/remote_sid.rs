@@ -30,3 +30,19 @@ fn test_try_accept_sid() {
     let error: ExceedLimitError = remote.try_accept_sid(sid).unwrap_err();
     assert_eq!(error.to_string(), format!("{sid} exceed limit: 10"));
 }
+
+#[test]
+fn last_remote_stream_is_allocated_once() {
+    use qbase::sid::{Dir, MAX_STREAMS_LIMIT, handy::DemandConcurrency};
+
+    let remote = ArcRemoteStreamIds::new(Role::Server, 0, MAX_STREAMS_LIMIT, MaxStreamsFrameTx::default(), Box::new(DemandConcurrency));
+    let before = StreamId::new(Role::Server, Dir::Uni, MAX_STREAMS_LIMIT - 1);
+    assert!(matches!(remote.try_accept_sid(before), Ok(AcceptSid::New(_))));
+    let last = StreamId::from(VarInt::MAX);
+    let AcceptSid::New(mut range) = remote.try_accept_sid(last).unwrap() else {
+        panic!("expected the last stream")
+    };
+    assert_eq!(range.next(), Some(last));
+    assert_eq!(range.next(), None);
+    assert_eq!(remote.try_accept_sid(last), Ok(AcceptSid::Old));
+}

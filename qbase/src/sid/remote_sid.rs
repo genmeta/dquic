@@ -35,19 +35,18 @@ pub enum AcceptSid {
 /// see [`ArcRemoteStreamIds::try_accept_sid`] and [`AcceptSid::New`].
 #[derive(Debug, PartialEq)]
 pub struct NeedCreate {
-    start: StreamId,
+    start: u64,
     end: StreamId,
 }
 
 impl Iterator for NeedCreate {
     type Item = StreamId;
     fn next(&mut self) -> Option<Self::Item> {
-        if self.start > self.end {
+        if self.start > self.end.id() {
             None
         } else {
-            // Safety: Since being generated from "StreamIds", they could not overflow.
-            let id = self.start;
-            self.start = unsafe { self.start.next_unchecked() };
+            let id = StreamId::new(self.end.role(), self.end.dir(), self.start);
+            self.start += 1;
             Some(id)
         }
     }
@@ -58,7 +57,7 @@ impl Iterator for NeedCreate {
 struct RemoteStreamIds<MAX> {
     role: Role,                               // The role of the peer
     max: [u64; 2],                            // The maximum stream ID that limit peer to create
-    unallocated: [StreamId; 2],               // The stream ID that peer has not used
+    unallocated: [u64; 2],                    // The stream ID that peer has not used
     ctrl: Box<dyn ControlStreamsConcurrency>, // The strategy to control the concurrency of streams
     max_tx: MAX,                              // The channel to send the MAX_STREAMS frame to peer
 }
@@ -70,13 +69,7 @@ where
     /// Create a new [`RemoteStreamIds`] with the given role,
     /// and maximum number of streams that can be created by peer in each [`Dir`].
     fn new(role: Role, max_bi: u64, max_uni: u64, max_tx: MAX, ctrl: Box<dyn ControlStreamsConcurrency>) -> Self {
-        Self {
-            role,
-            max: [max_bi, max_uni],
-            unallocated: [StreamId::new(role, Dir::Bi, 0), StreamId::new(role, Dir::Uni, 0)],
-            ctrl,
-            max_tx,
-        }
+        Self { role, max: [max_bi, max_uni], unallocated: [0, 0], ctrl, max_tx }
     }
 
     /// Returns the role of the peer.
@@ -91,11 +84,11 @@ where
             return Err(ExceedLimitError(sid, self.max[idx]));
         }
         let cur = &mut self.unallocated[idx];
-        if sid < *cur {
+        if sid.id() < *cur {
             Ok(AcceptSid::Old)
         } else {
             let start = *cur;
-            *cur = unsafe { sid.next_unchecked() };
+            *cur = sid.id() + 1;
             if let Some(max_streams) = self.ctrl.on_accept_streams(sid.dir(), sid.id()) {
                 self.max[idx] = max_streams;
                 self.max_tx.send_frame([MaxStreamsFrame::with(

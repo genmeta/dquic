@@ -7,7 +7,7 @@ use super::{
     io::{WriteFrame, WriteFrameType},
 };
 use crate::{
-    net::{AddrFamily, Family, NatType, be_socket_addr},
+    net::{AddrFamily, Family, NatType, SocketAddrSize, WriteSocketAddr, be_socket_addr},
     varint::{VarInt, WriteVarInt, be_varint},
 };
 
@@ -56,7 +56,7 @@ impl GetFrameType for PunchMeNowFrame {
 
 impl EncodeSize for PunchMeNowFrame {
     fn max_encoding_size(&self) -> usize {
-        4 + 8 + 8 + self.address.max_encoding_size() + 8 + 8
+        4 + 4 * VarInt::MAX_SIZE + SocketAddr::MAX_SIZE
     }
 
     fn encoding_size(&self) -> usize {
@@ -110,11 +110,7 @@ impl<T: bytes::BufMut> WriteFrame<PunchMeNowFrame> for T {
         self.put_frame_type(frame.frame_type());
         self.put_varint(&frame.local_seq);
         self.put_varint(&frame.remote_seq);
-        self.put_u16(frame.address.port());
-        match frame.address.ip() {
-            std::net::IpAddr::V4(ipv4) => self.put_slice(&ipv4.octets()),
-            std::net::IpAddr::V6(ipv6) => self.put_slice(&ipv6.octets()),
-        }
+        self.put_socket_addr(&frame.address);
         self.put_varint(&frame.tire);
         self.put_varint(&VarInt::from(frame.nat_type));
     }

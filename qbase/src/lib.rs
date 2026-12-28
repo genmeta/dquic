@@ -19,15 +19,13 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
+pub use dmaterial::{Cancelled, endpoint, role, varint};
 use futures::FutureExt;
-use thiserror::Error;
 
 /// Operations about QUIC connection IDs.
 pub mod cid;
 /// Non-QUIC datagram envelopes carried alongside QUIC.
 pub mod datagram;
-/// Endpoint defination
-pub mod endpoint;
 /// [QUIC errors](https://www.rfc-editor.org/rfc/rfc9000.html#name-error-codes).
 pub mod error;
 /// QUIC connection-level flow control.
@@ -44,8 +42,6 @@ pub mod net;
 pub mod packet;
 /// [QUIC transport parameters and their codec](https://www.rfc-editor.org/rfc/rfc9000.html#name-transport-parameter-encodin).
 pub mod param;
-/// QUIC client and server roles.
-pub mod role;
 /// Stream id types and controllers for different roles and different directions.
 pub mod sid;
 /// Max idle timer and defer idle timer.
@@ -54,8 +50,6 @@ pub mod time;
 pub mod token;
 /// Utilities for common data structures.
 pub mod util;
-/// [Variable-length integers](https://www.rfc-editor.org/rfc/rfc9000.html#name-variable-length-integer-enc).
-pub mod varint;
 
 pub use qtls::Epoch;
 
@@ -109,10 +103,6 @@ impl<I> Receiving<I> {
         }
     }
 }
-
-#[derive(Debug, Error)]
-#[error("Cancelled")]
-pub struct Cancelled;
 
 impl<I: Unpin> Future for Receiving<I> {
     type Output = Result<Option<I>, Cancelled>;

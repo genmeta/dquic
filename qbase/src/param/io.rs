@@ -7,11 +7,12 @@ use crate::{
     cid::{ConnectionId, WriteConnectionId},
     error::QuicError,
     param::{
+        RequiredParameters,
         core::{ParameterId, ParameterValue, ParameterValueType, Parameters, ServerParameters},
         error::Error,
         preferred_address::{PreferredAddress, WirtePreferredAddress, be_preferred_address},
     },
-    role::{IntoRole, RequiredParameters, Role},
+    role::{IntoRole, Role},
     token::{ResetToken, WriteResetToken, be_reset_token},
     varint::{VarInt, WriteVarInt, be_varint},
 };

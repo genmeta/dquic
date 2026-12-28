@@ -95,10 +95,9 @@ pub fn identity() -> Arc<qbase::endpoint::Endpoint> {
     qbase::endpoint::Endpoint::new(
         "localhost",
         vec![qtls::CertificateDer::from_pem_slice(CERT).unwrap()],
-        qtls::PrivateKeyDer::from_pem_slice(KEY).unwrap(),
+        qtls::load_private_key(qtls::PrivateKeyDer::from_pem_slice(KEY).unwrap()).unwrap(),
         SERVER_OCSP.to_vec(),
     )
-    .unwrap()
 }
 
 fn set_roots() {

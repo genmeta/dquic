@@ -3,6 +3,7 @@
 use rustls::{
     CipherSuite, NamedGroup, Side,
     crypto::ring,
+    pki_types::PrivatePkcs8KeyDer,
     quic::{Suite, Version},
 };
 
@@ -20,6 +21,11 @@ fn initial_suite(provider: &qtls::CryptoProvider) -> Suite {
 
 fn hex(input: &str) -> Vec<u8> {
     (0..input.len()).step_by(2).map(|i| u8::from_str_radix(&input[i..i + 2], 16).unwrap()).collect()
+}
+
+#[test]
+fn rejects_unloadable_private_key() {
+    assert!(qtls::load_private_key(PrivatePkcs8KeyDer::from(vec![0]).into()).is_err());
 }
 
 #[test]

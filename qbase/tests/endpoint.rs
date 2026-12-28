@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
 use qbase::endpoint::*;
-use qtls::PrivateKeyDer;
-use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, pem::PemObject};
+use qtls::{CertificateDer, PemObject, PrivateKeyDer, SigningKey};
 
 const CERT: &[u8] = include_bytes!("keychain/localhost/server.cert");
 const KEY: &[u8] = include_bytes!("keychain/localhost/server.key");
@@ -12,8 +11,12 @@ fn certificate(pem: &[u8]) -> CertificateDer<'static> {
     CertificateDer::from_pem_slice(pem).unwrap()
 }
 
+fn signing_key() -> Arc<dyn SigningKey> {
+    qtls::load_private_key(PrivateKeyDer::from_pem_slice(KEY).unwrap()).unwrap()
+}
+
 fn endpoint(certs: Vec<CertificateDer<'static>>) -> Arc<Endpoint> {
-    Endpoint::new("a different name", certs, PrivateKeyDer::from_pem_slice(KEY).unwrap(), b"ocsp".to_vec()).unwrap()
+    Endpoint::new("a different name", certs, signing_key(), b"ocsp".to_vec())
 }
 
 fn assert_no_usage(usage: ExtendedKeyUsage<'_>) {
@@ -33,15 +36,10 @@ fn construction_defers_certificate_checks() {
 }
 
 #[test]
-fn construction_rejects_unloadable_private_key() {
-    let result = Endpoint::new("localhost", vec![certificate(CERT)], PrivatePkcs8KeyDer::from(vec![0]).into(), b"ocsp".to_vec());
-    assert!(result.is_err());
-}
-
-#[test]
 fn construction_defers_ocsp_requirements_to_the_handshake() {
+    let key = signing_key();
     for name in ["localhost", "client.dhttp.net"] {
-        let endpoint = Endpoint::new(name, vec![certificate(CERT)], PrivateKeyDer::from_pem_slice(KEY).unwrap(), Vec::new()).unwrap();
+        let endpoint = Endpoint::new(name, vec![certificate(CERT)], key.clone(), Vec::new());
         assert!(endpoint.ocsp().is_empty());
     }
 }

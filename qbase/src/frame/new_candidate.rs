@@ -1,4 +1,4 @@
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 
 use derive_more::Deref;
 
@@ -7,7 +7,7 @@ use super::{
     io::{WriteFrame, WriteFrameType},
 };
 use crate::{
-    net::{AddrFamily, Family, NatType, WriteSocketAddr, be_socket_addr},
+    net::{AddrFamily, Family, NatType, SocketAddrSize, WriteSocketAddr, be_socket_addr},
     varint::{VarInt, WriteVarInt, be_varint},
 };
 
@@ -56,24 +56,14 @@ impl GetFrameType for NewCandidateFrame {
 
 impl EncodeSize for NewCandidateFrame {
     fn max_encoding_size(&self) -> usize {
-        4 // frame type
-            + 8 // seq_num
-            + 8 // retire_prior_to
-            + 2  // port
-            + 16 // ipv6 IP
-            + 8  // tire
-            + 8 // nat_type
+        4 + 4 * VarInt::MAX_SIZE + SocketAddr::MAX_SIZE
     }
 
     fn encoding_size(&self) -> usize {
-        let addr_size = match self.address.ip() {
-            IpAddr::V4(_) => 2 + 4,
-            IpAddr::V6(_) => 2 + 16,
-        };
         VarInt::from(self.frame_type()).encoding_size()
             + self.seq_num.encoding_size()
             + self.retire_prior_to.encoding_size()
-            + addr_size
+            + self.address.encoding_size()
             + self.tire.encoding_size()
             + VarInt::from(self.nat_type).encoding_size()
     }

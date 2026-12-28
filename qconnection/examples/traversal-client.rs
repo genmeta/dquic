@@ -59,9 +59,9 @@ async fn main() -> Result<(), Error> {
     let identity = Endpoint::new(
         "client",
         vec![qtls::CertificateDer::from_pem_slice(include_bytes!("../tests/keychain/localhost/client.cert"))?],
-        qtls::PrivateKeyDer::from_pem_slice(include_bytes!("../tests/keychain/localhost/client.key"))?,
+        qtls::load_private_key(qtls::PrivateKeyDer::from_pem_slice(include_bytes!("../tests/keychain/localhost/client.key"))?)?,
         include_bytes!("../tests/keychain/localhost/client.ocsp").to_vec(),
-    )?;
+    );
     let endpoint = QuicEndpoint::from(identity);
 
     let EndpointAddr::Mediate { agent, .. } = options.server else {
