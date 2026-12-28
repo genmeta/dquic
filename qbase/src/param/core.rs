@@ -211,12 +211,12 @@ pub enum ParameterId {
     MaxDatagramFrameSize = 0x0020,
     #[param(value_type = Boolean, default = false)]
     GreaseQuicBit = 0x2ab2,
-    /// Genemta extension parameter.
-    #[param(value_type = Bytes)]
-    ClientName = 0xffee,
     /// Genmeta extension parameter: how many peer candidates this endpoint keeps.
     #[param(value_type = VarInt, default = 2u32, bound = 2..=VARINT_MAX)]
     ActiveCandidateLimit = 0x3d7e90,
+    /// Genmeta extension parameter advertising support for NAT traversal.
+    #[param(value_type = Boolean, default = false)]
+    EnableNatTraversal = 0x3d7e91,
 }
 
 impl ParameterId {
@@ -230,7 +230,6 @@ impl ParameterId {
             {
                 Err(Error::InvalidParameterId(self, role))
             }
-            ParameterId::ClientName if role != Role::Client => Err(Error::InvalidParameterId(self, role)),
             _ => Ok(()),
         }
     }
@@ -332,6 +331,7 @@ impl Default for ClientParameters {
             params.set(id, value).expect("unreachable");
         }
 
+        params.set(ParameterId::EnableNatTraversal, true).expect("unreachable");
         params.set(ParameterId::MaxIdleTimeout, Duration::from_secs(60)).expect("unreachable");
 
         params
@@ -345,6 +345,7 @@ impl Default for ServerParameters {
         for (id, value) in DEFAULT_INITIAL_LIMITS {
             params.set(id, value).expect("unreachable");
         }
+        params.set(ParameterId::EnableNatTraversal, true).expect("unreachable");
         params.set(ParameterId::MaxIdleTimeout, Duration::from_secs(60)).expect("unreachable");
 
         params
@@ -363,7 +364,6 @@ impl ServerParameters {
             ParameterId::InitialMaxStreamsUni,
             ParameterId::ActiveConnectionIdLimit,
             ParameterId::MaxDatagramFrameSize,
-            ParameterId::ActiveCandidateLimit,
         ]
         .into_iter()
         .all(|id| self.get::<VarInt>(id) <= server_params.get::<VarInt>(id))

@@ -42,10 +42,10 @@ impl Frames {
         for frame in self.snapshot() {
             match frame {
                 ReliableFrame::NewCandidate(frame) => {
-                    addresses.insert(frame.seq_num(), frame);
+                    addresses.insert(frame.sequence(), frame);
                 }
                 ReliableFrame::RetireCandidate(frame) => {
-                    addresses.remove(&(frame.seq_num.inner() as u32));
+                    addresses.remove(&frame.seq_num);
                 }
                 _ => {}
             }
@@ -140,10 +140,11 @@ async fn replay_advertises_explicit_candidates_and_refreshes_each_link() {
     book.add_candidate(Link::new(binding.bound(), inner.addr()), NatType::FullCone);
     let frames = Frames::default();
     let puncher = ArcPuncher::new(frames.clone(), Encoder);
+    puncher.set_candidate_limits(2, 2);
     let (close, closed) = oneshot::channel::<()>();
     let task = puncher.observe_candidates(attach(&book), Scopes::ALL, closed);
     assert!(matches!(frames.snapshot().as_slice(), [ReliableFrame::NewCandidate(frame)]
-        if **frame == inner.addr() && frame.nat_type() == NatType::FullCone && frame.tire() == 0));
+        if **frame == inner.addr() && frame.nat_type() == NatType::FullCone && frame.tier() == 0));
     for endpoint in [outer, alias] {
         let link = Link::new(binding.bound(), endpoint.addr());
         assert_eq!(book.try_get_nat_type(link), None);
@@ -217,6 +218,7 @@ async fn observer_filters_scopes_and_ignores_endpoints_without_candidates() {
     book.add_candidate(Link::new(binding.bound(), binding.bound()), NatType::FullCone);
     let frames = Frames::default();
     let puncher = ArcPuncher::new(frames.clone(), Encoder);
+    puncher.set_candidate_limits(2, 2);
     let task = puncher.observe_candidates(attach(&book), Scope::External.into(), pending::<()>());
     assert!(frames.snapshot().is_empty());
     book.del_endpoint_addr(outer);
@@ -239,6 +241,7 @@ async fn advertised_alias_keeps_the_bound_address_for_temporary_probes() {
     binding.publish(&book, outer);
     book.add_candidate(Link::new(binding.bound(), outer.addr()), NatType::Symmetric);
     let puncher = ArcPuncher::new(Frames::default(), Encoder);
+    puncher.set_candidate_limits(2, 2);
     let (close, closed) = oneshot::channel::<()>();
     let task = puncher.observe_candidates(attach(&book), Scope::External.into(), closed);
     let peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -264,6 +267,7 @@ async fn alias_probes_use_the_actual_socket_source_address() {
     binding.publish(&book, outer);
     book.add_candidate(Link::new(binding.bound(), outer.addr()), NatType::RestrictedCone);
     let puncher = ArcPuncher::new(Frames::default(), Encoder);
+    puncher.set_candidate_limits(2, 2);
     let (close, closed) = oneshot::channel::<()>();
     let observer = puncher.observe_candidates(attach(&book), Scope::External.into(), closed);
     let peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -307,9 +311,10 @@ async fn nat_refresh_stops_old_probes_and_allows_new_address_transactions() {
     let frames = Frames::default();
     let encoder = super::support::Encoder::default();
     let puncher = ArcPuncher::new(frames.clone(), encoder.clone());
+    puncher.set_candidate_limits(2, 2);
     let (close, closed) = oneshot::channel::<()>();
     let observer = puncher.observe_candidates(attach(&book), Scope::External.into(), closed);
-    let old_seq = frames.advertised()[0].seq_num();
+    let old_seq = u32::try_from(frames.advertised()[0].sequence().inner()).unwrap();
     let active_peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let finished_peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     for (peer, remote_seq, finish) in [(&active_peer, 10, false), (&finished_peer, 11, true)] {
@@ -342,7 +347,7 @@ async fn nat_refresh_stops_old_probes_and_allows_new_address_transactions() {
     assert_eq!(removed.seq_num.inner(), u64::from(old_seq));
     assert_eq!(**added, outer.addr());
     assert_eq!(added.nat_type(), NatType::Dynamic);
-    let new_seq = added.seq_num();
+    let new_seq = u32::try_from(added.sequence().inner()).unwrap();
     assert_ne!(new_seq, old_seq);
     let old_count = encoder.hellos().iter().filter(|(_, hello)| hello.local_seq() == old_seq).count();
 

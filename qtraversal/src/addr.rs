@@ -16,7 +16,12 @@ pub struct LocalAddress {
     pub frame: NewCandidateFrame,
 }
 
-/// A peer candidate, indexed by its sequence number. Frames may arrive out of order.
+/// Local sequences are issued as u32 and peer sequences are checked in `add_remote`.
+pub(crate) fn punch_sequence(frame: &NewCandidateFrame) -> u32 {
+    u32::try_from(frame.sequence().inner()).expect("stored candidate sequence fits a punch ID")
+}
+
+/// A gap can still receive a reordered announcement. A retirement is final.
 #[derive(Clone, Default)]
 enum RemoteCandidate {
     #[default]
@@ -34,29 +39,25 @@ impl RemoteCandidate {
     }
 }
 
-/// Only the per-connection NEW_CANDIDATE state. Local endpoint publication belongs to qprotocol.
+/// Per-connection candidate state. Local endpoint publication belongs to qprotocol.
 pub struct PunchAddresses {
     local: HashMap<u32, LocalAddress>,
     remote: IndexDeque<RemoteCandidate, VARINT_MAX>,
     next_local_seq: u32,
     /// The `active_candidate_limit` we advertised.
     local_limit: u64,
-    /// The `active_candidate_limit` the peer advertised.
-    remote_limit: u64,
-}
-
-impl Default for PunchAddresses {
-    fn default() -> Self {
-        // 2 is the value of an absent `active_candidate_limit`.
-        Self { local: HashMap::new(), remote: IndexDeque::default(), next_local_seq: 0, local_limit: 2, remote_limit: 2 }
-    }
+    /// Set only when both peers negotiated an active candidate limit.
+    remote_limit: Option<u64>,
 }
 
 impl PunchAddresses {
-    /// Apply the `active_candidate_limit` of both endpoints.
-    pub fn set_limits(&mut self, local_limit: u64, remote_limit: u64) {
-        self.local_limit = local_limit;
-        self.remote_limit = remote_limit;
+    pub fn new(local_limit: u64) -> Self {
+        Self { local: HashMap::new(), remote: IndexDeque::default(), next_local_seq: 0, local_limit, remote_limit: None }
+    }
+
+    /// Only NEW_CANDIDATE peers negotiate a bound on local announcements.
+    pub fn set_remote_limit(&mut self, remote_limit: u64) {
+        self.remote_limit = Some(remote_limit);
     }
 
     /// Returns the frame to advertise, and the sequence numbers of the older local candidates
@@ -64,13 +65,18 @@ impl PunchAddresses {
     pub fn add_local(&mut self, link: Link, tire: u32, nat: NatType) -> (NewCandidateFrame, Vec<u32>) {
         let seq = self.next_local_seq;
         self.next_local_seq += 1;
-        // Keeping `seq - retire_prior_to` below the limit holds even if frames are reordered.
-        let oldest = self.local.keys().min().copied().unwrap_or(seq);
-        let window = (u64::from(seq) + 1).saturating_sub(self.remote_limit) as u32;
-        let retire_prior_to = oldest.max(window);
-        let retired = self.local.keys().copied().filter(|&seq| seq < retire_prior_to).collect::<Vec<_>>();
-        self.local.retain(|&seq, _| seq >= retire_prior_to);
-        let frame = NewCandidateFrame::new(seq, link.dst, tire, nat).with_retire_prior_to(retire_prior_to);
+        let (retire_prior_to, retired) = if let Some(limit) = self.remote_limit {
+            // Keeping `seq - retire_prior_to` below the limit holds even if frames are reordered.
+            let oldest = self.local.keys().min().copied().unwrap_or(seq);
+            let window = (u64::from(seq) + 1).saturating_sub(limit) as u32;
+            let retire_prior_to = oldest.max(window);
+            let retired = self.local.keys().copied().filter(|&seq| seq < retire_prior_to).collect();
+            self.local.retain(|&seq, _| seq >= retire_prior_to);
+            (retire_prior_to, retired)
+        } else {
+            (0, Vec::new())
+        };
+        let frame = NewCandidateFrame::new(seq.into(), retire_prior_to.into(), link.dst, tire.into(), nat);
         self.local.insert(seq, LocalAddress { link, frame });
         (frame, retired)
     }
@@ -86,30 +92,36 @@ impl PunchAddresses {
     /// Stores a peer candidate and retires those below its `retire_prior_to`. Returns whether
     /// the candidate is new, and the sequence numbers of the retired ones.
     ///
-    /// The limit applies to the sequence numbers from the oldest one not yet retired, which
-    /// also bounds the memory a peer can make us allocate.
+    /// Legacy peers never negotiated the window, so ignore out-of-window ADD_ADDRESS frames.
     pub fn add_remote(&mut self, frame: NewCandidateFrame) -> Result<(bool, Vec<u32>), QuicError> {
         let violation = |reason| QuicError::new(ErrorKind::ProtocolViolation, frame.frame_type().into(), reason);
         // Punch transactions identify candidates by 32-bit sequence numbers.
-        let seq = u64::from(u32::try_from(frame.sequence()).map_err(|_| violation("candidate sequence number too large"))?);
+        let seq = frame.sequence().inner();
+        if seq > u64::from(u32::MAX) {
+            return Err(violation("candidate sequence number too large"));
+        }
         if seq < self.remote.offset() {
             return Ok((false, Vec::new()));
         }
-        let offset = frame.retire_prior_to().max(self.remote.offset());
+        let offset = frame.retire_prior_to().inner().max(self.remote.offset());
         if seq - offset >= self.local_limit {
+            if self.remote_limit.is_none() {
+                return Ok((false, Vec::new()));
+            }
             return Err(violation("active_candidate_limit exceeded"));
         }
         let retired = self
             .remote
             .drain_to(offset.min(self.remote.largest()))
-            .filter_map(|candidate| candidate.active().map(NewCandidateFrame::seq_num))
-            .collect::<Vec<_>>();
+            .filter_map(|candidate| candidate.active().map(punch_sequence))
+            .collect();
         self.remote.reset_offset(offset);
-        if !matches!(self.remote.get(seq), None | Some(RemoteCandidate::Unseen)) {
-            return Ok((false, retired));
+        let added = matches!(self.remote.get(seq), None | Some(RemoteCandidate::Unseen));
+        if added {
+            self.remote.insert(seq, RemoteCandidate::Active(frame)).expect("sequence is within the window");
         }
-        self.remote.insert(seq, RemoteCandidate::Active(frame)).expect("sequence is within the window");
-        Ok((true, retired))
+        self.advance_retired();
+        Ok((added, retired))
     }
 
     /// Handles RETIRE_CANDIDATE, which may overtake the NEW_CANDIDATE it retires.
@@ -120,7 +132,14 @@ impl PunchAddresses {
             return None;
         }
         let previous = self.remote.insert(seq, RemoteCandidate::Retired).expect("sequence is within the window");
+        self.advance_retired();
         previous.and_then(|candidate| candidate.active().copied())
+    }
+
+    fn advance_retired(&mut self) {
+        while matches!(self.remote.front(), Some((_, RemoteCandidate::Retired))) {
+            self.remote.pop_front();
+        }
     }
 
     pub fn local_for_seq(&self, seq: u32) -> Option<LocalAddress> {
@@ -141,14 +160,14 @@ impl PunchAddresses {
         self.local
             .values()
             .filter(|local| {
-                local.frame.tire() == remote.tire()
+                local.frame.tier() == remote.tier()
                     && *local.frame != *remote
                     && EndpointAddr::direct(*local.frame).can_connect_to(EndpointAddr::direct(*remote))
             })
             .min_by_key(|local| {
                 (
                     PRIORITY.iter().position(|&nat| nat == local.frame.nat_type()).unwrap_or(usize::MAX),
-                    std::cmp::Reverse(local.frame.seq_num()),
+                    std::cmp::Reverse(local.frame.sequence()),
                 )
             })
             .cloned()

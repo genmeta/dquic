@@ -229,6 +229,22 @@ async fn reserved_bits_are_checked_only_after_authentication_and_empty_plaintext
 }
 
 #[tokio::test]
+async fn malformed_packet_cannot_activate_legacy_traversal() {
+    use qbase::{frame::AddAddressFrame, net::NatType};
+
+    let [sender, receiver] = super::punch::pair();
+    let paths = receiver.paths.clone();
+    let mut payload = BytesMut::new();
+    payload.put_frame(&AddAddressFrame::new(0, link(48002).dst, 0, NatType::FullCone));
+    payload.extend_from_slice(&[0xff]); // Truncated type of the next frame.
+    let bytes = packet(&sender.spaces.data.keys, 0, false, &payload);
+    receive(receiver.spaces.data.clone(), paths.clone(), vec![bytes]).await;
+    assert_eq!(crate::common::observe_close(&paths.terminator).notified().unwrap().kind(), ErrorKind::FrameEncoding);
+    assert!(paths.puncher.wait_for_candidates().now_or_never().is_none());
+    paths.retire_all();
+}
+
+#[tokio::test]
 async fn authenticated_frame_failure_advances_decoding_without_acknowledging() {
     let [sender, receiver] = super::punch::pair();
     let data = receiver.spaces.data.clone();

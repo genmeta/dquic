@@ -1,5 +1,7 @@
 #[path = "frame/ack.rs"]
 mod ack;
+#[path = "frame/add_address.rs"]
+mod add_address;
 #[path = "frame/connection_close.rs"]
 mod connection_close;
 #[path = "frame/crypto.rs"]
@@ -104,6 +106,23 @@ fn test_frame_type_belongs_to() {
 }
 
 #[test]
+fn traversal_requires_one_rtt() {
+    for frame in [
+        FrameType::AddAddress(Family::V4),
+        FrameType::NewCandidate(Family::V6),
+        FrameType::RetireCandidate,
+        FrameType::PunchHello,
+        FrameType::PunchMeNow(Family::V4),
+        FrameType::PunchDone,
+    ] {
+        for ty in [Ver1::INITIAL, Ver1::HANDSHAKE, Ver1::ZERO_RTT] {
+            assert!(!frame.belongs_to(Type::Long(V1(ty))));
+        }
+        assert!(frame.belongs_to(Type::Short(0.into())));
+    }
+}
+
+#[test]
 fn test_frame_reader() {
     let mut buf = bytes::BytesMut::new();
     buf.put_u8(0x00); // PADDING
@@ -137,7 +156,7 @@ fn reliable_address_frames_report_their_wire_size() {
         let addr = addr.parse().unwrap();
         let nat = qbase::net::NatType::FullCone;
         for frame in [
-            ReliableFrame::NewCandidate(NewCandidateFrame::new(64, addr, 1, nat)),
+            ReliableFrame::NewCandidate(NewCandidateFrame::new(64u32.into(), 0u32.into(), addr, 1u32.into(), nat)),
             ReliableFrame::PunchMeNow(PunchMeNowFrame::new(1, 64, addr, 1, nat)),
         ] {
             let mut buf = bytes::BytesMut::new();
@@ -152,7 +171,13 @@ fn reliable_address_frames_report_their_wire_size() {
 fn test_frame_reader_parses_new_candidate_frame() {
     use qbase::frame::io::WriteFrame;
 
-    let new_candidate = NewCandidateFrame::new(1, "127.0.0.1:4433".parse::<SocketAddr>().unwrap(), 2, qbase::net::NatType::RestrictedPort);
+    let new_candidate = NewCandidateFrame::new(
+        1u32.into(),
+        0u32.into(),
+        "127.0.0.1:4433".parse::<SocketAddr>().unwrap(),
+        2u32.into(),
+        qbase::net::NatType::RestrictedPort,
+    );
     let expected = new_candidate;
     let mut buf = bytes::BytesMut::new();
     buf.put_frame(&ReliableFrame::NewCandidate(new_candidate));
@@ -171,9 +196,10 @@ fn test_frame_reader_rejects_new_candidate_frame_in_non_data_packets() {
 
     let mut buf = bytes::BytesMut::new();
     buf.put_frame(&ReliableFrame::NewCandidate(NewCandidateFrame::new(
-        7,
+        7u32.into(),
+        0u32.into(),
         "127.0.0.1:8443".parse::<SocketAddr>().unwrap(),
-        4,
+        4u32.into(),
         qbase::net::NatType::Dynamic,
     )));
 

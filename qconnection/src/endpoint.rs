@@ -153,20 +153,11 @@ impl QuicEndpoint {
     /// The client lifecycle owns discovery and stops it when the connection closes.
     /// Dropping this future before delivery closes the pending connection and discovery.
     pub async fn connect(&self, server_name: String) -> Result<Connected, Error> {
-        let local = self.identity.as_deref().map(Self::authority).transpose()?;
         let tls_name = qdns::split_name_port(&server_name).0.to_owned();
-        // Deployed peers bind the TLS client certificate to this transport name.
-        // Derive it from the same authority; anonymous clients do not advertise one.
-        let mut client_parameters = self.client_parameters.clone();
-        if let Some(authority) = local.as_ref() {
-            client_parameters
-                .set(ParameterId::ClientName, authority.name().to_owned())
-                .map_err(|error| internal_error(error.to_string()))?;
-        }
         let mut tls_client = qtls::TlsClient::new(qtls::ClientTlsConfig {
             provider: Arc::new(qtls::default_provider()),
             alpn: self.alpn.clone(),
-            authority: local,
+            authority: self.identity.as_deref().map(Self::authority).transpose()?,
             resumption: qtls::ClientResumptionConfig::Disabled,
             limits: Default::default(),
         })
@@ -182,7 +173,7 @@ impl QuicEndpoint {
         let (inbox, rcvd_pkt) = channel::new();
         let router_registry = QuicRouter::global().registry_on_issuing_scid(inbox, reliable_frames.clone());
         let initial_scid = router_registry.gen_unique_cid();
-        let mut client_params = client_parameters;
+        let mut client_params = self.client_parameters.clone();
         client_params.set(ParameterId::InitialSourceConnectionId, initial_scid).map_err(|error| internal_error(error.to_string()))?;
         let tls_context = TlsContext::client(
             &tls_client,

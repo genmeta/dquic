@@ -4,6 +4,7 @@ mod common;
 
 use std::{sync::Arc, time::Duration};
 
+use futures::FutureExt;
 use qbase::{
     cid::{ConnectionId, GenUniqueCid},
     net::{
@@ -12,7 +13,7 @@ use qbase::{
         route::{Link, Pathway},
     },
     packet::{GetDcid, GetScid},
-    param::ParameterId,
+    param::{ClientParameters, ParameterId},
     role::Role,
     token::{ArcTokenRegistry, handy::NoopTokenRegistry},
 };
@@ -29,6 +30,7 @@ use tokio::{
 };
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(3);
+static MIGRATION_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct Socket(Arc<UdpSocket>, Option<EphemeralSocket>);
 
@@ -89,9 +91,13 @@ impl Drop for Peer {
 }
 
 /// Use the production lifecycle while retaining read-only access to its paths.
-async fn connect(server_socket: &Socket) -> (Peer, Peer) {
+async fn connect(server_socket: &Socket, mut parameters: ClientParameters, disable_server: bool) -> (Peer, Peer) {
     let (accepted, mut incoming) = mpsc::unbounded_channel();
-    common::quic_endpoint()
+    let mut endpoint = common::quic_endpoint();
+    if disable_server {
+        endpoint.set_parameters(Role::Server, ParameterId::EnableNatTraversal, false).unwrap();
+    }
+    endpoint
         .listen(Scope::Loopback, move |result| {
             accepted.send(result).unwrap();
         })
@@ -136,7 +142,6 @@ async fn connect(server_socket: &Socket) -> (Peer, Peer) {
     let (inbox, received) = channel::new();
     let registry = QuicRouter::global().registry_on_issuing_scid(inbox, reliable.clone());
     let scid = registry.gen_unique_cid();
-    let (mut parameters, _) = common::parameters();
     parameters.set(ParameterId::InitialSourceConnectionId, scid).unwrap();
     let tls = TlsContext::client(&client, "localhost".try_into().unwrap(), &parameters).unwrap();
     let local_cids = ArcLocalCids::new(Role::Client, odcid, scid, registry);
@@ -248,13 +253,55 @@ async fn echo(client: &mut (StreamReader, StreamWriter), server: &mut (StreamRea
 }
 
 #[tokio::test]
+async fn plain_and_opted_out_peers_can_transfer_and_close_with_candidates_present() {
+    let _guard = MIGRATION_TESTS.lock().await;
+    common::use_system_resolver();
+    let mut plain = ClientParameters::new();
+    let mut disabled = ClientParameters::default();
+    disabled.set(ParameterId::EnableNatTraversal, false).unwrap();
+    for (&id, value) in disabled.iter() {
+        if !matches!(id, ParameterId::EnableNatTraversal | ParameterId::ActiveCandidateLimit) {
+            plain.set(id, value.clone()).unwrap();
+        }
+    }
+    for (params, disable_server, server_mode) in
+        [(plain, false, None), (disabled, false, Some(false)), (ClientParameters::default(), true, Some(false))]
+    {
+        let server_socket = Socket::new();
+        let client_socket = Socket::new();
+        server_socket.publish();
+        client_socket.publish();
+        let (mut client, mut server) = connect(&server_socket, params, disable_server).await;
+        assert!(wait_for(|| client.paths.progress.facts().is_handshake_done()).await);
+        let (_, mut request) = client.connection.open_bi_stream().await.unwrap().unwrap();
+        request.1.write_all(b"x").await.unwrap();
+        let (_, mut response) = timeout(STEP_TIMEOUT, server.connection.accept_bi_stream()).await.unwrap().unwrap();
+        response.0.read_exact(&mut [0]).await.unwrap();
+        let extra = Socket::new();
+        extra.publish();
+        echo(&mut request, &mut response, b"ordinary QUIC").await.unwrap();
+        assert_eq!(client.paths.puncher.wait_for_candidates().now_or_never(), Some(false));
+        assert_eq!(server.paths.puncher.wait_for_candidates().now_or_never(), server_mode);
+        for peer in [&client, &server] {
+            assert!(peer.paths.entries.lock().unwrap().keys().all(|p| p.local() != extra.endpoint() && p.remote() != extra.endpoint()));
+        }
+        client.paths.terminator.terminate();
+        server.paths.terminator.terminate();
+        timeout(STEP_TIMEOUT, &mut client.growing).await.unwrap().unwrap();
+        timeout(STEP_TIMEOUT, &mut server.growing).await.unwrap().unwrap();
+        ServerRegistry::global().remove("localhost");
+    }
+}
+
+#[tokio::test]
 async fn added_address_punches_validates_and_keeps_the_stream_alive_after_old_socket_loss() {
+    let _guard = MIGRATION_TESTS.lock().await;
     common::use_system_resolver();
     let server_socket = Socket::new();
     let old_socket = Socket::new();
     server_socket.publish();
     old_socket.publish();
-    let (mut client, mut server) = connect(&server_socket).await;
+    let (mut client, mut server) = connect(&server_socket, ClientParameters::default(), false).await;
     let old_route = Pathway::new(old_socket.endpoint(), server_socket.endpoint());
     assert!(
         wait_for(|| client.paths.progress.facts().is_handshake_done()

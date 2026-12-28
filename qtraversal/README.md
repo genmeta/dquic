@@ -34,11 +34,32 @@ never enter ArcAddrBook. Dropping their owner asynchronously releases the regist
 
 ## ArcAddrBook integration
 
-`ArcAddrBook::attach(sender)` replays all explicit candidates and then sends
+Call `ArcPuncher::negotiate` with the current handshake parameters before
+receiving 1-RTT packets. Puncher uses `CandidateVersion::V1` for `ADD_ADDRESS`
+and `V2` for `NEW_CANDIDATE` with Retire Prior To. These internal names are
+independent of the QUIC version. After handshake confirmation and connection
+delivery, await `puncher.observe_addr_book(scopes, closed)`. It subscribes to
+the global address book only once traversal is enabled. A peer without either
+parameter can activate legacy traversal by sending a valid `ADD_ADDRESS`.
+The future returns the result of `closed` even if traversal never starts.
+
+Puncher creates `PunchAddresses` with the local limit at negotiation time
+and sets a remote limit only for V2. By default, dquic advertises 64 active
+candidates per connection, or 8 on ESP-IDF. Both versions use a sliding
+sequence window. Consecutive retired entries at the front leave the window,
+while gaps remain available for reordered announcements. V1 treats
+`retire_prior_to` as zero and ignores announcements beyond the window.
+V2 can advance the window with `retire_prior_to` and rejects announcements
+that exceed the negotiated limit.
+
+`ArcAddrBook::attach_puncher(sender)` replays all explicit candidates and then sends
 ordered `Candidate::New { link, nat }` / `Invalid { link }` changes on the same
-channel. `ArcPuncher::observe_candidates(receiver, scopes, closed)` consumes the
-queued replay before returning and filters the outer address by the connection's
-scopes. Endpoint publication and candidate observation are independent.
+channel. Puncher filters the outer address by the connection's scopes.
+Endpoint publication and candidate observation are independent.
+
+For an existing subscription, `ArcPuncher::observe_candidates(receiver, scopes, closed)`
+consumes the queued replay before returning a `JoinHandle<()>`. Resolving the
+close future or dropping the address book ends that task and drops the receiver.
 
 - Dock registers discovered candidates once their NAT type is known.
   Internal and loopback self Links are registered as FullCone when created.
@@ -53,7 +74,7 @@ scopes. Endpoint publication and candidate observation are independent.
   the reliable frame sender and packet encoder.
 
 Punch addresses retain their Link: `link.src` finds the actual socket in Dock,
-while `link.dst` is advertised in NEW_CANDIDATE. Temporary probes use the actual
+while `link.dst` is advertised in NEW_CANDIDATE or legacy ADD_ADDRESS. Temporary probes use the actual
 bound IP with a new port and never register candidates in ArcAddrBook.
 Remote agents come from the application's earlier `Dock::bootstrap4(nodes)` / `bootstrap6(nodes)` calls.
 The iterators yield `SocketAddrV4` and `SocketAddrV6` respectively; each call stores all nodes in order for that family.
@@ -65,11 +86,6 @@ interface. Temporary sockets do not start Dock's automatic discovery, publish
 candidates, or invoke `on_socket_closed`. The caller retains the owner of a winning
 probe socket for the connection lifetime.
 Address frames carry the Link's outer address.
-
-The method returns a `JoinHandle<()>`. Resolving the supplied close future or
-dropping the ArcAddrBook ends observation and drops the receiver. This does not
-remove ordinary shared sockets. The connection lifecycle remains responsible for
-aborting punch transactions and releasing retained temporary sockets.
 
 ## Connection integration
 
@@ -83,8 +99,7 @@ Path. `qconnection::MaturePhase` now creates and retains a Puncher for both role
 and authenticated 1-RTT reception dispatches all five punch/address frame types to
 it while preserving the received UDP link. Reception currently obtains or creates
 a path before packet authentication; deferring passive-path admission remains
-connection integration work. After handshake confirmation, both connection
-lifecycles start ArcAddrBook observation: clients observe all scopes and servers
-use their listening scopes. The close future retains Paths until observation has finished applying the
-current event. Candidate withdrawal updates Puncher and does not retire paths;
+connection integration work. Clients observe all scopes and servers use their
+listening scopes. The connection lifecycle awaits the observer directly, keeping
+Paths alive while each event is applied. Candidate withdrawal updates Puncher and does not retire paths;
 connection cleanup aborts transactions and releases retained temporary sockets.

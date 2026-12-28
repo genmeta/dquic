@@ -2,16 +2,16 @@ use std::{
     collections::HashSet,
     io::{self, IoSlice},
     net::SocketAddr,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard, OnceLock},
     time::Duration,
 };
 
 use bytes::BytesMut;
 use dashmap::{DashMap, mapref::entry::Entry};
 use qbase::{
-    error::QuicError,
+    error::{ErrorKind, QuicError},
     frame::{
-        NewCandidateFrame, PunchDoneFrame, PunchHelloFrame, PunchMeNowFrame, ReliableFrame,
+        AddAddressFrame, GetFrameType, NewCandidateFrame, PunchDoneFrame, PunchHelloFrame, PunchMeNowFrame, ReliableFrame,
         io::{ReceiveFrame, SendFrame},
     },
     net::{
@@ -20,15 +20,17 @@ use qbase::{
         route::{Line, Link, Pathway},
     },
     packet::assemble::Package,
+    param::{ArcParameters, ParameterId},
+    role::Role,
 };
 use qprotocol::{Dock, EphemeralSocket, QuicProtocol, UdpSocket};
-use tokio::task::AbortHandle;
+use tokio::{sync::SetOnce, task::AbortHandle};
 
 use super::{
     predictor::PortPredictor,
     tx::{AsPunchId, PunchId, Transaction},
 };
-use crate::addr::{LocalAddress, PunchAddresses};
+use crate::addr::{LocalAddress, PunchAddresses, punch_sequence};
 
 const HELLO_TTL: u8 = 64;
 #[cfg(any(test, feature = "test-ttl"))]
@@ -60,8 +62,20 @@ impl<TX, PE> Clone for ArcPuncher<TX, PE> {
     }
 }
 
+/// Candidate frame formats, independent of the QUIC version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CandidateVersion {
+    /// ADD_ADDRESS with explicit retirement.
+    V1,
+    /// NEW_CANDIDATE with Retire Prior To and an active candidate limit.
+    V2,
+}
+
 struct Puncher<TX, PE> {
-    addresses: Mutex<PunchAddresses>,
+    // Unset while waiting for a possible ADD_ADDRESS. Setting None disables traversal.
+    candidate_version: SetOnce<Option<CandidateVersion>>,
+    // The server's local limit is known only after selecting the endpoint by SNI.
+    addresses: OnceLock<Mutex<PunchAddresses>>,
     transaction: DashMap<PunchId, (AbortHandle, Arc<Transaction>)>,
     punch_history: DashMap<PunchId, ()>,
     reliable_frames: TX,
@@ -76,7 +90,8 @@ where
 {
     pub fn new(reliable_frames: TX, packet_encoder: PE) -> Self {
         Self(Arc::new(Puncher {
-            addresses: Mutex::new(PunchAddresses::default()),
+            candidate_version: SetOnce::new(),
+            addresses: OnceLock::new(),
             transaction: DashMap::new(),
             punch_history: DashMap::new(),
             reliable_frames,
@@ -85,17 +100,68 @@ where
         }))
     }
 
-    /// Apply the `active_candidate_limit` of both endpoints, before candidates are exchanged.
+    /// Configure once from this handshake, before starting 1-RTT reception.
+    pub fn negotiate(&self, parameters: &ArcParameters) {
+        let enabled = ParameterId::EnableNatTraversal;
+        let limit = ParameterId::ActiveCandidateLimit;
+        let peer_enabled = parameters.remote::<bool>(enabled);
+        let client_limit = parameters.client().contains(limit);
+        let server_limit = parameters.server().contains(limit);
+        let peer_limit = match parameters.role() {
+            Role::Client => server_limit,
+            Role::Server => client_limit,
+        };
+        if !parameters.local::<bool>(enabled) || (!peer_enabled && peer_limit) {
+            self.0.candidate_version.set(None).unwrap();
+        } else if peer_enabled && client_limit && server_limit {
+            self.set_candidate_limits(parameters.local(limit), parameters.remote(limit));
+        } else {
+            self.install_addresses(PunchAddresses::new(parameters.local(limit)));
+            if peer_enabled {
+                self.0.candidate_version.set(Some(CandidateVersion::V1)).unwrap();
+            }
+        }
+    }
+
+    /// Select NEW_CANDIDATE with the negotiated limits, before exchanging candidates.
     pub fn set_candidate_limits(&self, local_limit: u64, remote_limit: u64) {
-        self.0.addresses.lock().unwrap().set_limits(local_limit, remote_limit);
+        let mut addresses = PunchAddresses::new(local_limit);
+        addresses.set_remote_limit(remote_limit);
+        self.install_addresses(addresses);
+        self.0.candidate_version.set(Some(CandidateVersion::V2)).unwrap();
+    }
+
+    fn install_addresses(&self, addresses: PunchAddresses) {
+        assert!(self.0.addresses.set(Mutex::new(addresses)).is_ok(), "candidate limits already set");
+    }
+
+    fn addresses(&self) -> MutexGuard<'_, PunchAddresses> {
+        self.0.addresses.get().expect("candidate limits set before 1-RTT reception").lock().unwrap()
+    }
+
+    /// Delay address book subscription until traversal is negotiated or a legacy peer is identified.
+    pub async fn wait_for_candidates(&self) -> bool {
+        self.0.candidate_version.wait().await.is_some()
+    }
+
+    fn enabled(&self) -> bool {
+        self.0.candidate_version.get().is_some_and(Option::is_some)
     }
 
     pub fn on_local_added(&self, link: Link, tire: u32, nat: NatType) {
+        let Some(Some(version)) = self.0.candidate_version.get() else {
+            return;
+        };
         let (local, remotes, retired) = {
-            let mut addresses = self.0.addresses.lock().unwrap();
+            let mut addresses = self.addresses();
             let (frame, retired) = addresses.add_local(link, tire, nat);
-            self.0.reliable_frames.send_frame([ReliableFrame::NewCandidate(frame)]);
-            (addresses.local_for_seq(frame.seq_num()).unwrap(), addresses.remote_frames(), retired)
+            let seq = punch_sequence(&frame);
+            let announcement = match version {
+                CandidateVersion::V1 => ReliableFrame::AddAddress(AddAddressFrame::new(seq, link.dst, tire, nat)),
+                CandidateVersion::V2 => ReliableFrame::NewCandidate(frame),
+            };
+            self.0.reliable_frames.send_frame([announcement]);
+            (addresses.local_for_seq(seq).unwrap(), addresses.remote_frames(), retired)
         };
         for seq in retired {
             self.cancel_transactions_using_local(seq);
@@ -106,8 +172,11 @@ where
     }
 
     pub fn on_local_removed(&self, link: Link) {
+        if !self.enabled() {
+            return;
+        }
         let removed = {
-            let mut addresses = self.0.addresses.lock().unwrap();
+            let mut addresses = self.addresses();
             let removed = addresses.remove_local_link(link);
             for frame in &removed {
                 self.0.reliable_frames.send_frame([ReliableFrame::RetireCandidate(*frame)]);
@@ -119,13 +188,38 @@ where
         }
     }
 
+    pub fn recv_add_address(&self, frame: AddAddressFrame) -> Result<(), QuicError> {
+        let violation = |reason| QuicError::new(ErrorKind::ProtocolViolation, frame.frame_type().into(), reason);
+        match self.0.candidate_version.get() {
+            Some(None) => return Ok(()),
+            None if self.0.addresses.get().is_none() => return Ok(()),
+            Some(Some(CandidateVersion::V2)) => return Err(violation("unexpected ADD_ADDRESS")),
+            Some(Some(CandidateVersion::V1)) | None => {}
+        }
+        let seq = u32::try_from(frame.sequence()).map_err(|_| violation("candidate sequence number too large"))?;
+        self.receive_candidate(NewCandidateFrame::new(seq.into(), 0u32.into(), *frame, frame.tier().into(), frame.nat_type()))?;
+        // Publish V1 only after recording the first authenticated ADD_ADDRESS.
+        let _ = self.0.candidate_version.set(Some(CandidateVersion::V1));
+        Ok(())
+    }
+
     pub fn recv_new_candidate(&self, frame: NewCandidateFrame) -> Result<(), QuicError> {
-        let (added, retired) = self.0.addresses.lock().unwrap().add_remote(frame)?;
+        match self.0.candidate_version.get() {
+            Some(None) => Ok(()),
+            Some(Some(CandidateVersion::V2)) => self.receive_candidate(frame),
+            Some(Some(CandidateVersion::V1)) | None => {
+                Err(QuicError::new(ErrorKind::ProtocolViolation, frame.frame_type().into(), "unexpected NEW_CANDIDATE"))
+            }
+        }
+    }
+
+    fn receive_candidate(&self, frame: NewCandidateFrame) -> Result<(), QuicError> {
+        let (added, retired) = self.addresses().add_remote(frame)?;
         for seq in retired {
             self.cancel_transactions_using_remote(seq);
         }
         if added {
-            let local = self.0.addresses.lock().unwrap().pick_local(frame);
+            let local = self.addresses().pick_local(frame);
             if let Some(local) = local {
                 self.try_start_active(local, frame);
             }
@@ -134,13 +228,17 @@ where
     }
 
     pub fn recv_retire_candidate(&self, seq: u32) {
-        if self.0.addresses.lock().unwrap().remove_remote(seq).is_some() {
+        // A legacy retirement can arrive before the first ADD_ADDRESS.
+        let Some(addresses) = self.0.addresses.get() else {
+            return;
+        };
+        if addresses.lock().unwrap().remove_remote(seq).is_some() {
             self.cancel_transactions_using_remote(seq);
         }
     }
 
     fn try_start_active(&self, local: LocalAddress, remote: NewCandidateFrame) {
-        if local.frame.tire() != remote.tire()
+        if local.frame.tier() != remote.tier()
             || *local.frame == *remote
             || !EndpointAddr::direct(*local.frame).can_connect_to(EndpointAddr::direct(*remote))
         {
@@ -173,11 +271,14 @@ where
     }
 
     pub fn recv_punch_me_now(&self, pathway: Pathway, frame: PunchMeNowFrame) {
+        if !self.enabled() {
+            return;
+        }
         let id = frame.punch_id().flip();
         if self.0.punch_history.contains_key(&id) {
             return;
         }
-        let Some(local) = self.0.addresses.lock().unwrap().local_for_seq(frame.remote_seq()) else {
+        let Some(local) = self.addresses().local_for_seq(frame.remote_seq()) else {
             return;
         };
         let entry = self.0.transaction.entry(id);
@@ -234,6 +335,9 @@ where
     }
 
     pub fn recv_punch_hello(&self, pathway: Pathway, link: Link, frame: PunchHelloFrame) {
+        if !self.enabled() {
+            return;
+        }
         let id = frame.punch_id().flip();
         tracing::trace!(target: "punch", %id, %pathway, %link, "PunchHello received");
         if let Some(entry) = self.0.transaction.get(&id) {
@@ -262,6 +366,9 @@ where
     }
 
     pub fn recv_punch_done(&self, link: Link, frame: PunchDoneFrame) {
+        if !self.enabled() {
+            return;
+        }
         tracing::trace!(target: "punch", id = %frame.punch_id().flip(), %link, "PunchDone received");
         if let Some(entry) = self.0.transaction.get(&frame.punch_id().flip()) {
             let tx = entry.value().1.clone();
@@ -404,7 +511,7 @@ where
             .find_socket(local.link.src)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "local socket unavailable"))?;
         let link = Link::new(socket.address(), dst);
-        let mut now = PunchMeNowFrame::new(id.local_seq, id.remote_seq, *local.frame, local.frame.tire(), local_nat);
+        let mut now = punch_me_now(id, &local.frame);
 
         match (local_nat, remote_nat) {
             (Blocked, _) | (_, Blocked) | (Symmetric, Symmetric) => Err(io::Error::other("unsupported NAT pair")),
@@ -481,7 +588,7 @@ where
 
     async fn punch_passively(&self, local: LocalAddress, remote: PunchMeNowFrame, tx: Arc<Transaction>) -> io::Result<()> {
         use NatType::*;
-        let id = PunchId::new(local.frame.seq_num(), remote.local_seq());
+        let id = remote.punch_id().flip();
         let local_nat = local.frame.nat_type();
         let remote_nat = remote.nat_type();
         tracing::trace!(target: "punch", %id, bound = %local.link.src, local = %*local.frame,
@@ -490,7 +597,7 @@ where
             .find_socket(local.link.src)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "local socket unavailable"))?;
         let link = Link::new(socket.address(), remote.address());
-        let now = PunchMeNowFrame::new(id.local_seq, id.remote_seq, *local.frame, local.frame.tire(), local_nat);
+        let now = punch_me_now(id, &local.frame);
         if matches!((local_nat, remote_nat), (Blocked, _) | (_, Blocked) | (Symmetric, Symmetric)) {
             return Err(io::Error::other("unsupported NAT pair"));
         }
@@ -529,6 +636,11 @@ impl<TX, PE> Drop for Puncher<TX, PE> {
             entry.value().0.abort();
         }
     }
+}
+
+fn punch_me_now(id: PunchId, local: &NewCandidateFrame) -> PunchMeNowFrame {
+    let tire = u32::try_from(local.tier().inner()).expect("local tire was issued as u32");
+    PunchMeNowFrame::new(id.local_seq, id.remote_seq, **local, tire, local.nat_type())
 }
 
 fn timed_out() -> io::Error {

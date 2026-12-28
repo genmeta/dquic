@@ -6,6 +6,8 @@ use qbase::{
 };
 use tokio::sync::SetOnce;
 
+use crate::addr::punch_sequence;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct PunchId {
     pub local_seq: u32,
@@ -52,7 +54,7 @@ impl AsPunchId for PunchMeNowFrame {
 
 impl AsPunchId for (&NewCandidateFrame, &NewCandidateFrame) {
     fn punch_id(&self) -> PunchId {
-        PunchId::new(self.0.seq_num(), self.1.seq_num())
+        PunchId::new(punch_sequence(self.0), punch_sequence(self.1))
     }
 }
 
