@@ -8,8 +8,7 @@ use std::{
     task::{Context, Poll, Wake, Waker},
 };
 
-use qbase::ArcReceiving;
-//use qbase::frame::io::ReceiveFrame;
+use qbase::{ReceivingValue, frame::io::ReceiveFrame};
 
 #[derive(Default)]
 struct WakeCounter(AtomicUsize);
@@ -20,18 +19,18 @@ impl Wake for WakeCounter {
     }
 }
 
-fn poll<T: Unpin>(future: &mut ArcReceiving<T>, waker: &Waker) -> Poll<Result<Option<T>, qbase::Cancelled>> {
+fn poll<T: Unpin>(future: &mut ReceivingValue<T>, waker: &Waker) -> Poll<Result<Option<T>, qbase::Cancelled>> {
     Future::poll(Pin::new(future), &mut Context::from_waker(waker))
 }
 
 #[test]
 fn received_frame_wakes_waiter() {
-    let mut receiving = ArcReceiving::<u8>::default();
+    let mut receiving = ReceivingValue::<u8>::default();
     let wake_counter = Arc::new(WakeCounter::default());
     let waker = Waker::from(wake_counter.clone());
 
     assert!(poll(&mut receiving, &waker).is_pending());
-    receiving.obtain(7);
+    receiving.recv_frame(7).unwrap();
 
     assert_eq!(wake_counter.0.load(Ordering::Relaxed), 1);
     assert!(matches!(poll(&mut receiving, &waker), Poll::Ready(Ok(Some(7)))));
@@ -39,7 +38,7 @@ fn received_frame_wakes_waiter() {
 
 #[test]
 fn repoll_replaces_cancelled_waiter() {
-    let mut receiving = ArcReceiving::<u8>::default();
+    let mut receiving = ReceivingValue::<u8>::default();
     let first_counter = Arc::new(WakeCounter::default());
     let first_waker = Waker::from(first_counter.clone());
     let second_counter = Arc::new(WakeCounter::default());
@@ -47,7 +46,7 @@ fn repoll_replaces_cancelled_waiter() {
 
     assert!(poll(&mut receiving, &first_waker).is_pending());
     assert!(poll(&mut receiving, &second_waker).is_pending());
-    receiving.obtain(7);
+    receiving.recv_frame(7).unwrap();
 
     assert_eq!(first_counter.0.load(Ordering::Relaxed), 0);
     assert_eq!(second_counter.0.load(Ordering::Relaxed), 1);
@@ -55,18 +54,18 @@ fn repoll_replaces_cancelled_waiter() {
 
 #[test]
 fn duplicate_frame_does_not_discard_first_frame() {
-    let mut receiving = ArcReceiving::default();
+    let mut receiving = ReceivingValue::default();
     let waker = Waker::noop();
 
-    receiving.obtain(7);
-    receiving.obtain(9);
+    receiving.recv_frame(7).unwrap();
+    receiving.recv_frame(9).unwrap();
 
     assert!(matches!(poll(&mut receiving, waker), Poll::Ready(Ok(Some(7)))));
 }
 
 #[test]
 fn assignment_wakes_waiter_only_when_guard_is_dropped() {
-    let receiving = ArcReceiving::default();
+    let receiving = ReceivingValue::default();
     let mut reader = receiving.clone();
     let counter = Arc::new(WakeCounter::default());
     let waker = Waker::from(counter.clone());
@@ -79,13 +78,13 @@ fn assignment_wakes_waiter_only_when_guard_is_dropped() {
 
     assert_eq!(counter.0.load(Ordering::Relaxed), 1);
     assert!(matches!(poll(&mut reader, &waker), Poll::Ready(Ok(Some(7)))));
-    receiving.set(9);
+    receiving.with_value(9);
     assert!(matches!(poll(&mut reader, &waker), Poll::Ready(Ok(None))));
 }
 
 #[test]
 fn empty_assignment_keeps_waiting() {
-    let mut receiving = ArcReceiving::default();
+    let mut receiving = ReceivingValue::default();
     let counter = Arc::new(WakeCounter::default());
     let waker = Waker::from(counter.clone());
     assert!(poll(&mut receiving, &waker).is_pending());
@@ -94,26 +93,26 @@ fn empty_assignment_keeps_waiting() {
     assert_eq!(counter.0.load(Ordering::Relaxed), 0);
     assert!(poll(&mut receiving, &waker).is_pending());
 
-    receiving.set(7);
+    receiving.with_value(7);
     assert_eq!(counter.0.load(Ordering::Relaxed), 1);
     assert!(matches!(poll(&mut receiving, &waker), Poll::Ready(Ok(Some(7)))));
 }
 
 #[test]
 fn assignment_does_not_overwrite_a_concurrent_submission() {
-    let receiving = ArcReceiving::default();
+    let receiving = ReceivingValue::default();
     let mut guard = receiving.as_mut();
     *guard = Some(9);
-    receiving.set(7);
+    receiving.with_value(7);
     drop(guard);
-    receiving.with(11);
+    receiving.with_value(11);
 
     assert_eq!(futures::executor::block_on(receiving).unwrap(), Some(7));
 }
 
 #[test]
 fn assignment_does_not_reopen_cancelled_receiver() {
-    let receiving = ArcReceiving::default();
+    let receiving = ReceivingValue::default();
     let mut guard = receiving.as_mut();
     *guard = Some(7);
     receiving.cancel();
@@ -123,12 +122,12 @@ fn assignment_does_not_reopen_cancelled_receiver() {
 }
 
 #[tokio::test]
-async fn with_wakes_async_receiver() {
-    let receiving = ArcReceiving::default();
+async fn with_value_wakes_async_receiver() {
+    let receiving = ReceivingValue::default();
     let writer = receiving.clone();
     let (result, ()) = tokio::join!(receiving, async {
         tokio::task::yield_now().await;
-        writer.with(7);
+        writer.with_value(7);
     });
 
     assert_eq!(result.unwrap(), Some(7));

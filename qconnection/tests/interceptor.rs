@@ -6,12 +6,21 @@ use bytes::BytesMut;
 use qbase::{
     Epoch,
     cid::ConnectionId,
+    error::ErrorKind,
     net::route::Pathway,
     param::{ClientParameters, ParameterId, WriteParameters},
     role::Role,
 };
 use qconnection::{Interceptor, Scope, ServerRegistry};
 use qtls::{ClientStart, QuicVersion, TlsEvent};
+
+#[tokio::test]
+async fn interceptor_returns_the_client_hello_error_only_once() {
+    let interceptor = Interceptor::new();
+    assert!(interceptor.write([0; 4]));
+    assert!(matches!(interceptor.clone().read().await.unwrap_err().kind(), ErrorKind::Crypto(_)));
+    assert!(matches!(interceptor.read().await, Err(qconnection::Error::Quic(error)) if error.reason() == "ClientHello was already read"));
+}
 
 #[tokio::test]
 async fn interceptor_upgrades_a_fragmented_client_hello_into_server_tls() {

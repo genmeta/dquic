@@ -15,7 +15,7 @@ pub use qbase::datagram::stun::{
     TransactionId, Type, WriteStunMessage, WriteStunType, WriteTransactionId, be_stun_message, be_stun_type, be_transaction_id,
 };
 use qbase::{
-    ArcReceiving, Cancelled,
+    Cancelled, ReceivingValue,
     datagram::{Datagram, WriteDatagram},
     net::{
         AddrFamily, NatType, NetFeature,
@@ -58,7 +58,7 @@ pub enum StunError {
 pub struct Transaction {
     txid: TransactionId,
     protocol: Arc<StunProtocol>,
-    receving: ArcReceiving<(Link, Response)>,
+    receving: ReceivingValue<(Link, Response)>,
 }
 
 impl Transaction {
@@ -86,7 +86,7 @@ struct StunServers {
 
 pub struct StunProtocol {
     servers: RwLock<StunServers>,
-    transactions: DashMap<TransactionId, ArcReceiving<(Link, Response)>>,
+    transactions: DashMap<TransactionId, ReceivingValue<(Link, Response)>>,
     sockets: DashMap<SocketAddr, Weak<UdpSocket>>,
     service: Arc<AtomicBool>,
     change_servers: DashMap<SocketAddr, ChangeServer>,
@@ -225,7 +225,7 @@ impl StunProtocol {
         loop {
             let transaction_id = TransactionId::random();
             if let Entry::Vacant(entry) = self.transactions.entry(transaction_id) {
-                let response = ArcReceiving::default();
+                let response = ReceivingValue::default();
                 entry.insert(response.clone());
                 return Transaction { txid: transaction_id, protocol: self.clone(), receving: response };
             }
@@ -495,7 +495,7 @@ impl StunProtocol {
             Message::Response(response) => {
                 let transaction = self.transactions.get(&transaction_id).map(|entry| entry.clone());
                 if let Some(receiving) = transaction {
-                    receiving.obtain((link, response));
+                    receiving.with_value((link, response));
                 }
             }
             Message::Request(request) => {

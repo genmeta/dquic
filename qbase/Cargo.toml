@@ -25,7 +25,6 @@ derive_more = { workspace = true, features = [
     "try_into",
 ] }
 enum_dispatch = { workspace = true }
-futures = { workspace = true }
 getset = { workspace = true }
 nom = { workspace = true }
 qmacro = { workspace = true }
@@ -38,4 +37,5 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "time", "io-util"] }
 
 [dev-dependencies]
+futures = { workspace = true }
 tokio = { workspace = true, features = ["test-util", "macros"] }
