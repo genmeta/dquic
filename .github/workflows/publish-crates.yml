@@ -8,6 +8,7 @@ on:
       - main
     tags:
       - "v*"
+      - "dbasis-v*"
       - "qudp-v*"
 
 env:
@@ -32,7 +33,11 @@ jobs:
           from pathlib import Path
 
           ref = sys.argv[1]
-          crate, prefix = ("qudp", "qudp-v") if ref.startswith("qudp-v") else ("dquic", "v")
+          if ref.startswith(("dbasis-v", "qudp-v")):
+              crate = ref.split("-", 1)[0]
+              prefix = f"{crate}-v"
+          else:
+              crate, prefix = "dquic", "v"
           manifest = tomllib.loads(Path(f"{crate}/Cargo.toml").read_text())
           expected = f"{prefix}{manifest['package']['version']}"
           if sys.argv[1] != expected:
@@ -84,8 +89,8 @@ jobs:
             qconnection
             dquic
           )
-          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" == qudp-v* ]]; then
-            packages=(qudp)
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != v* ]]; then
+            packages=("${GITHUB_REF_NAME%%-*}")
           fi
 
           cargo metadata --format-version 1 > "$RUNNER_TEMP/workspace-metadata.json"
@@ -225,11 +230,10 @@ jobs:
           fi
 
           release_args=()
-          version="${GITHUB_REF_NAME#qudp-}"
-          version="${version#v}"
+          version="${GITHUB_REF_NAME#*v}"
           if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-.+ ]]; then
             release_args+=(--prerelease --latest=false)
-          elif [[ "$GITHUB_REF_NAME" == qudp-v* ]]; then
+          elif [[ "$GITHUB_REF_NAME" != v* ]]; then
             release_args+=(--latest=false)
           fi
 
