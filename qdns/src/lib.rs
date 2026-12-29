@@ -162,7 +162,7 @@ impl Publish for NameService {
     /// return the last error if any failed. With no services this is a no-op.
     /// Dropping the future cancels pending publications.
     fn publish<'a>(&'a self, endpoints: &mut dyn Iterator<Item = EndpointAddr>) -> PublishFuture<'a> {
-        let endpoints: SmallVec<[EndpointAddr; 8]> = endpoints.collect();
+        let endpoints: SmallVec<EndpointAddr, 8> = endpoints.collect();
         let mut pending =
             self.services.iter().map(|service| service.publish(&mut endpoints.iter().copied())).collect::<FuturesUnordered<_>>();
         async move {

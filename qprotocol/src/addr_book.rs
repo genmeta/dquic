@@ -100,7 +100,7 @@ impl ArcAddrBook {
 
     /// Find local endpoints that can connect to this peer, independently of NAT classification.
     /// Results are sorted and owned; no directory lock is held while the caller creates paths.
-    pub fn matches(&self, peer_ep_addr: EndpointAddr) -> SmallVec<[EndpointAddr; 4]> {
+    pub fn matches(&self, peer_ep_addr: EndpointAddr) -> SmallVec<EndpointAddr, 4> {
         self.0.lock().unwrap().matches(peer_ep_addr)
     }
 
@@ -140,7 +140,7 @@ impl ArcAddrBook {
         let mut updates = self.0.lock().unwrap().publishers.subscribe();
         drop(self);
         loop {
-            let filtered: SmallVec<[EndpointAddr; 4]> = updates
+            let filtered: SmallVec<EndpointAddr, 4> = updates
                 .borrow_and_update()
                 .iter()
                 .copied()
@@ -211,8 +211,8 @@ impl AddrBook {
         Some(sock_addr)
     }
 
-    fn matches(&self, peer_ep_addr: EndpointAddr) -> SmallVec<[EndpointAddr; 4]> {
-        let mut endpoints: SmallVec<_> = self.endpoint_addr.keys().copied().filter(|local| local.can_connect_to(peer_ep_addr)).collect();
+    fn matches(&self, peer_ep_addr: EndpointAddr) -> SmallVec<EndpointAddr, 4> {
+        let mut endpoints: SmallVec<_, _> = self.endpoint_addr.keys().copied().filter(|local| local.can_connect_to(peer_ep_addr)).collect();
         endpoints.sort_unstable();
         endpoints
     }

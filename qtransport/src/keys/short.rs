@@ -243,8 +243,6 @@ impl Seal for ArcKeys {
 
     fn seal(&self, pn: u64, buffer: &mut [u8], pn_offset: usize, body_offset: usize, tag_len: usize) -> Result<Self::Output, PacketError> {
         let keys = &self.packets;
-        // fetch_update supports the workspace's Rust 1.88 minimum version.
-        #[allow(deprecated)]
         keys.sealed_count
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| (count < keys.sealing.confidentiality_limit()).then(|| count + 1))
             .map_err(|_| {

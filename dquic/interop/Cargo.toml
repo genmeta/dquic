@@ -5,7 +5,7 @@ resolver = "3"
 name = "dquic-interop"
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.88.0"
+rust-version = "1.100.0"
 publish = false
 
 [dependencies]

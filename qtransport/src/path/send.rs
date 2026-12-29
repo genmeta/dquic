@@ -25,7 +25,7 @@ use super::Path;
 #[derive(Default)]
 pub struct Datagram {
     pub(crate) bytes: BytesMut,
-    pub(crate) packets: SmallVec<[Metadata; 3]>,
+    pub(crate) packets: SmallVec<Metadata, 3>,
     control_only: bool,
 }
 
@@ -78,7 +78,7 @@ impl Path {
             } else {
                 PacketContent::PathValidate
             };
-            let mut acks: SmallVec<[_; 3]> = spaces
+            let mut acks: SmallVec<_, 3> = spaces
                 .iter()
                 .map(|space| (space.epoch(), space.rcvd_journal().ack_package(ack_triggers[space.epoch() as usize])))
                 .collect();
@@ -93,7 +93,7 @@ impl Path {
                 && cc.probe_quota(Epoch::Data) == 0;
             let mut ping = (Epoch::Data, Some(PingFrame));
             let mut validation = self.validation.clone();
-            let mut sources: SmallVec<[_; 7]> = acks.iter_mut().map(|ack| ack as &mut dyn for<'b> Package<&'b mut [u8]>).collect();
+            let mut sources: SmallVec<_, 7> = acks.iter_mut().map(|ack| ack as &mut dyn for<'b> Package<&'b mut [u8]>).collect();
             sources.push(&mut terminator);
             if !control_only || facts.is_handshake_done() {
                 sources.push(&mut validation);
@@ -183,7 +183,7 @@ impl Path {
                     return Poll::Ready(Ok(None));
                 }
                 let sent = {
-                    let buffers: SmallVec<[_; QuicProtocol::MAX_DATAGRAMS]> =
+                    let buffers: SmallVec<_, { QuicProtocol::MAX_DATAGRAMS }> =
                         datagrams[first..].iter().map(|datagram| IoSlice::new(&datagram.bytes)).collect();
                     match QuicProtocol::global().poll_send(cx, self.pathway, &buffers) {
                         Poll::Ready(sent) => sent?,

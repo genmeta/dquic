@@ -27,8 +27,8 @@ impl Paths {
         let Some(data) = self.spaces.get_as::<DataSpace>(Epoch::Data) else {
             return;
         };
-        let paths: SmallVec<[_; 4]> = self.entries.lock().unwrap().values().cloned().collect();
-        let mut ready = SmallVec::<[_; 4]>::new();
+        let paths: SmallVec<_, 4> = self.entries.lock().unwrap().values().cloned().collect();
+        let mut ready = SmallVec::<_, 4>::new();
         for path in &paths {
             // A standby sender may never poll the socket again after it is withdrawn.
             if QuicProtocol::global().find_socket(path.pathway.local()).is_none() || path.cc.do_tick().is_err() {
@@ -44,7 +44,7 @@ impl Paths {
         }
         // A PTO suspends shared payload only while a healthy alternative exists.
         let healthy = ready.iter().any(|(_, stats, _)| stats.data_pto_count == 0);
-        let mut handoffs = SmallVec::<[_; 4]>::new();
+        let mut handoffs = SmallVec::<_, 4>::new();
         if healthy {
             ready.retain(|(path, stats, _)| {
                 let pto = stats.data_pto_count;

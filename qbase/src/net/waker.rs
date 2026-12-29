@@ -89,7 +89,7 @@ impl Wake for SendWaker {
 
 #[derive(Debug, Clone)]
 pub struct WakerGroup<const N: usize = 4> {
-    wakers: SmallVec<[Waker; N]>,
+    wakers: SmallVec<Waker, N>,
 }
 
 impl<const N: usize> Default for WakerGroup<N> {
@@ -100,7 +100,7 @@ impl<const N: usize> Default for WakerGroup<N> {
 
 impl<const N: usize> WakerGroup<N> {
     pub const fn new() -> Self {
-        Self { wakers: SmallVec::new_const() }
+        Self { wakers: SmallVec::new() }
     }
 
     pub fn add(&mut self, waker: &Waker) {
