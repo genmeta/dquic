@@ -438,6 +438,16 @@ fn test_direction(sealing: &qtls::PacketKey, opening: &qtls::PacketKey) {
 }
 
 #[test]
+fn local_authority_pool_keys_follow_the_dns_name() {
+    let provider = crypto_provider();
+    let local = |name: &str, ocsp: &[u8]| Some(authority(&provider, name, SERVER_CERT, SERVER_KEY, ocsp));
+    let pools = std::collections::HashMap::from([(None, 0), (local("localhost", SERVER_OCSP), 1)]);
+    assert_eq!(pools.get(&local("LOCALHOST", &[])), Some(&1));
+    assert_eq!(pools.get(&local("other.example", SERVER_OCSP)), None);
+    assert_eq!(pools.get(&None), Some(&0));
+}
+
+#[test]
 fn authority_signs_without_exposing_the_signing_key() {
     let provider = crypto_provider();
     let authority = authority(&provider, "localhost", SERVER_CERT, SERVER_KEY, SERVER_OCSP);
