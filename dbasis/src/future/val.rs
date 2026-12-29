@@ -122,19 +122,12 @@ impl<T: Clone> FutureValue<T> {
         Fut: Future<Output = T>,
     {
         // Own the guard before the first poll so dropping an unpolled future wakes readers.
-        struct Producer<T>(FutureValue<T>);
-        impl<T> Drop for Producer<T> {
-            fn drop(&mut self) {
-                self.0.cancel();
-            }
-        }
-
-        let mut producer = Producer(self.clone());
+        let mut producer = std::mem::DropGuard::new(self.clone(), |value| value.cancel());
         async move {
             tokio::select! {
                 biased;
-                _ = &mut producer.0 => false,
-                value = async { expression().await } => producer.0.with_value(value),
+                _ = &mut *producer => false,
+                value = async { expression().await } => producer.with_value(value),
             }
         }
     }

@@ -187,6 +187,7 @@ fn test_recvbuf_read() {
     let mut buf = &mut dst[..];
     rcvbuf.try_read(&mut buf);
     assert_eq!(buf.remaining_mut(), 15);
+    assert!(rcvbuf.try_next().is_none());
 
     assert_eq!(rcvbuf.recv(5, Bytes::from(" ")), 0);
     rcvbuf.try_read(&mut buf);

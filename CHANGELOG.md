@@ -6,7 +6,7 @@ This release requires Rust 1.100.0 or newer.
 
 ### Added
 
-- Use `dquic::dbasis` or depend on `dbasis 1.0` directly to share endpoint
+- Use `dquic::dbasis` or depend on `dbasis 1.1` directly to share endpoint
   identities, network addresses, stream traits and `VarInt` across protocols.
   `MaybeAppError::is_app_error()` returns the application close code and reason
   for local and peer application closes.
@@ -75,6 +75,7 @@ This release requires Rust 1.100.0 or newer.
 ### Crates
 
 - `qtls` v0.5.0
+- `dbasis` v1.1.0
 - `qbase` v0.12.0
 - `qdatagram` v0.12.0
 - `qevent` v0.12.0
@@ -88,7 +89,7 @@ This release requires Rust 1.100.0 or newer.
 - `dquic` v0.13.0
 
 Update direct dependencies on these crates together to use the same
-`qbase` types. `dbasis` v1.0.0 and `qmacro` v0.7.0 are already published.
+`qbase` types. `qmacro` v0.7.0 is already published.
 
 ## [0.12.0] - 2026-12-24
 

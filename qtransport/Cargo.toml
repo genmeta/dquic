@@ -19,13 +19,13 @@ qtraversal.workspace = true
 bytes.workspace = true
 dashmap.workspace = true
 derive_more.workspace = true
-futures.workspace = true
 portable-atomic.workspace = true
 smallvec.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "rt", "macros"] }
 thiserror.workspace = true
 
 [dev-dependencies]
+futures.workspace = true
 netdev.workspace = true
 tokio = { workspace = true, features = ["test-util", "rt-multi-thread", "io-util", "net"] }
 tls-backend = { package = "qrustls", version = "=0.23.46", default-features = false, features = ["std", "ring"] }

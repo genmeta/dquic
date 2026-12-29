@@ -296,12 +296,8 @@ impl RecvBuf {
     /// Compared with [`Self::try_read`], this method is more efficient
     /// because it reduces some calculations and copies.
     pub fn try_next(&mut self) -> Option<Bytes> {
-        if self.is_readable() {
-            let data = self.segments.pop_front().unwrap().data;
-            self.nread += data.len() as u64;
-            return Some(data);
-        }
-
-        None
+        let seg = self.segments.pop_front_if(|seg| seg.offset == self.nread)?;
+        self.nread = seg.end();
+        Some(seg.data)
     }
 }

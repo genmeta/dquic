@@ -12,7 +12,6 @@ categories.workspace = true
 
 [dependencies]
 bytes = { workspace = true }
-futures = { workspace = true }
 nom = { workspace = true }
 dashmap = { workspace = true }
 qbase = { workspace = true }
@@ -23,6 +22,7 @@ tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing = { workspace = true }
 
 [dev-dependencies]
+futures = { workspace = true }
 netdev = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 
