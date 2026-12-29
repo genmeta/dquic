@@ -4,12 +4,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
-use qbase::net::{
-    NatType,
-    addr::EndpointAddr,
-    route::{Link, Scopes},
-};
-use qdns::Publish;
+use qbase::net::{NatType, addr::EndpointAddr, route::Link};
 use smallvec::SmallVec;
 use thiserror::Error;
 use tokio::sync::{mpsc, watch};
@@ -41,7 +36,7 @@ struct AddrBook {
 ///
 /// Socket addresses come first and are the only addresses returned by mDNS queries.
 /// Endpoint addresses are registered next, including Direct loopback addresses.
-/// Publisher registrations select which address scopes to expose externally.
+/// Observers receive complete snapshots and select which address scopes to expose.
 ///
 /// Finally, once the NAT type is known, a candidate is registered. Its NAT type
 /// describes the NAT characteristics of the link from the inner address to the
@@ -132,27 +127,10 @@ impl ArcAddrBook {
         self.0.lock().unwrap().attach_puncher(sender);
     }
 
-    /// Publish the current endpoint list, then the latest list after each change.
-    /// Filtering uses the requested scopes; publication does not depend on NAT classification.
-    /// Each publish finishes before the next starts. Errors are logged; later changes are still published.
-    /// Dropping this future cancels observation. Dropping the last book owner closes the stream.
-    pub async fn change_then_publish_with_scope(self, publisher: Arc<dyn Publish>, scopes: Scopes) {
-        let mut updates = self.0.lock().unwrap().publishers.subscribe();
-        drop(self);
-        loop {
-            let filtered: SmallVec<EndpointAddr, 4> = updates
-                .borrow_and_update()
-                .iter()
-                .copied()
-                .filter(|endpoint| endpoint.scope().is_some_and(|scope| scopes.contains(scope)))
-                .collect();
-            if let Err(error) = publisher.publish(&mut filtered.into_iter()).await {
-                tracing::warn!(%publisher, %error, "endpoint publication failed");
-            }
-            if updates.changed().await.is_err() {
-                break;
-            }
-        }
+    /// Subscribe to the current sorted endpoint list and subsequent replacements.
+    /// Read the initial snapshot with `borrow_and_update` before awaiting `changed`.
+    pub fn watch_endpoints(&self) -> watch::Receiver<Vec<EndpointAddr>> {
+        self.0.lock().unwrap().publishers.subscribe()
     }
 }
 

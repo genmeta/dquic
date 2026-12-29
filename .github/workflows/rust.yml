@@ -64,25 +64,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - name: Install latest rust nightly toolchain with clippy
+      - name: Install pinned Rust nightly with Clippy
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
-          toolchain: nightly
+          toolchain: nightly-2026-12-28
           components: clippy
       - name: Run clippy
         run: |
-          cargo +nightly clippy --all-targets --all-features -- -Dwarnings
-          cargo +nightly clippy --manifest-path dquic/interop/Cargo.toml --all-targets --all-features -- -Dwarnings
+          cargo clippy --all-targets --all-features -- -Dwarnings
+          cargo clippy --manifest-path dquic/interop/Cargo.toml --all-targets --all-features -- -Dwarnings
   doc:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - name: Install latest rust nightly toolchain
+      - name: Install pinned Rust nightly
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
-          toolchain: nightly
+          toolchain: nightly-2026-12-28
       - name: Run doc
-        run: RUSTDOCFLAGS="-D warnings" cargo +nightly doc --no-deps
+        run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 
   msrv:
     strategy:

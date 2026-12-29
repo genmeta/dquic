@@ -4,7 +4,7 @@ mod common;
 
 use std::{
     collections::HashSet,
-    fmt, fs,
+    fs,
     io::{self, Write},
     net::SocketAddr,
     path::PathBuf,
@@ -15,14 +15,12 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use futures::{FutureExt, StreamExt, stream};
 use qbase::{
     endpoint::Endpoint,
     param::{ClientParameters, ParameterId, ServerParameters},
     role::Role,
 };
 use qconnection::{ArcConnection, QuicEndpoint, Scopes, ServerRegistry};
-use qdns::{EndpointAddr, Family, NameService, Publish, PublishFuture, Resolve, ResolveFuture, Source};
 use qprotocol::{ArcAddrBook, Dock, EphemeralSocket, UdpSocket};
 use tls_backend::pki_types::pem::PemObject;
 use tokio::{
@@ -35,31 +33,6 @@ use tokio::{
 type Error = Box<dyn std::error::Error + Send + Sync>;
 const FILE_SIZE: usize = 10 * 1024 * 1024;
 const CHUNK_SIZE: usize = 64 * 1024;
-
-#[derive(Debug)]
-struct LocalResolver(EndpointAddr);
-
-impl fmt::Display for LocalResolver {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("loopback test resolver")
-    }
-}
-
-impl Resolve for LocalResolver {
-    fn lookup<'a>(&'a self, name: &'a str, _: &'a str, family: Option<Family>) -> ResolveFuture<'a> {
-        async move {
-            let matches = name == "localhost" && family != Some(Family::V6);
-            Ok(stream::iter(matches.then_some((Source::System, self.0))).boxed())
-        }
-        .boxed()
-    }
-}
-
-impl Publish for LocalResolver {
-    fn publish<'a>(&'a self, _endpoints: &mut dyn Iterator<Item = EndpointAddr>) -> PublishFuture<'a> {
-        futures::future::ready(Ok(())).boxed()
-    }
-}
 
 struct LocalSocket {
     owner: Option<EphemeralSocket>,
@@ -247,7 +220,6 @@ async fn local_quic_1024_streams_10mib() -> Result<(), Error> {
     qtls::RootCerts::set([qtls::CertificateDer::from_pem_slice(include_bytes!("keychain/localhost/ca.cert"))?])?;
     let server_socket = LocalSocket::bind(false)?;
     let client_socket = LocalSocket::bind(true)?;
-    NameService::add(Arc::new(LocalResolver(server_socket.addr.into())));
     let mut server = QuicEndpoint::from(identity(true)?);
     for (id, value) in ServerParameters::default().iter() {
         server.set_parameters(Role::Server, *id, value.clone())?;
@@ -265,7 +237,9 @@ async fn local_quic_1024_streams_10mib() -> Result<(), Error> {
     })?;
     let _listener = Listener;
     let ((_, _, client_conn), (_, _, server_conn)) = timeout(Duration::from_secs(15), async {
-        tokio::try_join!(client.connect("localhost".into()), async { Ok(accepted.recv().await.expect("listener stopped")) })
+        tokio::try_join!(client.connect(format!("localhost:{}", server_socket.addr.port())), async {
+            Ok(accepted.recv().await.expect("listener stopped"))
+        })
     })
     .await
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "loopback handshake timed out"))??;

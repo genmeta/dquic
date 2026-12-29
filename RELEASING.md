@@ -13,7 +13,7 @@ The GitHub Release leaves the latest dquic release unchanged.
 
 ## Versions for v0.12.0
 
-Use the workspace tag `v0.12.0` to publish all 14 crates in the order below.
+Use the workspace tag `v0.12.0` to publish all 13 crates in the order below.
 
 | Crate | Previous published version | Prepared version |
 | --- | --- | --- |
@@ -22,7 +22,6 @@ Use the workspace tag `v0.12.0` to publish all 14 crates in the order below.
 | qbase | 0.10.0 | 0.11.0 |
 | qdatagram | 0.10.0 | 0.11.0 |
 | qevent | 0.10.0 | 0.11.0 |
-| qdns | 0.11.0 | 0.12.0 |
 | qudp | 0.11.0 | 0.12.0 |
 | qprotocol | 0.10.0 | 0.11.0 |
 | qcongestion | 0.10.0 | 0.11.0 |

@@ -94,8 +94,11 @@ RootCerts::set([CertificateDer::from(
     include_bytes!("keychain/ca.der").as_slice(),
 )])?;
 let socket = Dock::global().use_socket("127.0.0.1:0".parse()?)?;
-NameService::add(Arc::new(SystemDNS));
+let services = NameServices::global()?;
 ```
+
+`connect` 自动使用全局系统解析和组播解析。启用 DHTTP 局域网发现时，对每张网卡调用
+`services.mdns().join(ifindex, ip)?`，移除地址时调用 `services.mdns().leave(ifindex, ip)?`。
 
 ### 作为客户端
 

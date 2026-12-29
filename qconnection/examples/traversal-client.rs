@@ -2,13 +2,12 @@
 #[path = "traversal/network.rs"]
 mod network;
 
-use std::{fmt, sync::Arc, time::Duration};
+use std::time::Duration;
 
 use clap::Parser;
-use futures::{FutureExt, StreamExt, stream};
+use ddns::EndpointAddr;
 use qbase::endpoint::Endpoint;
-use qconnection::QuicEndpoint;
-use qdns::{EndpointAddr, Family, NameService, Publish, PublishFuture, Resolve, ResolveFuture, Source};
+use qconnection::{NameServices, QuicEndpoint};
 use tls_backend::pki_types::pem::PemObject;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -22,30 +21,6 @@ struct Options {
     /// Copy the relay endpoint printed by traversal-server (agent:port-outer:port).
     #[arg(long)]
     server: EndpointAddr,
-}
-
-/// Stand in for DNS: localhost is the name on the bundled server certificate.
-#[derive(Debug)]
-struct MockResolver(EndpointAddr);
-impl fmt::Display for MockResolver {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("example resolver")
-    }
-}
-impl Resolve for MockResolver {
-    fn lookup<'a>(&'a self, name: &'a str, _: &'a str, family: Option<Family>) -> ResolveFuture<'a> {
-        async move {
-            let matches = name == "localhost" && family.is_none_or(|f| (f == Family::V4) == self.0.addr().is_ipv4());
-            Ok(stream::iter(matches.then_some((Source::System, self.0))).boxed())
-        }
-        .boxed()
-    }
-}
-
-impl Publish for MockResolver {
-    fn publish<'a>(&'a self, _endpoints: &mut dyn Iterator<Item = EndpointAddr>) -> PublishFuture<'a> {
-        futures::future::ready(Ok(())).boxed()
-    }
 }
 
 #[tokio::main]
@@ -68,7 +43,7 @@ async fn main() -> Result<(), Error> {
         return Err("--server must be the relay endpoint printed by traversal-server".into());
     };
     network::start(Some(agent)).await?;
-    NameService::add(Arc::new(MockResolver(options.server)));
+    NameServices::global()?.insert("localhost", std::iter::once(options.server));
     let (_, _, connection) = timeout(Duration::from_secs(30), endpoint.connect("localhost".into())).await??;
     println!("\n[已连接] localhost\n  中转服务器  {agent}\n  服务端映射  {}", options.server.addr());
 

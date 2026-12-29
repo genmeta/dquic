@@ -1,11 +1,9 @@
 mod common;
 
-use std::{fmt, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
-use futures::{FutureExt, StreamExt, future, stream};
-use qbase::net::Family;
+use qbase::net::addr::EndpointAddr;
 use qconnection::{QuicEndpoint, Scope, ServerRegistry};
-use qdns::{EndpointAddr, NameService, Publish, PublishFuture, Resolve, ResolveFuture, Source};
 use qprotocol::{Dock, UdpSocket};
 use tls_backend::pki_types::pem::PemObject;
 use tokio::{
@@ -13,37 +11,11 @@ use tokio::{
     time::timeout,
 };
 
-#[derive(Debug)]
-struct Resolver(EndpointAddr);
-
-impl fmt::Display for Resolver {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("loopback test resolver")
-    }
-}
-
-impl Resolve for Resolver {
-    fn lookup<'a>(&'a self, hostname: &'a str, _: &'a str, _: Option<Family>) -> ResolveFuture<'a> {
-        async move {
-            assert_eq!(hostname, "localhost");
-            Ok(stream::once(future::ready((Source::Mdns { nic_ip: self.0.addr().ip() }, self.0))).boxed())
-        }
-        .boxed()
-    }
-}
-
-impl Publish for Resolver {
-    fn publish<'a>(&'a self, _: &mut dyn Iterator<Item = EndpointAddr>) -> PublishFuture<'a> {
-        future::ready(Ok(())).boxed()
-    }
-}
-
 #[tokio::test]
 async fn authenticated_endpoints_exchange_stream_data_on_one_socket() {
     Dock::global().with_socket_factory(Arc::new(|addr| UdpSocket::bind(addr, common::loopback_ifindex())));
     let socket = Dock::global().use_socket("127.0.0.1:0".parse().unwrap()).unwrap();
     let peer = EndpointAddr::direct(socket.address());
-    NameService::add(Arc::new(Resolver(peer)));
 
     let server = common::quic_endpoint();
     let key = qtls::PrivateKeyDer::from_pem_slice(include_bytes!("keychain/localhost/client.key")).unwrap();
@@ -61,7 +33,7 @@ async fn authenticated_endpoints_exchange_stream_data_on_one_socket() {
         .unwrap();
 
     timeout(Duration::from_secs(5), async {
-        let (_, server_authority, client_conn) = client.connect("localhost".to_owned()).await.unwrap();
+        let (_, server_authority, client_conn) = client.connect(format!("localhost:{}", socket.address().port())).await.unwrap();
         let (client_authority, _, server_conn) = incoming.recv().await.unwrap();
         let client_authority = client_authority.unwrap();
         assert_eq!(server_authority.name(), "localhost");
