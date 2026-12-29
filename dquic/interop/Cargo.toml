@@ -3,8 +3,6 @@ resolver = "3"
 
 [patch.crates-io]
 dbasis = { path = "../../dbasis" }
-dyns = { path = "../../../ddns/dyns" }
-dmns = { path = "../../../ddns/dmns" }
 
 [package]
 name = "dquic-interop"
