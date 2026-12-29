@@ -61,15 +61,15 @@ pub async fn server_growing(initial_space: Arc<InitialSpace>, rcvd_pkt: RcvdPack
                 )
                 .await;
         };
-        let incoming = match endpoint.on_connected_with(qtls::QuicVersion::V1, hello, scid, origin_dcid) {
-            Ok(ready) => ready,
-            Err(error) => {
-                tracing::warn!(%error, "QUIC server handshake failed");
-                return terminator.close(error.into(), paths.closing_pto()).await;
-            }
-        };
+        let (tls_ctx, client_parameters, server_parameters, defer_idle_timeout, scopes, accept_cb) =
+            match endpoint.on_connected_with(qtls::QuicVersion::V1, hello, scid, origin_dcid) {
+                Ok(ready) => ready,
+                Err(error) => {
+                    tracing::warn!(%error, "QUIC server handshake failed");
+                    return terminator.close(error.into(), paths.closing_pto()).await;
+                }
+            };
         drop(endpoint);
-        let crate::Incoming { tls: tls_ctx, client_parameters, server_parameters, defer_idle_timeout, scopes, accept_cb } = incoming;
         paths.idle_timer().set_local_timeout(server_parameters.get(ParameterId::MaxIdleTimeout), defer_idle_timeout);
         terminator.register(Arc::new(tls_ctx.clone()));
         let establish = async {

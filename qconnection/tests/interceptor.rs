@@ -60,33 +60,30 @@ async fn interceptor_upgrades_a_fragmented_client_hello_into_server_tls() {
     let scid = ConnectionId::from_slice(b"server00");
     let odcid = ConnectionId::from_slice(b"original");
     let start = || server.on_connected_with(QuicVersion::V1, hello.clone(), scid, odcid).unwrap();
-    let first = start();
-    assert!(Pathway::new("1.1.1.1:4433".parse().unwrap(), "127.0.0.1:4433".parse().unwrap(),).belongs_to(first.scopes));
+    let (tls, peer_params, server_params, defer_idle_timeout, scopes, accept_cb) = start();
+    assert!(Pathway::new("1.1.1.1:4433".parse().unwrap(), "127.0.0.1:4433".parse().unwrap(),).belongs_to(scopes));
     assert_eq!(
-        first.client_parameters.get::<ConnectionId>(ParameterId::InitialSourceConnectionId),
+        peer_params.get::<ConnectionId>(ParameterId::InitialSourceConnectionId),
         client_parameters.get::<ConnectionId>(ParameterId::InitialSourceConnectionId)
     );
-    assert_eq!(first.server_parameters.get::<ConnectionId>(ParameterId::InitialSourceConnectionId), scid);
-    assert_eq!(first.server_parameters.get::<ConnectionId>(ParameterId::OriginalDestinationConnectionId), odcid);
-    assert!(matches!(first.tls.read_keys().await.unwrap(), qtls::InstalledKeys::Handshake(_)));
+    assert_eq!(server_params.get::<ConnectionId>(ParameterId::InitialSourceConnectionId), scid);
+    assert_eq!(server_params.get::<ConnectionId>(ParameterId::OriginalDestinationConnectionId), odcid);
+    assert!(matches!(tls.read_keys().await.unwrap(), qtls::InstalledKeys::Handshake(_)));
 
-    let initial_max_data = first.server_parameters.get::<qbase::varint::VarInt>(ParameterId::InitialMaxData);
+    let initial_max_data = server_params.get::<qbase::varint::VarInt>(ParameterId::InitialMaxData);
     endpoint.set_parameters(Role::Server, ParameterId::InitialMaxData, 123_456u32).unwrap();
     endpoint.keep_alive(Duration::ZERO);
-    let updated = start();
-    assert_eq!(first.server_parameters.get::<qbase::varint::VarInt>(ParameterId::InitialMaxData), initial_max_data);
-    assert_eq!(first.defer_idle_timeout, Duration::from_secs(60));
-    assert_eq!(updated.defer_idle_timeout, Duration::ZERO);
-    assert_eq!(
-        updated.server_parameters.get::<qbase::varint::VarInt>(ParameterId::InitialMaxData),
-        qbase::varint::VarInt::from(123_456u32)
-    );
-    assert!(Arc::ptr_eq(&first.accept_cb, &updated.accept_cb));
+    let (_, _, updated_params, updated_timeout, _, updated_cb) = start();
+    assert_eq!(server_params.get::<qbase::varint::VarInt>(ParameterId::InitialMaxData), initial_max_data);
+    assert_eq!(defer_idle_timeout, Duration::from_secs(60));
+    assert_eq!(updated_timeout, Duration::ZERO);
+    assert_eq!(updated_params.get::<qbase::varint::VarInt>(ParameterId::InitialMaxData), qbase::varint::VarInt::from(123_456u32));
+    assert!(Arc::ptr_eq(&accept_cb, &updated_cb));
 
     endpoint.listen(Scope::External, |_| {}).unwrap();
-    let replaced = start();
-    assert!(!Arc::ptr_eq(&first.accept_cb, &replaced.accept_cb));
-    assert!(Pathway::new("127.0.0.1:4433".parse().unwrap(), "1.1.1.1:4433".parse().unwrap(),).belongs_to(replaced.scopes));
+    let (_, _, _, _, new_scopes, new_cb) = start();
+    assert!(!Arc::ptr_eq(&accept_cb, &new_cb));
+    assert!(Pathway::new("127.0.0.1:4433".parse().unwrap(), "1.1.1.1:4433".parse().unwrap(),).belongs_to(new_scopes));
     endpoint.dismiss();
     assert!(server.on_connected_with(QuicVersion::V1, hello, scid, odcid).is_err());
 }

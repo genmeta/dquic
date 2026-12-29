@@ -301,13 +301,15 @@ impl ArcQuicEndpoint {
         )
     }
 
+    /// Capture the TLS context, transport parameters and listener settings for this ClientHello.
+    #[expect(clippy::type_complexity, reason = "server_growing immediately destructures the handshake result")]
     pub fn on_connected_with(
         &self,
         version: qtls::QuicVersion,
         hello: qtls::incoming::ClientHello,
         scid: ConnectionId,
         odcid: ConnectionId,
-    ) -> Result<Incoming, Error> {
+    ) -> Result<(TlsContext, Arc<ClientParameters>, Arc<ServerParameters>, Duration, Scopes, Arc<AcceptCallback>), Error> {
         let ((scopes, tls_server, accept_cb), mut server_parameters, defer_idle_timeout) = {
             let endpoint = self.0.read().unwrap();
             let listener = endpoint
@@ -326,18 +328,8 @@ impl ArcQuicEndpoint {
         let mut encoded_server_parameters = BytesMut::new();
         encoded_server_parameters.put_parameters(&server_parameters);
         let (tls, client_parameters) = TlsContext::server(&tls_server, version, encoded_server_parameters.freeze(), hello)?;
-        Ok(Incoming { tls, client_parameters, server_parameters, defer_idle_timeout, scopes, accept_cb })
+        Ok((tls, client_parameters, server_parameters, defer_idle_timeout, scopes, accept_cb))
     }
-}
-
-/// Connection-specific state captured when a listener accepts a ClientHello.
-pub struct Incoming {
-    pub tls: TlsContext,
-    pub client_parameters: Arc<ClientParameters>,
-    pub server_parameters: Arc<ServerParameters>,
-    pub defer_idle_timeout: Duration,
-    pub scopes: Scopes,
-    pub accept_cb: Arc<AcceptCallback>,
 }
 
 /// Process-wide endpoints keyed by lowercase DNS name, with `None` for the anonymous client.

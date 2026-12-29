@@ -15,7 +15,7 @@ pub(crate) const TLS_BUFFER_SIZE: usize = 4096;
 
 pub use ddns;
 pub use dmns;
-pub use endpoint::{ArcQuicEndpoint, Incoming, QuicEndpointRegistry};
+pub use endpoint::{ArcQuicEndpoint, QuicEndpointRegistry};
 pub use lifecycle::{Interceptor, client_growing, server_growing};
 pub use ns::NameServices;
 pub use qbase::{
