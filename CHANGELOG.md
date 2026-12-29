@@ -1,26 +1,96 @@
 # Changelog
 
-## [Unreleased]
+## [0.13.0] - 2026-12-29
+
+This release requires Rust 1.100.0 or newer.
+
+### Added
+
+- Use `dquic::dbasis` or depend on `dbasis 1.0` directly to share endpoint
+  identities, network addresses, stream traits and `VarInt` across protocols.
+  `MaybeAppError::is_app_error()` returns the application close code and reason
+  for local and peer application closes.
+- Discover DHTTP endpoints on the LAN with signed multicast DNS records.
+  Use `NameServices::global()?.mdns().join(ifindex, ip)?` and `leave` as
+  interfaces change. A numeric suffix on a DHTTP name selects a certificate
+  sequence. For other names it specifies the port.
 
 ### Changed
 
+- `QuicEndpoint::connect` uses process-wide name services backed by `dyns`
+  and `dmns`. System DNS is available without explicit registration.
+  `NameServices::insert` overrides discovery for an exact name, including
+  its port or sequence. An empty iterator removes the override.
+- Stream I/O reports connection loss as `ConnectionAborted` and preserves
+  the connection error in the source chain. Stream resets and stopped reads
+  still report `BrokenPipe`.
 - NAT traversal now uses the `enable_nat_traversal` transport parameter
   (`0x3d7e91`) and 1-RTT frames. With neither traversal parameter from the
   peer, dquic waits for an authenticated `ADD_ADDRESS` before advertising
   local candidates. Released peers such as v0.12.0 can initiate this exchange.
 - When both peers advertise traversal and `active_candidate_limit` (`0x3d7e90`),
   they use `NEW_CANDIDATE` (`0x3d7e98/99`) with Retire Prior To. Exceeding
-  the negotiated limit results in `PROTOCOL_VIOLATION`. Legacy `ADD_ADDRESS`
+  the advertised limit results in `PROTOCOL_VIOLATION`. The default limit
+  is 64 candidates per connection, or 8 on ESP-IDF. Legacy `ADD_ADDRESS`
   keeps its original encoding (`0x3d7e90/91`). `RETIRE_CANDIDATE` retains
   the wire format of `REMOVE_ADDRESS`.
 
+### Fixed
+
+- Bound the peer candidate registry per connection, including for legacy
+  peers. Ignore legacy announcements outside the active sequence window.
+- Accept the final valid remote stream ID without overflowing when advancing
+  to the next stream.
+
 ### Migration
 
+- If you name the return types of `ArcAddrBook::matches` or
+  `ArcSpaces::poll_dump`, upgrade to `smallvec 2` and replace
+  `SmallVec<[T; N]>` with `SmallVec<T, N>`.
+- Replace `Endpoint::new(name, certs, der, ocsp)?` with
+  `Endpoint::new(name, certs, load_private_key(der)?, ocsp)`. The constructor
+  returns `Arc<Endpoint>` directly. Multiple endpoints can share a signing key.
+- Remove `qdns` imports and `NameService::add(Arc::new(SystemDNS))`. After
+  `RootCerts::set`, initialize `NameServices::global()?` on the long-lived
+  Tokio runtime. For custom publication, replace
+  `ArcAddrBook::change_then_publish_with_scope` with `watch_endpoints()`
+  and filter each snapshot by scope before publishing.
+- Define `type Error` in custom `Transport` implementations. The error must
+  implement `dquic::dbasis::MaybeAppError`. Use `Transport<Error = dquic::Error>`
+  where generic code needs the native connection error.
+- Replace `qbase::ArcReceiving<T>` with `ReceivingValue<T>` and submit values
+  with `with_value`. Use `ReceivingResult<T, E>` and `with_result` for
+  fallible operations. Rename `is_received()` to `has_received()`.
+- Import `RequiredParameters` from `qbase::param` and `SocketAddrSize` from
+  `qbase::net`. Use `SocketAddr::MAX_SIZE` and `Link::MAX_SIZE` in place of
+  `max_encoding_size()` for these address types.
+- In custom traversal code, call `ArcPuncher::negotiate` before receiving
+  1-RTT packets. Handle `NewCandidateFrame` alongside `AddAddressFrame`,
+  rename `RemoveAddressFrame` to `RetireCandidateFrame` and replace
+  `AddAddressFrame::tire()` with `tier()`.
 - Remove references to `ParameterId::ClientName` (`0xffee`). Clients no longer
   send it and servers ignore it. Servers that rely on this parameter for
   client identification, including v0.7.2, may treat named clients as anonymous.
 
-## [0.12.0] - Unreleased
+### Crates
+
+- `qtls` v0.5.0
+- `qbase` v0.12.0
+- `qdatagram` v0.12.0
+- `qevent` v0.12.0
+- `qudp` v0.13.0
+- `qprotocol` v0.12.0
+- `qcongestion` v0.12.0
+- `qrecovery` v0.12.0
+- `qtraversal` v0.13.0
+- `qtransport` v0.7.0
+- `qconnection` v0.15.0
+- `dquic` v0.13.0
+
+Update direct dependencies on these crates together to use the same
+`qbase` types. `dbasis` v1.0.0 and `qmacro` v0.7.0 are already published.
+
+## [0.12.0] - 2026-12-24
 
 ### Added
 

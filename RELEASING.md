@@ -5,38 +5,32 @@ Releases use `.github/workflows/publish-crates.yml`. Pull requests, pushes to
 Pushing a `v*` release tag performs the actual crates.io upload and creates the
 GitHub Release. Do not publish this workspace from a local machine.
 
-## dbasis 1.0.0 standalone release
+## Versions for v0.13.0
 
-Push the annotated `dbasis-v1.0.0` tag on the tested release commit to publish
-only `dbasis`. The first upload uses the `CARGO_REGISTRY_TOKEN` Actions secret.
-The GitHub Release leaves the latest dquic release unchanged.
-
-## Versions for v0.12.0
-
-Use the workspace tag `v0.12.0` to publish all 13 crates in the order below.
+Use the workspace tag `v0.13.0` to publish the 12 crates below in order.
+CI skips `qmacro 0.7.0` and `dbasis 1.0.0`, which are already on crates.io.
 
 | Crate | Previous published version | Prepared version |
 | --- | --- | --- |
-| qmacro | 0.6.0 | 0.7.0 |
-| qtls | 0.3.1 | 0.4.0 |
-| qbase | 0.10.0 | 0.11.0 |
-| qdatagram | 0.10.0 | 0.11.0 |
-| qevent | 0.10.0 | 0.11.0 |
-| qudp | 0.11.0 | 0.12.0 |
-| qprotocol | 0.10.0 | 0.11.0 |
-| qcongestion | 0.10.0 | 0.11.0 |
-| qrecovery | 0.10.0 | 0.11.0 |
-| qtraversal | 0.11.0 | 0.12.0 |
-| qtransport | 0.5.0 | 0.6.0 |
-| qconnection | 0.13.0 | 0.14.0 |
-| dquic | 0.11.0 | 0.12.0 |
+| qtls | 0.4.0 | 0.5.0 |
+| qbase | 0.11.0 | 0.12.0 |
+| qdatagram | 0.11.0 | 0.12.0 |
+| qevent | 0.11.0 | 0.12.0 |
+| qudp | 0.12.0 | 0.13.0 |
+| qprotocol | 0.11.0 | 0.12.0 |
+| qcongestion | 0.11.0 | 0.12.0 |
+| qrecovery | 0.11.0 | 0.12.0 |
+| qtraversal | 0.12.0 | 0.13.0 |
+| qtransport | 0.6.0 | 0.7.0 |
+| qconnection | 0.14.0 | 0.15.0 |
+| dquic | 0.12.0 | 0.13.0 |
 
-Publish `qmacro 0.7` before `qbase 0.11`. The updated `ParameterId` derive
-calls `VarInt::inner()`. Keeping the previous macro on the 0.6 line lets
-older versions of `qbase` continue to use `into_u64()`. The dependents of
-`qbase` move together to keep shared types compatible. See the
-[0.12.0 migration notes](CHANGELOG.md#migration) for stream error codes,
-cancellation and the runtime OCSP policy in `qtls 0.4`.
+Build with Rust 1.100.0 or newer for `smallvec 2`. Keeping the new
+`load_private_key` helper on the `qtls 0.5` line preserves the previous
+Rust minimum for `qtls 0.4` users. The dependents of `qbase` move
+together to share the types from `dbasis`. The workspace no
+longer publishes `qdns`. Name services use the published `dyns 0.11.0` and
+`dmns 0.2.0` crates. See the [0.13.0 migration notes](CHANGELOG.md#migration).
 
 Dry runs stage the full root workspace with
 `cargo publish --dry-run --locked --workspace` so dependencies of both changed
@@ -46,14 +40,18 @@ endpoint lives in its own excluded Cargo workspace so its published `h3x` and
 runs its tests separately. Keep the interop adapter on `qrecovery 0.8` for
 the cancellation traits used by `h3x 0.8`.
 
-## Interop validation for v0.12.0
+## Interop validation for v0.13.0
+
+Check the [baseline on `c157d3a2`](https://github.com/genmeta/dquic/actions/runs/52480521866)
+and verify the release commit separately. The [five-peer matrix](dquic/interop/README.md#github-actions)
+requires all 148 checks to pass across both roles. The HTTP/3 adapter passes
+`qrecovery 0.8` cancellation codes (`u64`) to `qrecovery 0.12` as `VarInt`.
+Check the separate Traversal workflow for the Docker NAT tests.
+
+### Previous run for v0.12.0
 
 The [baseline run on `4adbe650`](https://github.com/genmeta/dquic/actions/runs/51371917526)
-passed all 148 checks in the [five-peer matrix](dquic/interop/README.md#github-actions)
-before the version changes. The matrix covers both client and server roles
-and requires all 148 checks to pass. Verify the release commit separately.
-The HTTP/3 adapter converts `qrecovery 0.8` cancellation codes (`u64`) to
-`qrecovery 0.11` codes (`VarInt`).
+passed all 148 checks before the version changes.
 
 ### Previous run for v0.11.0
 
@@ -70,9 +68,9 @@ Report the matrix result separately from the per-connection counts.
 
 ## CI authentication
 
-All 14 crates in this release already exist on crates.io. Confirm Trusted
+All 12 crates in this release already exist on crates.io. Confirm Trusted
 Publishing is configured for each using repository `genmeta/dquic` and workflow
-`publish-crates.yml`. Include `qmacro`, which the previous release skipped.
+`publish-crates.yml`.
 New versions use OIDC through
 `rust-lang/crates-io-auth-action@v1`, even when a bootstrap token is present.
 
@@ -83,14 +81,14 @@ crate and publish its dependents.
 
 ## Release procedure
 
-1. Replace `Unreleased` in the 0.12.0 heading in `CHANGELOG.md` with the
-   release date. Commit the reviewed changes and open a pull request. Confirm the
+1. Check the release date in the 0.13.0 heading in `CHANGELOG.md`.
+   Commit the reviewed changes and open a pull request. Confirm the
    existing Rust checks and the `Publish crates.io` dry run pass in CI.
    To run the QUIC interop matrix before merging, add the `interop` label
    to the pull request.
 2. Confirm the CI authentication above is ready, then merge the release commit
    into `main` and wait for its checks to pass.
-3. Extract the 0.12.0 changelog entry as the annotated tag message, then tag that
+3. Extract the 0.13.0 changelog entry as the annotated tag message, then tag that
    checked commit and push the tag. The workflow uses this message for the
    GitHub Release notes:
 
@@ -99,13 +97,13 @@ crate and publish its dependents.
    from pathlib import Path
 
    changelog = Path("CHANGELOG.md").read_text()
-   entry = changelog.split("## [0.12.0]", 1)[1].split("\n## [", 1)[0]
-   Path("/tmp/dquic-0.12.0-release-notes.md").write_text(
-       "Release dquic 0.12.0\n\n" + entry.split("\n", 1)[1].strip() + "\n"
+   entry = changelog.split("## [0.13.0]", 1)[1].split("\n## [", 1)[0]
+   Path("/tmp/dquic-0.13.0-release-notes.md").write_text(
+       "Release dquic 0.13.0\n\n" + entry.split("\n", 1)[1].strip() + "\n"
    )
    PY
-   git tag -a v0.12.0 -F /tmp/dquic-0.12.0-release-notes.md
-   git push origin v0.12.0
+   git tag -a v0.13.0 -F /tmp/dquic-0.13.0-release-notes.md
+   git push origin v0.13.0
    ```
 
 4. Follow the `Publish crates.io` workflow through upload and GitHub Release
