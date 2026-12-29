@@ -30,7 +30,6 @@ mod endpoint {
             std::fs::write(root.join(name), &payload[..length]).unwrap();
         }
         RootCerts::set([CertificateDer::from_pem_slice(include_bytes!("../../qtls/tests/keychain/localhost/ca.cert")).unwrap()]).unwrap();
-        NameService::add(Arc::new(SystemDNS));
         let server_socket = Dock::global().ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
         let client_socket = Dock::global().ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
         let client_address = client_socket.socket().address();
@@ -345,8 +344,8 @@ async fn quic_http09_transfers_with_small_windows() {
     };
 
     use dquic::{
-        ArcAddrBook, CertificateDer, Dock, Endpoint, NameService, ParameterId, PrivateKeyDer, QuicEndpoint, Role, RootCerts, Scope,
-        ServerRegistry, SystemDNS, load_private_key, qtls::PemObject,
+        ArcAddrBook, CertificateDer, Dock, Endpoint, ParameterId, PrivateKeyDer, QuicEndpoint, Role, RootCerts, Scope, ServerRegistry,
+        load_private_key, qtls::PemObject,
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -366,7 +365,6 @@ async fn quic_http09_transfers_with_small_windows() {
     let client_socket = Dock::global().ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
     let client_address = client_socket.socket().address();
     ArcAddrBook::global().add_sock_addr(client_address);
-    NameService::add(Arc::new(SystemDNS));
     let mut server: QuicEndpoint = identity.into();
     server.set_alpn(vec![http09::ALPN.to_vec()]);
     let (accepted, mut incoming) = tokio::sync::mpsc::unbounded_channel();

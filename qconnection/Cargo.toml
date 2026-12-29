@@ -10,12 +10,13 @@ description = "Sequential QUIC handshake growth on qtls and qtransport"
 
 [dependencies]
 bytes.workspace = true
+ddns.workspace = true
+dmns.workspace = true
 futures.workspace = true
 qbase.workspace = true
 qcongestion.workspace = true
 qprotocol.workspace = true
 qrecovery.workspace = true
-qdns.workspace = true
 qtls.workspace = true
 qtransport.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "io-util"] }

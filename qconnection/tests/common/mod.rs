@@ -19,12 +19,6 @@ pub fn quic_endpoint() -> qconnection::QuicEndpoint {
     endpoint
 }
 
-/// Tests that use localhost DNS opt in explicitly; mock-only tests do not call this.
-pub fn use_system_resolver() {
-    static REGISTER: std::sync::Once = std::sync::Once::new();
-    REGISTER.call_once(|| qdns::NameService::add(Arc::new(qdns::SystemDNS)));
-}
-
 /// Release the test's owner and wait for Drop to clear its original CID.
 /// These fixtures keep CID zero until connection teardown.
 pub async fn drop_paths_and_wait(paths: Arc<qconnection::Paths>) {

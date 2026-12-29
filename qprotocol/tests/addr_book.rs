@@ -1,49 +1,19 @@
-use std::{
-    collections::HashMap,
-    fmt,
-    net::SocketAddr,
-    sync::{Arc, Barrier},
-};
+use std::{collections::HashMap, net::SocketAddr, sync::Barrier};
 
 use Candidate::{Invalid, New};
-use futures::FutureExt;
 use qbase::net::{
     NatType,
     addr::EndpointAddr,
     route::{Link, Scope, Scopes},
 };
-use qdns::{Publish, PublishFuture};
 use qprotocol::{
     ArcAddrBook,
     addr_book::{AddressBookError, Candidate},
 };
 use tokio::sync::mpsc;
 
-#[derive(Debug)]
-struct TestPublisher(mpsc::UnboundedSender<Vec<EndpointAddr>>);
-
-impl fmt::Display for TestPublisher {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("test publisher")
-    }
-}
-
-impl Publish for TestPublisher {
-    fn publish<'a>(&'a self, endpoints: &mut dyn Iterator<Item = EndpointAddr>) -> PublishFuture<'a> {
-        let endpoints = endpoints.collect();
-        Box::pin(async move {
-            self.0.send(endpoints).unwrap();
-            Ok(())
-        })
-    }
-}
-
-// Exercise initial publication through the public publisher interface.
-fn published(book: &ArcAddrBook) -> Vec<EndpointAddr> {
-    let (sender, mut receiver) = mpsc::unbounded_channel();
-    let observation = book.clone().change_then_publish_with_scope(Arc::new(TestPublisher(sender)), Scopes::ALL);
-    assert!(observation.now_or_never().is_none());
-    receiver.try_recv().unwrap()
+fn snapshot(book: &ArcAddrBook) -> Vec<EndpointAddr> {
+    book.watch_endpoints().borrow().clone()
 }
 
 fn new_book() -> ArcAddrBook {
@@ -100,11 +70,11 @@ fn endpoint_changes_do_not_notify_candidate_observers_or_change_nat_records() {
     assert_eq!(drain(&mut events), vec![New { link, nat: NatType::RestrictedPort }]);
     book.add_endpoint_addr(sock_addr, endpoint).unwrap();
     assert!(drain(&mut events).is_empty());
-    assert_eq!(published(&book), vec![endpoint, sock_addr.into()]);
+    assert_eq!(snapshot(&book), vec![endpoint, sock_addr.into()]);
     book.del_endpoint_addr(endpoint);
     assert!(drain(&mut events).is_empty());
     assert_eq!(book.try_get_nat_type(link), Some(NatType::RestrictedPort));
-    assert_eq!(published(&book), vec![sock_addr.into()]);
+    assert_eq!(snapshot(&book), vec![sock_addr.into()]);
 }
 
 #[test]
@@ -124,7 +94,7 @@ fn mdns_queries_only_registered_socket_ips_and_selects_a_stable_port() {
     assert_eq!(book.mdns_query(addr("192.168.1.11:4000").ip()), None);
     let mut expected = vec![first.into(), second.into(), v6.into()];
     expected.sort_unstable();
-    assert_eq!(published(&book), expected);
+    assert_eq!(snapshot(&book), expected);
     assert!(observed(&book).is_empty());
     assert!(drain(&mut events).is_empty());
     book.del_sock_addr(first);
@@ -203,7 +173,7 @@ fn removing_all_endpoint_aliases_keeps_the_candidate_and_its_replay() {
     assert_eq!(book.del_endpoint_addr(direct), None);
     assert_eq!(book.del_endpoint_addr(mediate), Some(sock_addr));
     assert!(drain(&mut events).is_empty());
-    assert_eq!(published(&book), vec![sock_addr.into()]);
+    assert_eq!(snapshot(&book), vec![sock_addr.into()]);
     assert_eq!(observed(&book), HashMap::from([(link, NatType::Symmetric)]));
     assert!(book.del_candidate(link));
     assert_eq!(drain(&mut events), vec![Invalid { link }]);
@@ -230,7 +200,7 @@ fn socket_removal_cleans_endpoints_and_independent_candidates() {
     drain(&mut events);
     book.del_sock_addr(sock_addr);
     assert_eq!(invalidated(&mut events), vec![link, unmapped_link]);
-    assert_eq!(published(&book), vec![other.into()]);
+    assert_eq!(snapshot(&book), vec![other.into()]);
     assert_eq!(observed(&book), HashMap::from([(other_link, NatType::RestrictedCone)]));
     assert_eq!(book.try_get_nat_type(link), None);
     assert_eq!(book.try_get_nat_type(unmapped_link), None);
@@ -261,13 +231,13 @@ fn conflicting_endpoint_owners_are_rejected_without_changing_candidates() {
     assert!(matches!(book.add_endpoint_addr(first, second.into()), Err(AddressBookError::AddressInUse(_))));
     assert!(!book.add_endpoint_addr(first, first.into()).unwrap());
 
-    assert_eq!(published(&book), vec![endpoint, first.into(), second.into()]);
+    assert_eq!(snapshot(&book), vec![endpoint, first.into(), second.into()]);
     assert_eq!(observed(&book), HashMap::from([(link, NatType::Symmetric)]));
     assert!(drain(&mut events).is_empty());
 }
 
 #[test]
-fn wildcard_bindings_publish_endpoints_without_implicit_candidates() {
+fn snapshot_includes_wildcard_bindings_without_implicit_candidates() {
     let book = new_book();
     let sock_addr = addr("0.0.0.0:4000");
     let endpoint = direct("8.8.4.4:50000");
@@ -276,7 +246,7 @@ fn wildcard_bindings_publish_endpoints_without_implicit_candidates() {
     book.attach_puncher(sender);
     book.add_sock_addr(sock_addr);
     book.add_endpoint_addr(sock_addr, endpoint).unwrap();
-    assert_eq!(published(&book), vec![endpoint]);
+    assert_eq!(snapshot(&book), vec![sock_addr.into(), endpoint]);
     assert_eq!(book.mdns_query(sock_addr.ip()), Some(sock_addr));
     assert!(drain(&mut events).is_empty());
     assert!(observed(&book).is_empty());
@@ -313,7 +283,7 @@ fn subscription_replay_and_concurrent_updates_form_one_ordered_view() {
                 }
             }
             assert!(view.is_empty());
-            assert_eq!(published(&book), vec![sock_addr.into()]);
+            assert_eq!(snapshot(&book), vec![sock_addr.into()]);
         });
     }
 }
@@ -334,41 +304,36 @@ fn closed_subscribers_do_not_affect_other_receivers_and_dropping_the_book_closes
 }
 
 #[tokio::test]
-async fn publisher_sends_initial_updates_and_ignores_unchanged_or_nat_only_changes() {
+async fn watch_replays_initial_endpoints_and_ignores_unchanged_or_nat_only_changes() {
     let book = new_book();
-    let (sender, mut publications) = mpsc::unbounded_channel();
-    let observation = book.clone().change_then_publish_with_scope(Arc::new(TestPublisher(sender)), Scopes::ALL);
-    tokio::pin!(observation);
-    assert!(futures::poll!(&mut observation).is_pending());
-    assert_eq!(publications.try_recv().unwrap(), vec![]);
+    let mut updates = book.watch_endpoints();
+    assert!(updates.borrow_and_update().is_empty());
     let sock_addr = addr("192.168.1.10:4000");
     let endpoint = direct("8.8.4.4:50000");
     assert!(book.add_sock_addr(sock_addr));
-    assert!(futures::poll!(&mut observation).is_pending());
-    assert_eq!(publications.try_recv().unwrap(), vec![sock_addr.into()]);
+    updates.changed().await.unwrap();
+    assert_eq!(*updates.borrow_and_update(), vec![sock_addr.into()]);
     assert!(!book.add_sock_addr(sock_addr));
     assert!(!book.add_endpoint_addr(sock_addr, sock_addr.into()).unwrap());
     assert_eq!(book.del_endpoint_addr(sock_addr.into()), None);
-    assert!(futures::poll!(&mut observation).is_pending());
-    assert_eq!(publications.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+    assert!(!updates.has_changed().unwrap());
     book.add_endpoint_addr(sock_addr, endpoint).unwrap();
-    assert!(futures::poll!(&mut observation).is_pending());
-    assert_eq!(publications.try_recv().unwrap(), vec![endpoint, sock_addr.into()]);
+    updates.changed().await.unwrap();
+    assert_eq!(*updates.borrow_and_update(), vec![endpoint, sock_addr.into()]);
     assert!(!book.add_endpoint_addr(sock_addr, endpoint).unwrap());
     book.add_candidate(Link::new(sock_addr, endpoint.addr()), NatType::RestrictedPort);
     book.add_candidate(Link::new(sock_addr, endpoint.addr()), NatType::Symmetric);
-    assert!(futures::poll!(&mut observation).is_pending());
-    assert_eq!(publications.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+    assert!(!updates.has_changed().unwrap());
     book.del_endpoint_addr(endpoint);
-    assert!(futures::poll!(&mut observation).is_pending());
-    assert_eq!(publications.try_recv().unwrap(), vec![sock_addr.into()]);
+    updates.changed().await.unwrap();
+    assert_eq!(*updates.borrow_and_update(), vec![sock_addr.into()]);
     assert_eq!(book.del_endpoint_addr(endpoint), None);
     book.del_sock_addr(sock_addr);
     book.del_sock_addr(sock_addr);
-    assert!(futures::poll!(&mut observation).is_pending());
-    assert_eq!(publications.try_recv().unwrap(), vec![]);
+    updates.changed().await.unwrap();
+    assert_eq!(*updates.borrow_and_update(), vec![]);
     drop(book);
-    assert!(futures::poll!(&mut observation).is_ready(), "observation must not keep the book alive");
+    assert!(updates.changed().await.is_err(), "observation must not keep the book alive");
 }
 
 #[test]
@@ -395,13 +360,13 @@ fn loopback_sockets_are_queryable_and_published_as_direct_endpoints() {
         assert!(observed(&book).is_empty());
         assert!(drain(&mut events).is_empty());
 
-        assert_eq!(published(&book), vec![sock_addr.into()]);
+        assert_eq!(snapshot(&book), vec![sock_addr.into()]);
         book.del_sock_addr(sock_addr);
         book.del_sock_addr(sock_addr);
         assert_eq!(book.mdns_query(sock_addr.ip()), None);
         assert!(drain(&mut events).is_empty());
 
-        assert!(published(&book).is_empty());
+        assert!(snapshot(&book).is_empty());
     }
 }
 
@@ -470,11 +435,11 @@ fn removing_a_loopback_socket_also_withdraws_its_unclassified_mappings() {
     book.add_endpoint_addr(sock_addr, endpoint).unwrap();
     let (sender, mut candidates) = mpsc::unbounded_channel();
     book.attach_puncher(sender);
-    assert_eq!(published(&book), vec![endpoint, sock_addr.into()]);
+    assert_eq!(snapshot(&book), vec![endpoint, sock_addr.into()]);
     assert!(drain(&mut candidates).is_empty());
     book.del_sock_addr(sock_addr);
 
-    assert!(published(&book).is_empty());
+    assert!(snapshot(&book).is_empty());
     assert!(drain(&mut candidates).is_empty());
 }
 
@@ -499,7 +464,7 @@ fn endpoint_and_candidate_registration_can_arrive_in_either_order() {
             assert_eq!(drain(&mut events), vec![New { link, nat: NatType::RestrictedCone }]);
         }
         assert_eq!(observed(&book), HashMap::from([(link, NatType::RestrictedCone)]));
-        assert_eq!(published(&book), vec![endpoint]);
+        assert_eq!(snapshot(&book), vec![endpoint]);
     }
 }
 
@@ -551,7 +516,7 @@ fn candidates_for_absent_sockets_are_added_then_removed_by_the_ordered_lifecycle
     book.del_sock_addr(sock_addr);
     assert_eq!(drain(&mut events), vec![Invalid { link }]);
     assert!(observed(&book).is_empty());
-    assert!(published(&book).is_empty());
+    assert!(snapshot(&book).is_empty());
 }
 
 #[test]
@@ -590,7 +555,7 @@ fn removing_a_candidate_keeps_all_communication_endpoints() {
     drain(&mut events);
     assert!(book.del_candidate(link));
     assert_eq!(drain(&mut events), vec![Invalid { link }]);
-    assert_eq!(published(&book), vec![direct, sock_addr.into(), mediate]);
+    assert_eq!(snapshot(&book), vec![direct, sock_addr.into(), mediate]);
 
     assert!(!book.del_candidate(link));
     assert!(observed(&book).is_empty());
@@ -606,41 +571,37 @@ fn public_socket_endpoints_are_observable_before_nat_classification() {
     book.attach_puncher(sender);
     book.add_sock_addr(sock_addr);
 
-    assert_eq!(published(&book), vec![sock_addr.into()]);
+    assert_eq!(snapshot(&book), vec![sock_addr.into()]);
     assert!(drain(&mut events).is_empty());
     book.add_candidate(link, NatType::RestrictedPort);
     assert_eq!(drain(&mut events), vec![New { link, nat: NatType::RestrictedPort }]);
 }
 
 #[tokio::test]
-async fn publishers_receive_the_latest_list_independently_and_late_attachments_replay_it() {
+async fn observers_receive_the_latest_list_independently_and_late_attachments_replay_it() {
     let book = new_book();
     let sock_addr = addr("192.168.1.10:4000");
     let endpoint = direct("8.8.4.4:50000");
     let replacement = direct("8.8.4.4:50001");
     book.add_sock_addr(sock_addr);
     book.add_endpoint_addr(sock_addr, endpoint).unwrap();
-    let (first_sender, mut first) = mpsc::unbounded_channel();
-    let (second_sender, mut second) = mpsc::unbounded_channel();
-    let first_task = book.clone().change_then_publish_with_scope(Arc::new(TestPublisher(first_sender)), Scopes::ALL);
-    let second_task = book.clone().change_then_publish_with_scope(Arc::new(TestPublisher(second_sender)), Scopes::ALL);
-    tokio::pin!(first_task, second_task);
-    assert!(futures::poll!(&mut first_task).is_pending());
-    assert!(futures::poll!(&mut second_task).is_pending());
+    let mut first = book.watch_endpoints();
+    let mut second = book.watch_endpoints();
     let replay = vec![endpoint, sock_addr.into()];
-    assert_eq!(first.try_recv().unwrap(), replay);
-    assert_eq!(second.try_recv().unwrap(), replay);
+    assert_eq!(*first.borrow_and_update(), replay);
+    assert_eq!(*second.borrow_and_update(), replay);
     book.del_endpoint_addr(endpoint);
+    first.changed().await.unwrap();
+    assert_eq!(*first.borrow_and_update(), vec![sock_addr.into()]);
     book.add_endpoint_addr(sock_addr, replacement).unwrap();
-    assert!(futures::poll!(&mut first_task).is_pending());
-    assert!(futures::poll!(&mut second_task).is_pending());
-    assert_eq!(first.try_recv().unwrap(), vec![replacement, sock_addr.into()]);
-    assert_eq!(second.try_recv().unwrap(), vec![replacement, sock_addr.into()]);
-    book.del_endpoint_addr(replacement);
-    assert_eq!(published(&book), vec![sock_addr.into()]);
+    for updates in [&mut first, &mut second] {
+        updates.changed().await.unwrap();
+        assert_eq!(*updates.borrow_and_update(), vec![replacement, sock_addr.into()]);
+    }
+    assert_eq!(snapshot(&book), vec![replacement, sock_addr.into()]);
     drop(book);
-    assert!(futures::poll!(&mut first_task).is_ready());
-    assert!(futures::poll!(&mut second_task).is_ready());
+    assert!(first.changed().await.is_err());
+    assert!(second.changed().await.is_err());
 }
 
 #[test]
@@ -649,10 +610,10 @@ fn global_handles_share_the_same_directory() {
     let sock_addr = addr("127.0.0.77:4000");
     assert!(ArcAddrBook::global().add_sock_addr(sock_addr));
     assert_eq!(book.mdns_query(sock_addr.ip()), Some(sock_addr));
-    assert_eq!(published(&book), vec![sock_addr.into()]);
+    assert_eq!(snapshot(&book), vec![sock_addr.into()]);
     book.del_sock_addr(sock_addr);
     assert_eq!(ArcAddrBook::global().mdns_query(sock_addr.ip()), None);
-    assert!(published(&book).is_empty());
+    assert!(snapshot(&book).is_empty());
 }
 
 #[test]
@@ -736,7 +697,7 @@ fn matches_returns_all_matching_endpoints_beyond_inline_capacity() {
 }
 
 #[tokio::test]
-async fn publishers_filter_requested_scopes_and_publish_empty_lists_on_withdrawal() {
+async fn snapshots_allow_consumers_to_filter_scopes_and_observe_withdrawal() {
     let book = new_book();
     let bound = addr("192.168.1.10:4000");
     let loopback = addr("127.0.0.1:4000");
@@ -747,120 +708,38 @@ async fn publishers_filter_requested_scopes_and_publish_empty_lists_on_withdrawa
     }
     book.add_endpoint_addr(bound, outer).unwrap();
     book.add_endpoint_addr(bound, mediate).unwrap();
-    let (external_sender, mut external) = mpsc::unbounded_channel();
-    let (internal_sender, mut internal) = mpsc::unbounded_channel();
-    let external_task = book.clone().change_then_publish_with_scope(Arc::new(TestPublisher(external_sender)), Scope::External.into());
-    let internal_task =
-        book.clone().change_then_publish_with_scope(Arc::new(TestPublisher(internal_sender)), Scope::Loopback | Scope::Internal);
-    tokio::pin!(external_task, internal_task);
-    assert!(futures::poll!(&mut external_task).is_pending());
-    assert!(futures::poll!(&mut internal_task).is_pending());
-    assert_eq!(external.try_recv().unwrap(), vec![outer, mediate]);
-    assert_eq!(internal.try_recv().unwrap(), vec![loopback.into(), bound.into()]);
+    let mut updates = book.watch_endpoints();
+    let filtered = |items: &[EndpointAddr], scopes: Scopes| {
+        items.iter().copied().filter(|addr| addr.scope().is_some_and(|scope| scopes.contains(scope))).collect::<Vec<_>>()
+    };
+    let snapshot = updates.borrow_and_update().clone();
+    assert_eq!(filtered(&snapshot, Scope::External.into()), vec![outer, mediate]);
+    assert_eq!(filtered(&snapshot, Scope::Loopback | Scope::Internal), vec![loopback.into(), bound.into()]);
     book.del_endpoint_addr(outer);
     book.del_endpoint_addr(mediate);
-    assert!(futures::poll!(&mut external_task).is_pending());
-    assert!(external.try_recv().unwrap().is_empty(), "an empty list withdraws previously published addresses");
+    updates.changed().await.unwrap();
+    assert!(filtered(&updates.borrow(), Scope::External.into()).is_empty());
 }
 
 #[tokio::test]
-async fn slow_publication_releases_directory_locks_and_coalesces_updates_and_can_be_cancelled() {
-    use std::{sync::Mutex, time::Duration};
-
-    use tokio::sync::oneshot;
-
-    #[derive(Debug)]
-    struct SlowPublisher {
-        publisher: TestPublisher,
-        finish: Mutex<Option<oneshot::Receiver<()>>>,
-    }
-
-    impl fmt::Display for SlowPublisher {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("slow publisher")
-        }
-    }
-
-    impl Publish for SlowPublisher {
-        fn publish<'a>(&'a self, endpoints: &mut dyn Iterator<Item = EndpointAddr>) -> PublishFuture<'a> {
-            let pending = self.publisher.publish(endpoints);
-            let finish = self.finish.lock().unwrap().take();
-            Box::pin(async move {
-                pending.await?;
-                if let Some(finish) = finish {
-                    finish.await.unwrap();
-                }
-                Ok(())
-            })
-        }
-    }
-
+async fn slow_observers_see_the_latest_snapshot_and_can_unsubscribe() {
     let book = new_book();
     let bound = addr("192.168.1.10:4000");
     let outer = direct("8.8.4.4:50000");
     let replacement = direct("8.8.4.4:50001");
     book.add_sock_addr(bound);
     book.add_endpoint_addr(bound, outer).unwrap();
-    let (sender, mut publications) = mpsc::unbounded_channel();
-    let (finish, blocked) = oneshot::channel();
-    let publisher = Arc::new(SlowPublisher { publisher: TestPublisher(sender), finish: Mutex::new(Some(blocked)) });
-    let weak = Arc::downgrade(&publisher);
-    let task = tokio::spawn(book.clone().change_then_publish_with_scope(publisher, Scopes::ALL));
-    assert_eq!(tokio::time::timeout(Duration::from_secs(1), publications.recv()).await.unwrap().unwrap(), vec![outer, bound.into()]);
-    // Writes must complete while the first publish is awaiting its response.
+    let mut slow = book.watch_endpoints();
+    let initial = slow.borrow_and_update().clone();
+    let mut active = book.watch_endpoints();
     book.del_endpoint_addr(outer);
     book.add_endpoint_addr(bound, replacement).unwrap();
-    assert_eq!(publications.try_recv(), Err(mpsc::error::TryRecvError::Empty));
-    finish.send(()).unwrap();
-    assert_eq!(tokio::time::timeout(Duration::from_secs(1), publications.recv()).await.unwrap().unwrap(), vec![replacement, bound.into()]);
-    task.abort();
-    assert!(task.await.unwrap_err().is_cancelled());
-    assert!(weak.upgrade().is_none(), "cancelling observation releases the publisher");
+    slow.changed().await.unwrap();
+    assert_eq!(initial, vec![outer, bound.into()]);
+    assert_eq!(*slow.borrow_and_update(), vec![replacement, bound.into()]);
+    assert!(!slow.has_changed().unwrap());
+    drop(slow);
     book.del_sock_addr(bound);
-    assert_eq!(publications.try_recv(), Err(mpsc::error::TryRecvError::Disconnected));
-}
-
-#[tokio::test]
-async fn publication_failure_does_not_stop_subsequent_updates() {
-    use std::{
-        io,
-        sync::atomic::{AtomicBool, Ordering},
-    };
-
-    #[derive(Debug)]
-    struct FailOncePublisher(TestPublisher, AtomicBool);
-
-    impl fmt::Display for FailOncePublisher {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("fail-once publisher")
-        }
-    }
-
-    impl Publish for FailOncePublisher {
-        fn publish<'a>(&'a self, endpoints: &mut dyn Iterator<Item = EndpointAddr>) -> PublishFuture<'a> {
-            let pending = self.0.publish(endpoints);
-            let fail = self.1.swap(false, Ordering::Relaxed);
-            Box::pin(async move {
-                pending.await?;
-                if fail {
-                    return Err(io::Error::other("backend unavailable"));
-                }
-                Ok(())
-            })
-        }
-    }
-
-    let book = new_book();
-    let (sender, mut publications) = mpsc::unbounded_channel();
-    let publisher = Arc::new(FailOncePublisher(TestPublisher(sender), AtomicBool::new(true)));
-    let observation = book.clone().change_then_publish_with_scope(publisher, Scopes::ALL);
-    tokio::pin!(observation);
-    assert!(futures::poll!(&mut observation).is_pending());
-    assert!(publications.try_recv().unwrap().is_empty());
-    let bound = addr("192.168.1.10:4000");
-    book.add_sock_addr(bound);
-    assert!(futures::poll!(&mut observation).is_pending());
-    assert_eq!(publications.try_recv().unwrap(), vec![bound.into()]);
-    drop(book);
-    assert!(futures::poll!(&mut observation).is_ready());
+    active.changed().await.unwrap();
+    assert!(active.borrow_and_update().is_empty());
 }

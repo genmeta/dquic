@@ -78,7 +78,6 @@ async fn retiring_old_client_route_preserves_replacement() {
 
 #[tokio::test(start_paused = true)]
 async fn client_waits_for_keys_before_creating_handshake_space() {
-    common::use_system_resolver();
     use futures::FutureExt;
     let cid = ConnectionId::random_gen(8);
     let router = QuicRouter::global().clone();
@@ -142,7 +141,6 @@ enum ClientWait {
 }
 
 async fn close_at_client_stage(wait: ClientWait) {
-    common::use_system_resolver();
     use futures::FutureExt;
     use qbase::{
         Epoch,

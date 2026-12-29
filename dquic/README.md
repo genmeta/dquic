@@ -6,9 +6,9 @@
 `ServerRegistry`.
 
 The crate also exports endpoint identities, stream types and errors, `Role`, transport
-parameters, `Dock`, `UdpSocket`, `ArcAddrBook`, `NameService`, `SystemDNS`,
+parameters, `Dock`, `UdpSocket`, `ArcAddrBook`, `NameServices`,
 `RootCerts`, `CertificateDer`, `PrivateKeyDer`, `load_private_key`, and `default_provider` at its root. The `qbase`, `qconnection`,
-`qprotocol`, `qdns`, `qtls`, and `qtransport` crates are available through
+`qprotocol`, `ddns`, `dmns`, `qtls`, and `qtransport` crates are available through
 their own namespaces for parameter configuration, network registration,
 resolution, TLS, and lower-level connection wiring.
 
@@ -61,11 +61,17 @@ The iterators yield `SocketAddrV4` and `SocketAddrV6` respectively; all addresse
 Dock publishes local endpoints and, when nodes are configured, discovers STUN
 Direct/Mediate mappings and measured NAT candidates automatically. Configure
 interface selection through `with_socket_factory`; the default uses index zero.
-Register name services through `qdns::NameService::add`; the registry starts empty.
-Each backend implements both `qdns::Resolve` and `qdns::Publish`, combined by
-`qdns::Service`. `SystemDNS` resolves through the system and has no-op publication.
-`NameService::get()` returns a snapshot supporting both lookup and publication.
 Omit bootstrap when STUN discovery is not needed.
+
+After configuring `RootCerts`, call `NameServices::global()?` on the application's
+long-lived Tokio runtime. `connect` uses this service automatically. System DNS
+handles conventional names. For DHTTP, use `services.mdns().join(ifindex, ip)?`
+and `services.mdns().leave(ifindex, ip)?` as interface addresses change.
+`services.resolve(name, family, None)` yields one host map per successful
+resolver. A DHTTP numeric suffix selects a certificate sequence. Signed multicast
+records are verified before delivery. Local listeners sign replies only for
+actual LAN bindings allowed by their scopes. `ArcAddrBook::watch_endpoints`
+provides the latest complete address list to observers.
 
 Check endpoint validity separately from public routing. A private address
 with a nonzero port can be valid on a local network.

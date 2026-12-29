@@ -1,55 +1,33 @@
 mod common;
 
 use std::{
-    fmt,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
 
-use futures::{FutureExt, StreamExt, channel::mpsc, stream};
-use qbase::{cid::ConnectionId, endpoint::Anonymous, net::Family, role::Role};
-use qconnection::{QuicEndpoint, Scope, ServerRegistry};
-use qdns::{EndpointAddr, NameService, Publish, PublishFuture, Record, Resolve, ResolveFuture};
+use ddns::EndpointAddr;
+use qbase::{cid::ConnectionId, endpoint::Anonymous, role::Role};
+use qconnection::{NameServices, QuicEndpoint, Scope, ServerRegistry};
 use qprotocol::{ArcAddrBook, Dock, EphemeralSocket, UdpSocket};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     time::timeout,
 };
 
-#[derive(Debug)]
-struct StreamingResolver {
-    hostname: String,
-    records: Mutex<Option<mpsc::UnboundedReceiver<Record>>>,
-}
+struct Mapping(String);
 
-impl fmt::Display for StreamingResolver {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("streaming test resolver")
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        NameServices::global().unwrap().insert(&self.0, std::iter::empty());
     }
 }
 
-impl Resolve for StreamingResolver {
-    fn lookup<'l>(&'l self, hostname: &'l str, servname: &'l str, _: Option<Family>) -> ResolveFuture<'l> {
-        async move {
-            assert_eq!(servname, "");
-            if hostname == self.hostname
-                && let Some(records) = self.records.lock().unwrap().take()
-            {
-                return Ok(records.boxed());
-            }
-            Ok(stream::empty().boxed())
-        }
-        .boxed()
-    }
-}
-
-impl Publish for StreamingResolver {
-    fn publish<'a>(&'a self, _endpoints: &mut dyn Iterator<Item = EndpointAddr>) -> PublishFuture<'a> {
-        futures::future::ready(Ok(())).boxed()
-    }
+fn lookup(name: &str, peer: EndpointAddr) -> Mapping {
+    assert_eq!(NameServices::global().unwrap().insert(name, std::iter::once(peer)), None);
+    Mapping(name.into())
 }
 
 struct Registration(Arc<UdpSocket>, Option<EphemeralSocket>);
@@ -73,9 +51,9 @@ impl Drop for Registration {
     }
 }
 
-// Global listeners and resolver registrations are isolated in this test process.
+// Global listeners and synthetic results are isolated in this test process.
 #[tokio::test]
-async fn connect_uses_dns_and_global_addresses_and_lets_discovery_finish() {
+async fn connect_uses_mock_addresses_and_the_global_address_book() {
     let _ = tracing_subscriber::fmt().with_max_level(tracing::Level::WARN).with_test_writer().try_init();
     connect_case(false, b"h3").await;
     connect_case(true, b"test-quic").await;
@@ -96,6 +74,10 @@ async fn missing_ocsp_depends_on_connect_target() {
     let server_socket = Registration::new(false);
     let _local = Registration::new(true);
     let client = QuicEndpoint::anonymous();
+    for target in ["localhost:65536", "[::1]:65536", "[::1]:bad"] {
+        let error = client.connect(target.into()).await.err().expect(target);
+        assert_eq!(error.kind(), qbase::error::ErrorKind::Internal, "{target}");
+    }
     let cert = CertificateDer::from_pem_slice(include_bytes!("keychain/localhost/ocsp-targets.cert")).unwrap();
     let key = qtls::load_private_key(PrivateKeyDer::from_pem_slice(include_bytes!("keychain/localhost/server.key")).unwrap()).unwrap();
     // The same certificate covers every target, including all four Interop Runner names.
@@ -113,10 +95,12 @@ async fn missing_ocsp_depends_on_connect_target() {
         let sni = name.trim_end_matches('.');
         let identity = qbase::endpoint::Endpoint::new(sni, vec![cert.clone()], key.clone(), Vec::new());
         QuicEndpoint::from(identity).listen(Scope::Loopback, |_| {}).unwrap();
-        let hostname = format!("{name}:{}", server_socket.0.address().port());
-        let (send, records) = mpsc::unbounded();
-        NameService::add(Arc::new(StreamingResolver { hostname: hostname.clone(), records: Mutex::new(Some(records)) }));
-        send.unbounded_send((qdns::Source::System, server_socket.0.address().into())).unwrap();
+        let hostname = if required {
+            format!("{name}:65536")
+        } else {
+            format!("{name}:{}", server_socket.0.address().port())
+        };
+        let _mapping = lookup(&hostname, server_socket.0.address().into());
         let result = timeout(Duration::from_secs(5), client.connect(hostname)).await.unwrap();
         ServerRegistry::global().remove(sni);
         if required {
@@ -141,9 +125,7 @@ async fn connect_case(anonymous: bool, alpn: &[u8]) {
         })
         .unwrap();
     let server_name = format!("localhost:{}", server_socket.0.address().port());
-    let (send, records) = mpsc::unbounded();
-    NameService::add(Arc::new(StreamingResolver { hostname: server_name.clone(), records: Mutex::new(Some(records)) }));
-    send.unbounded_send((qdns::Source::System, server_socket.0.address().into())).unwrap();
+    let _mapping = lookup(&server_name, server_socket.0.address().into());
     let ((_, _, client_conn), (_, _, server_conn)) = timeout(Duration::from_secs(5), async {
         let connected = connect(anonymous, server_name, alpn).await.unwrap();
         let accepted = incoming.recv().await.unwrap();
@@ -157,7 +139,6 @@ async fn connect_case(anonymous: bool, alpn: &[u8]) {
     })
     .await
     .expect("DNS must bootstrap an actual QUIC connection");
-    assert!(!send.is_closed(), "discovery continues after connection delivery");
 
     timeout(Duration::from_secs(3), async {
         let echo = async {
@@ -179,8 +160,6 @@ async fn connect_case(anonymous: bool, alpn: &[u8]) {
     .expect("connection supports stream traffic");
 
     client_conn.close(0u32.into(), "test complete");
-    assert!(!send.is_closed(), "connection close leaves discovery to its own lifetime");
-    drop(send);
     server_conn.close(0u32.into(), "test complete");
     ServerRegistry::global().remove("localhost");
 }
@@ -208,58 +187,15 @@ async fn connect(anonymous: bool, server_name: String, alpn: &[u8]) -> Result<qc
     endpoint.connect(server_name).await
 }
 
-struct DropProbe(Arc<AtomicBool>);
-
-impl Drop for DropProbe {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::SeqCst);
-    }
-}
-
-#[derive(Debug)]
-struct PendingResolver {
-    hostname: String,
-    started: Arc<AtomicBool>,
-    dropped: Arc<AtomicBool>,
-}
-
-impl fmt::Display for PendingResolver {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("pending test lookup")
-    }
-}
-
-impl Resolve for PendingResolver {
-    fn lookup<'l>(&'l self, hostname: &'l str, _: &'l str, _: Option<Family>) -> ResolveFuture<'l> {
-        async move {
-            if hostname != self.hostname {
-                return Ok(stream::empty().boxed());
-            }
-            let _probe = DropProbe(self.dropped.clone());
-            self.started.store(true, Ordering::SeqCst);
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "test lookup timed out"))
-        }
-        .boxed()
-    }
-}
-
-impl Publish for PendingResolver {
-    fn publish<'a>(&'a self, _endpoints: &mut dyn Iterator<Item = EndpointAddr>) -> PublishFuture<'a> {
-        futures::future::ready(Ok(())).boxed()
-    }
-}
-
 async fn cancel_lookup(anonymous: bool) {
-    let hostname = format!("pending-{anonymous}.test");
-    let started = Arc::new(AtomicBool::new(false));
-    let dropped = Arc::new(AtomicBool::new(false));
-    NameService::add(Arc::new(PendingResolver { hostname: hostname.clone(), started: started.clone(), dropped: dropped.clone() }));
-    let connecting = tokio::spawn(async move { connect(anonymous, hostname, b"h3").await });
-    wait_until(|| started.load(Ordering::SeqCst)).await;
-    connecting.abort();
-    assert!(matches!(connecting.await, Err(error) if error.is_cancelled()));
-    wait_until(|| dropped.load(Ordering::SeqCst)).await;
+    let mdns = NameServices::global().unwrap().mdns();
+    let ip = std::net::Ipv4Addr::LOCALHOST.into();
+    let index = common::loopback_ifindex();
+    mdns.join(index, ip).unwrap();
+    // An unanswered multicast query keeps discovery pending until cancellation.
+    let hostname = format!("pending-{anonymous}.dhttp.net");
+    assert!(timeout(Duration::from_millis(10), connect(anonymous, hostname, b"h3")).await.is_err());
+    mdns.leave(index, ip).unwrap();
 }
 
 // Inspect the actual client SCID route without exposing the router's private table.
@@ -297,9 +233,7 @@ async fn cancel_handshake(anonymous: bool) {
     let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     peer.set_nonblocking(true).unwrap();
     let hostname = format!("silent-{anonymous}.test");
-    let (send, records) = mpsc::unbounded();
-    NameService::add(Arc::new(StreamingResolver { hostname: hostname.clone(), records: Mutex::new(Some(records)) }));
-    send.unbounded_send((qdns::Source::System, peer.local_addr().unwrap().into())).unwrap();
+    let _mapping = lookup(&hostname, peer.local_addr().unwrap().into());
     let connecting = tokio::spawn(async move { connect(anonymous, hostname, b"h3").await });
     let mut datagram = vec![0; 65536];
     let size = timeout(Duration::from_secs(5), async {
@@ -324,7 +258,6 @@ async fn cancel_handshake(anonymous: bool) {
     assert!(route_exists(cid));
     connecting.abort();
     assert!(matches!(connecting.await, Err(error) if error.is_cancelled()));
-    drop(send);
     wait_until(|| !route_exists(cid)).await;
 }
 
@@ -346,9 +279,7 @@ async fn cancel_queued_connection() {
         })
         .unwrap();
     let hostname = format!("localhost:{}", server_socket.0.address().port());
-    let (send, records) = mpsc::unbounded();
-    NameService::add(Arc::new(StreamingResolver { hostname: hostname.clone(), records: Mutex::new(Some(records)) }));
-    send.unbounded_send((qdns::Source::System, server_socket.0.address().into())).unwrap();
+    let _mapping = lookup(&hostname, server_socket.0.address().into());
     let mut connecting = Box::pin(connect(true, hostname, b"h3"));
     // Poll once to start the lifecycle, then leave the delivery receiver unpolled.
     let ready = Arc::new(WakeFlag(AtomicBool::new(false)));
@@ -358,7 +289,6 @@ async fn cancel_queued_connection() {
     // The delivery slot is ready, but its connection has not reached the caller.
     wait_until(|| ready.0.load(Ordering::SeqCst)).await;
     drop(connecting);
-    drop(send);
     assert!(timeout(Duration::from_secs(5), connection.accept_uni_stream()).await.unwrap().is_err());
     ServerRegistry::global().remove("localhost");
 }
@@ -384,11 +314,8 @@ async fn reject_wrong_server_identity() {
             observed.store(true, Ordering::SeqCst);
         })
         .unwrap();
-    let (send, records) = mpsc::unbounded();
-    NameService::add(Arc::new(StreamingResolver { hostname: "wrong.test".into(), records: Mutex::new(Some(records)) }));
-    send.unbounded_send((qdns::Source::System, server_socket.0.address().into())).unwrap();
+    let _mapping = lookup("wrong.test", server_socket.0.address().into());
     assert!(timeout(Duration::from_secs(5), connect(true, "wrong.test".into(), b"h3")).await.unwrap().is_err());
-    drop(send);
     assert!(!accepted.load(Ordering::SeqCst), "wrong-name handshake must not be accepted");
     ServerRegistry::global().remove("wrong.test");
 }
@@ -411,9 +338,7 @@ async fn reject_invalid_client_ocsp(ocsp: &[u8]) {
         client.set_parameters(Role::Client, *id, value.clone()).unwrap();
     }
     let hostname = format!("localhost:{}", server_socket.0.address().port());
-    let (send, records) = mpsc::unbounded();
-    NameService::add(Arc::new(StreamingResolver { hostname: hostname.clone(), records: Mutex::new(Some(records)) }));
-    send.unbounded_send((qdns::Source::System, server_socket.0.address().into())).unwrap();
+    let _mapping = lookup(&hostname, server_socket.0.address().into());
     timeout(Duration::from_secs(5), async {
         if let Ok((_, _, connection)) = client.connect(hostname).await {
             // TLS can finish locally before the server rejects the client certificate.
@@ -422,7 +347,6 @@ async fn reject_invalid_client_ocsp(ocsp: &[u8]) {
     })
     .await
     .unwrap();
-    drop(send);
     assert!(
         matches!(accepted.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty)),
         "invalid credentials must not invoke the accept callback"
