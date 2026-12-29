@@ -81,6 +81,16 @@ impl QuicEndpoint {
         Self::from(None)
     }
 
+    /// The configured local name, or `None` for an anonymous endpoint.
+    pub fn name(&self) -> Option<&str> {
+        self.identity.as_deref().map(Endpoint::name)
+    }
+
+    /// Share the configured endpoint without copying its credentials.
+    pub fn endpoint(&self) -> Option<Arc<Endpoint>> {
+        self.identity.clone()
+    }
+
     /// Sets ALPN protocols in preference order for subsequent connect and listen calls.
     pub fn set_alpn(&mut self, alpn: Vec<Vec<u8>>) {
         self.alpn = alpn;

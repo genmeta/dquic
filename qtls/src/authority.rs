@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::{
+    hash::{Hash, Hasher},
+    sync::Arc,
+};
 
 use rustls::{
     SignatureScheme,
@@ -10,6 +13,7 @@ use x509_parser::prelude::FromDer;
 use crate::InvalidLocalAuthority;
 pub use crate::error::SignError;
 
+/// Equality and hashing identify a local DNS name, independent of its credential material.
 #[derive(Clone, Debug)]
 pub struct LocalAuthority {
     name: Arc<str>,
@@ -17,6 +21,23 @@ pub struct LocalAuthority {
     public_key: SubjectPublicKeyInfoDer<'static>,
     ocsp: Vec<u8>,
     signing_key: Arc<dyn SigningKey>,
+}
+
+impl PartialEq for LocalAuthority {
+    fn eq(&self, other: &Self) -> bool {
+        self.name.eq_ignore_ascii_case(&other.name)
+    }
+}
+
+impl Eq for LocalAuthority {}
+
+impl Hash for LocalAuthority {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.name.len().hash(state);
+        for byte in self.name.bytes() {
+            state.write_u8(byte.to_ascii_lowercase());
+        }
+    }
 }
 
 impl LocalAuthority {
