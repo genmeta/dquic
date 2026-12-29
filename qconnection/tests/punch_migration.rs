@@ -255,7 +255,6 @@ async fn echo(client: &mut (StreamReader, StreamWriter), server: &mut (StreamRea
 #[tokio::test]
 async fn plain_and_opted_out_peers_can_transfer_and_close_with_candidates_present() {
     let _guard = MIGRATION_TESTS.lock().await;
-    common::use_system_resolver();
     let mut plain = ClientParameters::new();
     let mut disabled = ClientParameters::default();
     disabled.set(ParameterId::EnableNatTraversal, false).unwrap();
@@ -296,7 +295,6 @@ async fn plain_and_opted_out_peers_can_transfer_and_close_with_candidates_presen
 #[tokio::test]
 async fn added_address_punches_validates_and_keeps_the_stream_alive_after_old_socket_loss() {
     let _guard = MIGRATION_TESTS.lock().await;
-    common::use_system_resolver();
     let server_socket = Socket::new();
     let old_socket = Socket::new();
     server_socket.publish();

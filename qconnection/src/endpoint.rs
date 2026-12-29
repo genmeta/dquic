@@ -5,6 +5,7 @@ use std::{
 };
 
 use bytes::BytesMut;
+use ddns::DhttpNameExt;
 use qbase::{
     cid::{ConnectionId, GenUniqueCid},
     endpoint::{Anonymous, Endpoint},
@@ -114,7 +115,7 @@ impl QuicEndpoint {
     /// Anonymous endpoints log a warning and return without listening.
     /// The callback receives only successfully handshaken connections.
     pub fn listen(&self, scopes: impl Into<Scopes>, accept_cb: impl Fn(Accepted) + Send + Sync + 'static) -> Result<(), Error> {
-        let Some(identity) = self.identity.as_deref() else {
+        let Some(identity) = self.identity.as_ref() else {
             tracing::warn!("anonymous QUIC endpoint cannot listen");
             return Ok(());
         };
@@ -123,6 +124,7 @@ impl QuicEndpoint {
         ServerRegistry::global().insert(
             identity.name().to_owned(),
             Server {
+                endpoint: identity.clone(),
                 tls_server,
                 server_parameters: self.server_parameters.clone(),
                 defer_idle_timeout: self.defer_idle_timeout,
@@ -142,18 +144,25 @@ impl QuicEndpoint {
             resumption: qtls::ServerResumptionConfig::Disabled,
             limits: Default::default(),
         })
-        .map_err(|error| internal_error(error.to_string()))?;
+        .map_err(|error| QuicError::with_default_fty(ErrorKind::Internal, error.to_string()))?;
         server.set_keylog(self.keylog);
         Ok(server)
     }
 
     /// Resolve the peer in the background and pair discovered peers with the current ArcAddrBook endpoints.
-    /// Uses the sources registered with [`qdns::NameService::add`].
+    /// Uses the process-wide [`crate::NameServices`].
     /// Targets ending in `.dhttp.net` must staple OCSP. Any supplied response is verified.
     /// The client lifecycle owns discovery and stops it when the connection closes.
     /// Dropping this future before delivery closes the pending connection and discovery.
     pub async fn connect(&self, server_name: String) -> Result<Connected, Error> {
-        let tls_name = qdns::split_name_port(&server_name).0.to_owned();
+        let (host, suffix) = server_name.split_by_colon();
+        if suffix.is_some_and(|port| port > u64::from(u16::MAX)) && !host.is_dhttp_name() {
+            return Err(QuicError::with_default_fty(ErrorKind::Internal, format!("invalid server name: {server_name}")).into());
+        }
+        let tls_name = host
+            .to_owned()
+            .try_into()
+            .map_err(|error| QuicError::with_default_fty(ErrorKind::Internal, format!("invalid server name: {error}")))?;
         let mut tls_client = qtls::TlsClient::new(qtls::ClientTlsConfig {
             provider: Arc::new(qtls::default_provider()),
             alpn: self.alpn.clone(),
@@ -161,25 +170,24 @@ impl QuicEndpoint {
             resumption: qtls::ClientResumptionConfig::Disabled,
             limits: Default::default(),
         })
-        .map_err(|error| internal_error(error.to_string()))?;
+        .map_err(|error| QuicError::with_default_fty(ErrorKind::Internal, error.to_string()))?;
         tls_client.set_keylog(self.keylog);
-        if tls_name.trim_end_matches('.').to_ascii_lowercase().ends_with(".dhttp.net") {
+        if host.trim_end_matches('.').to_ascii_lowercase().ends_with(".dhttp.net") {
             tls_client.ocsp_must_staple();
         }
         let origin_dcid = ConnectionId::random_gen(8);
-        let initial_keys =
-            tls_client.initial_keys(qtls::QuicVersion::V1, origin_dcid.as_ref()).map_err(|error| internal_error(error.to_string()))?;
+        let initial_keys = tls_client
+            .initial_keys(qtls::QuicVersion::V1, origin_dcid.as_ref())
+            .map_err(|error| QuicError::with_default_fty(ErrorKind::Internal, error.to_string()))?;
         let reliable_frames = ArcReliableFrames::with_capacity(0);
         let (inbox, rcvd_pkt) = channel::new();
         let router_registry = QuicRouter::global().registry_on_issuing_scid(inbox, reliable_frames.clone());
         let initial_scid = router_registry.gen_unique_cid();
         let mut client_params = self.client_parameters.clone();
-        client_params.set(ParameterId::InitialSourceConnectionId, initial_scid).map_err(|error| internal_error(error.to_string()))?;
-        let tls_context = TlsContext::client(
-            &tls_client,
-            tls_name.clone().try_into().map_err(|error| internal_error(format!("invalid server name: {error}")))?,
-            &client_params,
-        )?;
+        client_params
+            .set(ParameterId::InitialSourceConnectionId, initial_scid)
+            .map_err(|error| QuicError::with_default_fty(ErrorKind::Internal, error.to_string()))?;
+        let tls_context = TlsContext::client(&tls_client, tls_name, &client_params)?;
         let local_cids = ArcLocalCids::new(Role::Client, origin_dcid, initial_scid, router_registry);
         let facts = Arc::new(HandshakeFacts::with_role(Role::Client));
         let mpbuf_states = ArcMultiBufMap::new();
@@ -193,7 +201,7 @@ impl QuicEndpoint {
             reliable_frames,
         );
         paths.idle_timer().set_local_timeout(client_params.get(ParameterId::MaxIdleTimeout), self.defer_idle_timeout);
-        let token = ArcTokenRegistry::with_sink(tls_name, Arc::new(NoopTokenRegistry));
+        let token = ArcTokenRegistry::with_sink(host.to_owned(), Arc::new(NoopTokenRegistry));
         let (deliver, connected) = oneshot::channel();
         let (claim, claimed) = oneshot::channel::<()>();
         let pending_paths = paths.clone();
@@ -225,7 +233,7 @@ impl QuicEndpoint {
             }
         });
 
-        let result = connected.await.map_err(|error| internal_error(error.to_string()))?;
+        let result = connected.await.map_err(|error| QuicError::with_default_fty(ErrorKind::Internal, error.to_string()))?;
         // There is no await between receiving the connection and transferring ownership.
         let _ = claim.send(());
         result
@@ -238,13 +246,14 @@ impl QuicEndpoint {
             identity.signing_key().clone(),
             identity.ocsp().to_vec(),
         )
-        .map_err(|error| internal_error(error.to_string()))
+        .map_err(|error| QuicError::with_default_fty(ErrorKind::Internal, error.to_string()).into())
     }
 }
 
 pub type AcceptCallback = dyn Fn(Accepted) + Send + Sync;
 
 pub struct Server {
+    pub(crate) endpoint: Arc<Endpoint>,
     pub tls_server: qtls::TlsServer,
     pub server_parameters: ServerParameters,
     pub defer_idle_timeout: Duration,
@@ -261,8 +270,12 @@ impl Server {
         odcid: ConnectionId,
     ) -> Result<(TlsContext, Arc<ClientParameters>, Arc<ServerParameters>), Error> {
         let mut server_parameters = self.server_parameters.clone();
-        server_parameters.set(ParameterId::InitialSourceConnectionId, scid).map_err(|error| internal_error(error.to_string()))?;
-        server_parameters.set(ParameterId::OriginalDestinationConnectionId, odcid).map_err(|error| internal_error(error.to_string()))?;
+        server_parameters
+            .set(ParameterId::InitialSourceConnectionId, scid)
+            .map_err(|error| QuicError::with_default_fty(ErrorKind::Internal, error.to_string()))?;
+        server_parameters
+            .set(ParameterId::OriginalDestinationConnectionId, odcid)
+            .map_err(|error| QuicError::with_default_fty(ErrorKind::Internal, error.to_string()))?;
         let server_parameters = Arc::new(server_parameters);
         let mut encoded_server_parameters = BytesMut::new();
         encoded_server_parameters.put_parameters(&server_parameters);
@@ -347,8 +360,4 @@ impl ServerRegistry {
             None => None,
         }
     }
-}
-
-fn internal_error(reason: impl Into<String>) -> Error {
-    QuicError::with_default_fty(ErrorKind::Internal, reason.into()).into()
 }

@@ -134,8 +134,12 @@ RootCerts::set([CertificateDer::from(
     include_bytes!("keychain/ca.der").as_slice(),
 )])?;
 let socket = Dock::global().use_socket("127.0.0.1:0".parse()?)?;
-NameService::add(Arc::new(SystemDNS));
+let services = NameServices::global()?;
 ```
+
+`connect` uses the global system and multicast resolvers automatically. For
+DHTTP discovery, call `services.mdns().join(ifindex, ip)?` on each LAN interface
+and `services.mdns().leave(ifindex, ip)?` when its address is removed.
 
 ### As a Client
 

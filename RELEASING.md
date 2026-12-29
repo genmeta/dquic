@@ -13,7 +13,7 @@ The GitHub Release leaves the latest dquic release unchanged.
 
 ## Versions for v0.12.0
 
-Use the workspace tag `v0.12.0` to publish all 14 crates in the order below.
+Use the workspace tag `v0.12.0` to publish all 13 crates in the order below.
 
 | Crate | Previous published version | Prepared version |
 | --- | --- | --- |
@@ -22,7 +22,6 @@ Use the workspace tag `v0.12.0` to publish all 14 crates in the order below.
 | qbase | 0.10.0 | 0.11.0 |
 | qdatagram | 0.10.0 | 0.11.0 |
 | qevent | 0.10.0 | 0.11.0 |
-| qdns | 0.11.0 | 0.12.0 |
 | qudp | 0.11.0 | 0.12.0 |
 | qprotocol | 0.10.0 | 0.11.0 |
 | qcongestion | 0.10.0 | 0.11.0 |
@@ -31,6 +30,10 @@ Use the workspace tag `v0.12.0` to publish all 14 crates in the order below.
 | qtransport | 0.5.0 | 0.6.0 |
 | qconnection | 0.13.0 | 0.14.0 |
 | dquic | 0.11.0 | 0.12.0 |
+
+Before publishing `qconnection`, release the matching `dyns` and `dmns` crates from
+the ddns repository. Update both manifests to use those releases and remove the
+local `../ddns` path overrides in this workspace and `dquic/interop`.
 
 Publish `qmacro 0.7` before `qbase 0.11`. The updated `ParameterId` derive
 calls `VarInt::inner()`. Keeping the previous macro on the 0.6 line lets

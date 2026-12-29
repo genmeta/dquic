@@ -1,49 +1,23 @@
-use std::{
-    fmt, io,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{collections::HashMap, net::IpAddr, sync::Arc, time::Duration};
 
-use futures::{FutureExt, StreamExt, channel::mpsc, stream};
+use ddns::{AddrByIp, AddrResult, HostId};
+use futures::{FutureExt, channel::mpsc, stream};
 use qbase::{
     cid::ConnectionId,
     error::ErrorKind,
-    net::{Family, addr::EndpointAddr, route::Pathway},
+    net::{addr::EndpointAddr, route::Pathway},
     role::Role,
 };
-use qdns::{Resolve, ResolveFuture, ResolveResult, Source};
 use qprotocol::{ArcAddrBook, Dock, EphemeralSocket, QuicProtocol, UdpSocket};
 
 use crate::{Error, Paths, lifecycle::client::resolve_name_and_match_path};
 
 // Discovery uses the global directory; serialize fixtures and withdraw their sockets on drop.
-static DISCOVERY_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(super) static DISCOVERY_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-struct ScriptedResolver(Mutex<Option<ResolveResult>>);
-
-impl fmt::Debug for ScriptedResolver {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ScriptedResolver")
-    }
-}
-
-impl fmt::Display for ScriptedResolver {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self, f)
-    }
-}
-
-impl Resolve for ScriptedResolver {
-    fn lookup<'l>(&'l self, hostname: &'l str, servname: &'l str, family: Option<Family>) -> ResolveFuture<'l> {
-        assert_eq!(hostname, "example.test:8443");
-        assert_eq!(servname, "");
-        assert_eq!(family, None);
-        futures::future::ready(self.0.lock().unwrap().take().unwrap()).boxed()
-    }
-}
-
-fn resolver(result: ResolveResult) -> Arc<dyn Resolve> {
-    Arc::new(ScriptedResolver(Mutex::new(Some(result))))
+fn batch(ip: Option<IpAddr>, peer: EndpointAddr) -> HashMap<HostId, AddrByIp> {
+    let result = AddrResult { addresses: vec![peer], expire_at: None };
+    HashMap::from([(HostId::new(true, 0u8.into()), AddrByIp::from([(ip, result)]))])
 }
 
 #[tokio::test(start_paused = true)]
@@ -61,14 +35,14 @@ async fn dns_records_are_consumed_in_order_without_delaying_relays() {
     let direct = EndpointAddr::direct("127.0.0.1:8443".parse().unwrap());
     let relay = EndpointAddr::mediate("127.0.0.1:20002".parse().unwrap(), direct.addr());
     let (send, records) = mpsc::unbounded();
-    let mut discovery = Box::pin(resolve_name_and_match_path(&paths, resolver(Ok(records.boxed())), "example.test:8443"));
-    send.unbounded_send((Source::Dht, relay)).unwrap();
+    let mut discovery = Box::pin(resolve_name_and_match_path(&paths, "example.test:8443", records));
+    send.unbounded_send(batch(None, relay)).unwrap();
     assert!(futures::poll!(&mut discovery).is_pending());
     assert!(paths.entries.lock().unwrap().contains_key(&Pathway::new(local_relay, relay)));
     assert!(!paths.entries.lock().unwrap().contains_key(&Pathway::new(public, relay)));
     assert_eq!(paths.entries.lock().unwrap().len(), 1);
     assert!(!paths.entries.lock().unwrap().contains_key(&Pathway::new(local.endpoint(), direct)));
-    send.unbounded_send((Source::System, direct)).unwrap();
+    send.unbounded_send(batch(None, direct)).unwrap();
     assert!(futures::poll!(&mut discovery).is_pending());
     assert!(paths.entries.lock().unwrap().contains_key(&Pathway::new(local.endpoint(), direct)));
     assert!(!paths.entries.lock().unwrap().contains_key(&Pathway::new(public, direct)));
@@ -93,7 +67,7 @@ async fn relay_only_dns_creates_a_path_without_waiting() {
     QuicProtocol::global().register(local_relay, &local.0).unwrap();
     let paths = paths();
     let relay = EndpointAddr::mediate("127.0.0.1:20002".parse().unwrap(), "127.0.0.1:8443".parse().unwrap());
-    resolve_name_and_match_path(&paths, resolver(Ok(stream::iter([(Source::Dht, relay)]).boxed())), "example.test:8443")
+    resolve_name_and_match_path(&paths, "example.test:8443", stream::iter([batch(None, relay)]))
         .now_or_never()
         .expect("relay-only discovery must not wait for a timer")
         .unwrap();
@@ -113,7 +87,7 @@ async fn relay_only_dns_without_a_local_relay_reports_no_viable_path() {
     QuicProtocol::global().register(public, &local.0).unwrap();
     let paths = paths();
     let relay = EndpointAddr::mediate("127.0.0.1:20002".parse().unwrap(), "127.0.0.1:8443".parse().unwrap());
-    let error = resolve_name_and_match_path(&paths, resolver(Ok(stream::iter([(Source::Dht, relay)]).boxed())), "example.test:8443")
+    let error = resolve_name_and_match_path(&paths, "example.test:8443", stream::iter([batch(None, relay)]))
         .now_or_never()
         .expect("relay-only discovery must not wait for a timer")
         .unwrap_err();
@@ -170,18 +144,18 @@ async fn streaming_dns_pairs_each_record_with_the_current_book_and_deduplicates_
     let first = LocalSocket::new();
     let paths = paths();
     let (send, records) = mpsc::unbounded();
-    let mut discovery = Box::pin(resolve_name_and_match_path(&paths, resolver(Ok(records.boxed())), "example.test:8443"));
-    send.unbounded_send((Source::System, EndpointAddr::direct("[::1]:8443".parse().unwrap()))).unwrap();
+    let mut discovery = Box::pin(resolve_name_and_match_path(&paths, "example.test:8443", records));
+    send.unbounded_send(batch(None, EndpointAddr::direct("[::1]:8443".parse().unwrap()))).unwrap();
     assert!(futures::poll!(&mut discovery).is_pending());
     assert!(paths.entries.lock().unwrap().is_empty());
 
     let peer = EndpointAddr::direct("127.0.0.1:8443".parse().unwrap());
-    send.unbounded_send((Source::System, peer)).unwrap();
+    send.unbounded_send(batch(None, peer)).unwrap();
     assert!(futures::poll!(&mut discovery).is_pending());
     let original = paths.entries.lock().unwrap().get(&Pathway::new(first.endpoint(), peer)).cloned().unwrap();
 
     let second = LocalSocket::new();
-    send.unbounded_send((Source::Dht, peer)).unwrap();
+    send.unbounded_send(batch(None, peer)).unwrap();
     assert!(futures::poll!(&mut discovery).is_pending());
     assert_eq!(paths.entries.lock().unwrap().len(), 2);
     assert!(Arc::ptr_eq(&paths.entries.lock().unwrap().get(&original.pathway).cloned().unwrap(), &original));
@@ -194,10 +168,9 @@ async fn streaming_dns_pairs_each_record_with_the_current_book_and_deduplicates_
 #[tokio::test]
 async fn empty_and_failed_results_report_no_viable_path() {
     let _guard = DISCOVERY_TESTS.lock().await;
-    let inputs: [ResolveResult; 2] = [Err(io::Error::new(io::ErrorKind::NotFound, "resolver failed")), Ok(stream::empty().boxed())];
-    for input in inputs {
+    for input in [vec![], vec![HashMap::new()]] {
         let paths = paths();
-        let error = resolve_name_and_match_path(&paths, resolver(input), "example.test:8443").await.unwrap_err();
+        let error = resolve_name_and_match_path(&paths, "example.test:8443", stream::iter(input)).await.unwrap_err();
         assert!(matches!(error, Error::Quic(error) if error.kind() == ErrorKind::NoViablePath));
         assert!(paths.entries.lock().unwrap().is_empty());
     }
@@ -211,7 +184,7 @@ async fn failed_lookup_does_not_report_an_error_when_a_path_already_exists() {
     let peer = EndpointAddr::direct("127.0.0.1:8443".parse().unwrap());
     let path = paths.add_path(Pathway::new(local.endpoint(), peer));
 
-    resolve_name_and_match_path(&paths, resolver(Err(io::ErrorKind::TimedOut.into())), "example.test:8443").await.unwrap();
+    resolve_name_and_match_path(&paths, "example.test:8443", stream::empty()).await.unwrap();
     assert!(Arc::ptr_eq(&paths.entries.lock().unwrap().get(&path.pathway).cloned().unwrap(), &path));
     crate::common::retire_all(&paths);
 }
@@ -223,8 +196,8 @@ async fn discovery_completion_does_not_report_an_error_after_its_path_is_removed
     let paths = paths();
     let peer = EndpointAddr::direct("127.0.0.1:8443".parse().unwrap());
     let (send, records) = mpsc::unbounded();
-    let mut discovery = Box::pin(resolve_name_and_match_path(&paths, resolver(Ok(records.boxed())), "example.test:8443"));
-    send.unbounded_send((Source::System, peer)).unwrap();
+    let mut discovery = Box::pin(resolve_name_and_match_path(&paths, "example.test:8443", records));
+    send.unbounded_send(batch(None, peer)).unwrap();
     assert!(futures::poll!(&mut discovery).is_pending());
     let path = paths.entries.lock().unwrap().get(&Pathway::new(local.endpoint(), peer)).cloned().unwrap();
     assert!(paths.del_path(&path));
@@ -247,14 +220,14 @@ async fn dns_discovery_preserves_mdns_source_when_adding_paths() {
     let nic_ip = local.0.address().ip();
     let paths = paths();
     let (send, records) = mpsc::unbounded();
-    let mut discovery = Box::pin(resolve_name_and_match_path(&paths, resolver(Ok(records.boxed())), "example.test:8443"));
+    let mut discovery = Box::pin(resolve_name_and_match_path(&paths, "example.test:8443", records));
     let peer = EndpointAddr::direct("127.0.0.1:8443".parse().unwrap());
-    for source in [Source::Mdns { nic_ip: "127.0.0.2".parse().unwrap() }, Source::Mdns { nic_ip: "::1".parse().unwrap() }] {
-        send.unbounded_send((source, peer)).unwrap();
+    for ip in ["127.0.0.2".parse().unwrap(), "::1".parse().unwrap()] {
+        send.unbounded_send(batch(Some(ip), peer)).unwrap();
         assert!(futures::poll!(&mut discovery).is_pending());
         assert!(paths.entries.lock().unwrap().is_empty());
     }
-    send.unbounded_send((Source::Mdns { nic_ip }, peer)).unwrap();
+    send.unbounded_send(batch(Some(nic_ip), peer)).unwrap();
     assert!(futures::poll!(&mut discovery).is_pending());
     assert!(paths.entries.lock().unwrap().contains_key(&Pathway::new(local.endpoint(), peer)));
     assert_eq!(paths.entries.lock().unwrap().len(), 1);
@@ -275,10 +248,7 @@ async fn loopback_dns_excludes_non_loopback_local_endpoints() {
     QuicProtocol::global().register(bridge, &local.0).unwrap();
     let paths = paths();
     let peer = EndpointAddr::direct("127.0.0.1:8443".parse().unwrap());
-    resolve_name_and_match_path(&paths, resolver(Ok(stream::iter([(Source::System, peer)]).boxed())), "example.test:8443")
-        .now_or_never()
-        .unwrap()
-        .unwrap();
+    resolve_name_and_match_path(&paths, "example.test:8443", stream::iter([batch(None, peer)])).now_or_never().unwrap().unwrap();
     assert_eq!(paths.entries.lock().unwrap().len(), 1);
     assert!(paths.entries.lock().unwrap().contains_key(&Pathway::new(local.endpoint(), peer)));
     assert!(!paths.entries.lock().unwrap().contains_key(&Pathway::new(bridge, peer)));
@@ -293,13 +263,51 @@ async fn discovery_creates_paths_without_a_registered_quic_endpoint() {
     QuicProtocol::global().unregister(local.endpoint(), &local.0);
     assert!(QuicProtocol::global().find_socket(local.endpoint()).is_none());
     let peer = EndpointAddr::direct("127.0.0.1:8443".parse().unwrap());
-    for source in [Source::System, Source::Mdns { nic_ip: bound.ip() }] {
+    for ip in [None, Some(bound.ip())] {
         let paths = paths();
-        resolve_name_and_match_path(&paths, resolver(Ok(stream::iter([(source, peer)]).boxed())), "example.test:8443")
+        resolve_name_and_match_path(&paths, "example.test:8443", stream::iter([batch(ip, peer)]))
             .now_or_never()
             .expect("discovery creates the path without waiting for socket availability")
             .unwrap();
         assert!(paths.entries.lock().unwrap().contains_key(&Pathway::new(local.endpoint(), peer)));
         crate::common::retire_all(&paths);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn connection_pins_the_first_usable_host_across_batches() {
+    let _guard = DISCOVERY_TESTS.lock().await;
+    let local = LocalSocket::new();
+    let paths = paths();
+    let peer = |port| EndpointAddr::direct(("127.0.0.1".parse::<IpAddr>().unwrap(), port).into());
+    let addresses = |port| AddrByIp::from([(None, AddrResult { addresses: vec![peer(port)], expire_at: None })]);
+    let first = HostId::new(true, 1u8.into());
+    let second = HostId::new(true, 2u8.into());
+    let secondary = HostId::new(false, 0u8.into());
+    let replies = stream::iter([
+        HashMap::from([(first, AddrByIp::new()), (second, addresses(443)), (secondary, addresses(444))]),
+        HashMap::from([(first, addresses(445)), (second, addresses(446))]),
+    ]);
+    resolve_name_and_match_path(&paths, "example.test", replies).await.unwrap();
+    {
+        let entries = paths.entries.lock().unwrap();
+        assert_eq!(entries.len(), 2);
+        for port in [443, 446] {
+            assert!(entries.contains_key(&Pathway::new(local.endpoint(), peer(port))));
+        }
+    }
+    crate::common::retire_all(&paths);
+}
+
+#[tokio::test]
+async fn termination_cancels_discovery_while_waiting_for_the_next_batch() {
+    let paths = paths();
+    let (send, records) = mpsc::unbounded();
+    let discovery = resolve_name_and_match_path(&paths, "pending.test", records);
+    let mut task = Box::pin(crate::lifecycle::any(discovery, paths.terminator.clone()));
+    assert!(futures::poll!(&mut task).is_pending());
+    assert!(!send.is_closed());
+    paths.terminator.terminate();
+    assert!(task.await.is_err());
+    assert!(send.is_closed());
 }

@@ -1,9 +1,13 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicU8, Ordering},
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    },
 };
 
-use futures::{StreamExt, future::poll_fn};
+use ddns::{AddrByIp, HostId};
+use futures::{Stream, StreamExt, future::poll_fn};
 use qbase::{
     error::{ErrorKind, QuicError},
     frame::io::DEFAULT_ACK_DELAY_EXPONENT,
@@ -56,9 +60,13 @@ pub async fn client_growing(
     tokio::spawn({
         let paths = paths.clone();
         let terminator = terminator.clone();
-        let service = qdns::NameService::get();
         async move {
-            if let Err(error) = resolve_name_and_match_path(&paths, service, &server_name).await {
+            let discovery = async {
+                let services =
+                    crate::NameServices::global().map_err(|error| QuicError::with_default_fty(ErrorKind::Internal, error.to_string()))?;
+                resolve_name_and_match_path(&paths, &server_name, services.resolve(&server_name, None, None)).await
+            };
+            if let Ok(Err(error)) = any(discovery, terminator.clone()).await {
                 terminator.close(error.into(), paths.closing_pto());
             }
         }
@@ -161,43 +169,50 @@ pub async fn client_growing(
 /// Create paths from matching DNS records; Paths owns subsequent transport failures.
 pub(crate) async fn resolve_name_and_match_path(
     paths: &Arc<Paths>,
-    resolver: Arc<dyn qdns::Resolve>,
     server_name: &str,
+    replies: impl Stream<Item = HashMap<HostId, AddrByIp>> + Send,
 ) -> Result<(), Error> {
-    let addresses = ArcAddrBook::global();
-    let mut had_path = !paths.entries.lock().unwrap().is_empty();
-    let error = match resolver.lookup(server_name, "", None).await {
-        Ok(mut records) => {
-            while let Some((source, peer)) = records.next().await {
-                match source {
-                    qdns::Source::Mdns { nic_ip } => {
-                        if let Some(bound) = addresses.mdns_query(nic_ip) {
-                            let local = EndpointAddr::direct(bound);
-                            if local.can_connect_to(peer) {
-                                paths.add_path(Pathway::new(local, peer));
-                                had_path = true;
-                            }
+    let book = ArcAddrBook::global();
+    let mut selected = None;
+    let had_path = !paths.entries.lock().unwrap().is_empty();
+    tokio::pin!(replies);
+    while let Some(hosts) = replies.next().await {
+        let mut hosts: Vec<_> = hosts.into_iter().collect();
+        hosts.sort_unstable_by_key(|(id, _)| (!id.is_primary(), id.sequence()));
+        for (host, addr_by_ip) in hosts {
+            if selected.is_some_and(|id| id != host) {
+                continue;
+            }
+            for (ip, result) in addr_by_ip {
+                if let Some(ip) = ip {
+                    let Some(bound) = book.mdns_query(ip) else {
+                        continue;
+                    };
+                    let local = EndpointAddr::direct(bound);
+                    for peer in result.addresses {
+                        if local.can_connect_to(peer) {
+                            paths.add_path(Pathway::new(local, peer));
+                            selected = Some(host);
                         }
                     }
-                    _ => {
-                        for local in addresses.matches(peer) {
+                } else {
+                    for peer in result.addresses {
+                        for local in book.matches(peer) {
                             paths.add_path(Pathway::new(local, peer));
-                            had_path = true;
+                            selected = Some(host);
                         }
                     }
                 }
             }
-            None
+            // Different host IDs can be different devices sharing a server name.
+            if selected.is_some() {
+                break;
+            }
         }
-        Err(error) => Some(error),
-    };
-    // Once a path has been created, its later failure belongs to Paths.
-    if had_path || !paths.entries.lock().unwrap().is_empty() {
+    }
+    if had_path || selected.is_some() || !paths.entries.lock().unwrap().is_empty() {
         return Ok(());
     }
-    let reason = match error {
-        Some(error) => format!("DNS lookup for {server_name} failed: {error}"),
-        None => format!("DNS lookup for {server_name} ended without a usable path"),
-    };
+    let reason = format!("DNS lookup for {server_name} ended without a usable path");
     Err(QuicError::with_default_fty(ErrorKind::NoViablePath, reason).into())
 }

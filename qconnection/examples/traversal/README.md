@@ -37,7 +37,7 @@ client 每两秒继续发送问候，但仅在回显内容变化时打印；serv
 
 ## 代码结构
 
-- `traversal-client.rs`：配置测试身份，注册 mock resolver，`endpoint.connect("localhost")`，收发消息。
+- `traversal-client.rs`：配置测试身份，指定中转地址，`endpoint.connect("localhost")`，收发消息。
 - `traversal-server.rs`：配置测试身份，`endpoint.listen(...)`，回显每个双向流。
 - `traversal/network.rs`：进程内全局初始化一次。用 `netdev` 扫描活动物理网卡的 IPv4 地址，
   将 IP 与网卡索引的映射交给 factory，按 agent 地址族调用 bootstrap4 或 bootstrap6 配置远端入口，再由 Dock::socket 创建常驻 socket。
@@ -49,9 +49,9 @@ server 端点中的同一个 agent，以保证返回地址对应这台中转服�
 Direct / Mediate 端点登记到 ArcAddrBook。内网 self Link 由 Dock 登记为 FullCone，外网 Link
 取得 NAT 分类后登记 Candidate，连接内的 Puncher 通过 attach 自动消费。分类失败不撤销已可通信的端点。
 
-全局 `NameService` 默认没有任何解析源。示例仅用 `NameService::add` 注册一个 mock，将测试证书
-上的域名 `localhost` 映射为 server 的 **中转端点**。公网 Direct 和内网 Direct 地址均通过
-连接内的地址帧交换，不加入 mock DNS。示例在 bootstrap 前解析 STUN 服务域名，不依赖这个全局 resolver。
+示例通过 `NameServices::global()?.insert("localhost", std::iter::once(options.server))` 将 `localhost` 指向命令行指定的中转端点。
+公网 Direct 和内网 Direct 地址通过连接内的地址帧交换。
+正常应用使用 `NameServices::global()`，无需注册解析器。
 
 证书和 CA 使用仓库 `tests/keychain/localhost` 的测试材料。
 

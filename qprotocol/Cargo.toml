@@ -16,7 +16,6 @@ futures = { workspace = true }
 nom = { workspace = true }
 dashmap = { workspace = true }
 qbase = { workspace = true }
-qdns = { workspace = true }
 qudp = { workspace = true }
 smallvec = { workspace = true }
 thiserror = { workspace = true }

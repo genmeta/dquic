@@ -6,7 +6,6 @@ pub use qbase::{
     param::{self, ClientParameters, ParameterId, ParameterValue, ServerParameters},
 };
 pub use qconnection::{self, *};
-pub use qdns::{self, NameService, SystemDNS};
 pub use qprotocol::{self, ArcAddrBook, Dock, UdpSocket};
 pub use qtls::{
     self, CertificateDer, CryptoProvider, LocalAuthority, PrivateKeyDer, RemoteAuthority, RootCerts, default_provider, load_private_key,

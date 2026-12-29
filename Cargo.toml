@@ -15,7 +15,6 @@ members = [
     "qtls",
     "qtransport",
     "qtraversal",
-    "qdns",
 ]
 exclude = [
     "dquic/interop",
@@ -94,7 +93,8 @@ qbase = { path = "./qbase", version = "0.11.0" }
 qevent = { path = "./qevent", version = "0.11.0" }
 qudp = { path = "./qudp", version = "0.12.0" }
 # qdatagram = { path = "./qdatagram", version = "0.11.0" }
-qdns = { path = "./qdns", version = "0.12.0" }
+ddns = { package = "dyns", version = "0.10.0" }
+dmns = "0.1.0"
 qrecovery = { path = "./qrecovery", version = "0.11.0" }
 qcongestion = { path = "./qcongestion", version = "0.11.0" }
 qconnection = { path = "./qconnection", version = "0.14.0" }
@@ -102,6 +102,11 @@ qtls = { path = "./qtls", version = "0.4.0" }
 qprotocol = { path = "./qprotocol", version = "0.11.0" }
 qtransport = { path = "./qtransport", version = "0.6.0" }
 qtraversal = { path = "./qtraversal", version = "0.12.0" }
+
+[patch.crates-io]
+dbasis = { path = "./dbasis" }
+dyns = { path = "../ddns/dyns" }
+dmns = { path = "../ddns/dmns" }
 
 [profile.bench]
 debug = true

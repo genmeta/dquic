@@ -79,7 +79,6 @@ jobs:
             qbase
             qdatagram
             qevent
-            qdns
             qudp
             qprotocol
             qcongestion

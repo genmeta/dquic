@@ -51,7 +51,7 @@
 向服务端传输同一个 10 MiB 文件，总计 10 GiB。测试生成临时文件，读取后共享内容，
 以 64 KiB 分块发送；每条流就绪后立即传输自己的数据，逐字节验证内容、长度和 EOF，
 并逐流返回完成确认。结束时输出耗时和有效载荷吞吐量，删除临时文件并撤销 socket 注册。
-使用仓库内的测试证书和本地静态名称解析，不需要另外启动服务端。
+使用仓库内的测试证书和系统 localhost 解析，不需要另外启动服务端。
 
 此压力测试默认忽略，显式运行：
 
@@ -66,24 +66,41 @@ cargo test --release -p qconnection --test local_transfer -- --ignored --nocaptu
 DQUIC_TEST_STREAMS=4 cargo test -p qconnection --test local_transfer -- --ignored --nocapture
 ```
 
-可运行的 client/server 示例见 [STUN 与 QUIC 打洞](examples/traversal/README.md)。examples 的 `network` 模块扫描网卡并配置 factory、bootstrap，随后由 Dock 自动探测和发布地址。客户端通过全局 `NameService::add` 注册名称服务，再调用 `QuicEndpoint::connect`；全局服务列表默认为空。每个后端同时实现 `Resolve` 和 `Publish`，通过 `Service` 组合；`SystemDNS` 负责系统解析，发布为空实现。`ArcConnection::validated_paths()` 提供已验证路径快照。
+可运行的 client/server 示例见 [STUN 与 QUIC 打洞](examples/traversal/README.md)。examples 的 `network` 模块扫描网卡并配置 factory、bootstrap，随后由 Dock 自动探测和发布地址。客户端通过 `NameServices::global()?` 使用全局解析服务。`ArcConnection::validated_paths()` 提供已验证路径快照。
 
 网络所有者通过 `Dock::global().use_socket(addr)` 创建常驻 socket；需要 STUN 探测时，先通过 `Dock::global().bootstrap4(nodes)`、`bootstrap6(nodes)` 分别配置所需地址族的远端节点，不需要时省略。迭代器元素分别为 `SocketAddrV4`、`SocketAddrV6`，每个方法保存全部输入，保留顺序和重复项；输入为空时仅清空本地址族数组。Dock 自动登记 STUN、Direct QUIC 和本地地址簿记录；内网与回环 self Link 登记为 FullCone。公网、内网统一保留 Direct(sock_addr)，取得 STUN 映射后再登记一个 Mediate(agent, outer)，即使是公网 IP、FullCone 或映射地址等于本地地址，也保留 agent 转发路径。对应地址族数组的首个节点作为 agent，NAT 分类沿它的 CHANGED-ADDRESS 找到同地址族的第二、第三个辅助节点；公网 socket 同样执行完整 NAT 探测，Candidate 使用实际分类结果，不根据分类结果撤销 Mediate。
 
 初次探测完成后，每 20 秒向 agent 发送一次 Binding Request，响应等待最多 3 秒。连续失败 3 次撤销该映射的端点、QUIC 路由和 Candidate，保留本地通信记录并继续心跳；响应恢复后重新登记。映射变化时先撤销旧映射，再以已有 NAT 类型登记新映射。外部网卡发现通过 `with_socket_factory` 提供接口索引，默认值为 0。接收或 STUN 发送出现 socket 致命错误时停止接收和探测，撤销地址簿记录和协议路由，最后调用 `on_socket_closed`。临时 socket 通过 `Dock::global().ephemeral_socket(addr)` 创建，drop 后异步注销并释放，不启动自动探测和保活，不进入地址簿，也不调用关闭回调。
 
-`QuicEndpoint::connect(server_name)` 将名称传给 `client_growing`，查询全局 NameService 并持续消费 `lookup(server_name, "", None)` 返回的流。每条普通 DNS 记录通过 `ArcAddrBook::matches(peer_ep_addr)` 取得可连接的本地 EndpointAddr，返回 `SmallVec<[EndpointAddr; 4]>`；mDNS 的 `Source::Mdns { nic_ip }` 通过 `mdns_query(nic_ip)` 选取本地实际 socket 地址。地址簿使用 `EndpointAddr::can_connect_to` 筛选类型、地址族、可用性和回环范围；客户端发现模块直接调用 `paths.add_path`，socket 或传输失败由 Path 的发送和退休流程处理。重复 Pathway 复用已有路径。显式端口用于解析，TLS 使用去掉端口的主机名。解析失败或流结束后仍无可用路径时通知连接关闭；服务端不启动 DNS 查询。
+`QuicEndpoint::connect(server_name)` 使用 `NameServices::global()?.resolve(&server_name, None, None)`。
+每个成功后端交付一张完整的 `HashMap<HostId, AddrByIp>`，允许空表。`AddrByIp` 按本地 IP 分组，`None` 表示不限制出口。
+每组 `AddrResult` 的 `addresses` 保留地址顺序和重复项，`expire_at` 表示整组的缓存期限。
+系统解析、组播和手工映射返回的 `expire_at` 均为 `None`，表示调用方不应缓存这组地址。
+系统域名交给 `getaddrinfo`，沿用系统超时和重试。
+DHTTP 域名的数字后缀指定证书序号，普通域名的后缀指定端口。TLS 使用去掉后缀的主机名。
+
+手工指定中转或测试地址时，调用 `NameServices::global()?.insert("localhost", std::iter::once(addr))`。
+映射按完整查询名精确匹配，包括端口或 DHTTP 序号。命中时按给定顺序交付同一批中的所有匹配地址，地址族均不符时交付空表。
+TLS 身份验证仍使用原域名。`services.insert("localhost", std::iter::empty())` 撤销映射，后续查询恢复系统或组播解析。
+
+客户端在首个能创建路径的批次中优先选择主证书，再按序号升序尝试。后续批次仅补充同一主机的路径。
+未指定本地 IP 时通过 `ArcAddrBook::matches` 配对，组播结果通过 `mdns_query(ip)` 选择实际绑定，禁止跨接口回退。
+流结束且没有可用路径时返回 `NoViablePath`。连接终止会释放未完成的解析流。
 
 Endpoint 列表与 NAT 分类独立，outer 就绪即可用于普通通信。握手确认并交付连接后，客户端和服务端调用 `puncher.observe_addr_book(scopes, terminator)`。Puncher 等待打洞模式确定，启用后才订阅全局地址簿，按连接 scopes 过滤候选快照和后续变化。NAT 刷新与候选撤销只更新对应完整 Link 的通告和打洞事务，不自动退休已有路径。临时打洞 socket 不加入地址簿。
 
-网络所有者通过 `tokio::spawn(ArcAddrBook::global().clone().change_then_publish_with_scope(qdns::NameService::get(), scopes))` 启动发布观察任务并持有句柄。任务先发布当前列表，再等待变化；按 scopes 过滤后调用 `qdns::Publish::publish`，空列表也发布以撤销旧记录。每次聚合发布将完整列表并发交给快照内的所有服务，等待全部完成，任一失败返回错误；相邻两次发布串行执行，失败记录日志并继续处理后续变化，慢发布期间的变化合并为最新列表。取消任务即停止观察及待完成的发布。域名与后端配置由 Publish 实现持有，trait 不再接收域名参数；watch 借用不会跨 publish 的 await。所有后端应在创建快照前注册。
+`ArcAddrBook::watch_endpoints()` 返回全量地址快照的 watch 接收端。先用 `borrow_and_update().clone()` 取当前列表，再等待 `changed()`。使用方按需过滤范围，处理前释放借用。
 
-### mDNS 跨仓库约束
+### mDNS
 
-- mDNS 实现在独立的 `../ddns` 仓库（包名 `dyns`），本仓库提供解析接口并消费解析结果。
-- 解析源通过 `Source::Mdns { nic_ip: IpAddr }` 标明本地接收接口 IP，连接侧只从地址簿已登记的实际 socket 中查询；不缓存网卡名称或枚举网卡来配对。
-- mDNS 服务按接口 IP 调用 `mdns_query`，返回实际 socket 地址。本次未修改独立仓库的 mDNS 实现。
-- 后续 Mdns 后端的 `Publish` 为空实现；收到查询时直接读取本地地址簿，不依赖发布快照。Doh、Dht 后端通过 `Publish` 主动发布或撤销端点列表。
+先配置 `RootCerts`，在长期运行的 Tokio 运行时内取得 `let services = NameServices::global()?;`。
+网卡上线调用 `services.mdns().join(ifindex, ip)?`，地址退出调用 `services.mdns().leave(ifindex, ip)?`。
+发送和收集共享 300 ms，正常发送但无人响应时交付空表。
+
+收到 DHTTP 查询后，通过 `ServerRegistry::global().get(Some(name))` 精确查询监听项。
+仅当监听允许内网且入接口有有效的内网 Direct 绑定时，才用该监听项的 `Endpoint` 签发 E 记录。
+地址可见。收到带签名记录时，dmns 先验签并核对证书域名和主机身份，验证失败的记录直接丢弃。
+无签名记录可用于发现，建连时仍执行 TLS 身份验证。
 
 ### 底层接线
 
