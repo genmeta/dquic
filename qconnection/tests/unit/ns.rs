@@ -3,7 +3,7 @@ include!("../../src/ns.rs");
 
 use futures::channel::oneshot;
 
-use crate::QuicEndpoint;
+use crate::ArcQuicEndpoint;
 
 #[tokio::test]
 async fn successful_backends_yield_whole_batches_in_either_order() {
@@ -57,7 +57,7 @@ async fn signed_response_uses_current_listener_scope_and_bound_lan_address() {
     let _mdns = services.mdns();
     assert_eq!(services.resolve("127.0.0.1", None, None).count().await, 1);
     let owner = Endpoint::new(name, base.cert_chain().to_vec(), base.signing_key().clone(), vec![]);
-    let endpoint = QuicEndpoint::from(owner.clone());
+    let endpoint = ArcQuicEndpoint::from(owner.clone());
     let provider = qtls::default_provider();
     let schemes = provider.signature_verification_algorithms.supported_schemes();
     let respond = |host, ip| NameServices::multicast_record(host, ip, &schemes);
@@ -77,7 +77,7 @@ async fn signed_response_uses_current_listener_scope_and_bound_lan_address() {
     endpoint.listen(Scope::External, |_| {}).unwrap();
     assert!(respond(name, lan.ip()).is_none());
     endpoint.listen(Scope::Internal, |_| {}).unwrap();
-    assert!(Arc::ptr_eq(&ServerRegistry::global().get(Some(name)).unwrap().endpoint, &owner));
+    assert!(Arc::ptr_eq(&QuicEndpointRegistry::global().listener(Some(name)).unwrap().endpoint().unwrap(), &owner));
     assert!(respond("missing.dhttp.net", lan.ip()).is_none());
     assert!(respond("printer.local", lan.ip()).is_none());
     assert!(respond(name, local.ip()).is_none());
@@ -92,7 +92,7 @@ async fn signed_response_uses_current_listener_scope_and_bound_lan_address() {
     assert_eq!(e.addresses(), &[EndpointAddr::direct(lan)]);
     let credential = rr.credential.as_ref().unwrap();
     credential.verify(&rr, &qtls::RootCerts::certificates().unwrap(), &provider).unwrap();
-    ServerRegistry::global().remove(name);
+    endpoint.dismiss();
     assert!(respond(name, lan.ip()).is_none());
     services.insert(name, std::iter::empty());
     for addr in [lan, local, wan, wildcard] {

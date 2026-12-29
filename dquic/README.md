@@ -2,8 +2,7 @@
 
 `dquic` is the public entry point for the QUIC connection APIs implemented by
 `qconnection`. It re-exports all public `qconnection` APIs, including
-`QuicEndpoint`, `Connected`, `Accepted`, `ArcConnection`, `Server`, and
-`ServerRegistry`.
+`ArcQuicEndpoint`, `Connected`, `Accepted`, `ArcConnection`, and `QuicEndpointRegistry`.
 
 The crate also exports endpoint identities, stream types and errors, `Role`, transport
 parameters, `Dock`, `UdpSocket`, `ArcAddrBook`, `NameServices`,
@@ -13,27 +12,40 @@ their own namespaces for parameter configuration, network registration,
 resolution, TLS, and lower-level connection wiring.
 
 ```no_run
-use dquic::{Anonymous, Connected, Endpoint, Error, QuicEndpoint};
+use dquic::{Anonymous, ArcQuicEndpoint, Connected, Endpoint, Error};
 use std::sync::Arc;
 
 async fn connect(identity: Arc<Endpoint>, peer: String) -> Result<Connected, Error> {
-    let endpoint: QuicEndpoint = identity.into();
+    let endpoint: ArcQuicEndpoint = identity.into();
     endpoint.connect(peer).await
 }
 
 async fn anonymous_request(peer: String) -> Result<Connected, Error> {
-    let endpoint: QuicEndpoint = Anonymous.into();
+    let endpoint: ArcQuicEndpoint = Anonymous.into();
     endpoint.connect(peer).await
 }
 ```
 
 `Endpoint`, `Option<Endpoint>`, their `Arc` forms, and `Anonymous` convert into
-`QuicEndpoint`. All connections use `QuicEndpoint::connect`; anonymous endpoints
-omit client credentials and still verify the server. Listening requires an identity:
-an anonymous endpoint logs a warning and returns `Ok(())` without registering a listener.
+`ArcQuicEndpoint`. All connections use `ArcQuicEndpoint::connect`; anonymous endpoints
+omit client credentials and still verify the server. Calling `listen` on an anonymous
+endpoint returns an error of kind `std::io::ErrorKind::Unsupported`.
 The `listen` callback receives `Accepted` only after a successful handshake. Handshake
 failures are logged and cleaned up internally; `listen` itself still returns local
 configuration errors.
+
+Named handles share a process-wide registration by case-insensitive DNS name.
+The first registration keeps its credentials even if the caller drops the handle.
+Call `endpoint.dismiss()` to unregister it and stop listening before rotating
+credentials. `ArcQuicEndpoint::anonymous()`, `Anonymous.into()` and both
+`None` conversions share the anonymous registration and its client settings.
+Calling `dismiss()` clears that registration so the next anonymous handle
+starts with defaults.
+Changes to ALPN, key logging, keep-alive and transport parameters apply to
+new connections without calling `listen` again. Existing connections keep
+their negotiated settings. Use `endpoint.set_alpn(protocols)?` to replace
+the protocol list. An invalid protocol leaves both roles unchanged.
+
 Both `ClientParameters::default()` and `ServerParameters::default()` advertise
 a 60-second idle timeout. Outside ESP-IDF, the defaults allow 100 streams per
 direction, 1 MiB connection and stream windows, and 10 active connection IDs.
@@ -91,7 +103,7 @@ for the complete setup.
 ## OCSP, interop testing and TLS key logging
 
 `Endpoint::new` accepts an empty OCSP response. The peer enforces its policy during the handshake.
-`QuicEndpoint::connect` requires the server to staple a valid OCSP response
+`ArcQuicEndpoint::connect` requires the server to staple a valid OCSP response
 when the target hostname ends in `.dhttp.net`. The check ignores case, a final
 dot and the port. Other targets, including `dhttp.net` itself, may omit OCSP.
 Servers require a valid OCSP response whenever a client presents a certificate.
@@ -105,13 +117,13 @@ do not require OCSP.
 TLS key logging is controlled by code and is disabled by default:
 
 ```no_run
-let mut endpoint = dquic::QuicEndpoint::anonymous();
+let endpoint = dquic::ArcQuicEndpoint::anonymous();
 endpoint.set_keylog(true);
 ```
 
-Subsequent connections and listeners write NSS key logs to `SSLKEYLOGFILE`
+New connections in both directions write NSS key logs to `SSLKEYLOGFILE`
 when the variable is set. Call `set_keylog(false)` to disable logging for
-future connections and listeners.
+future connections.
 
 ## Echo examples
 

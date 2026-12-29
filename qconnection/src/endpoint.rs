@@ -1,5 +1,7 @@
 use std::{
+    borrow::Borrow,
     collections::HashMap,
+    io,
     sync::{Arc, OnceLock, RwLock},
     time::Duration,
 };
@@ -23,9 +25,9 @@ use tokio::sync::oneshot;
 
 use crate::{Accepted, ArcLocalCids, ArcReliableFrames, ArcRemoteCids, CidRegistry, Connected, Error, Paths, TlsContext, client_growing};
 
-/// A QUIC endpoint with optional local credentials.
-/// Anonymous endpoints can connect; listening requires an identity.
-pub struct QuicEndpoint {
+pub type AcceptCallback = dyn Fn(Accepted) + Send + Sync;
+
+struct QuicEndpoint {
     identity: Option<Arc<Endpoint>>,
     /// Protocols offered by clients and accepted by servers, in preference order.
     alpn: Vec<Vec<u8>>,
@@ -33,130 +35,158 @@ pub struct QuicEndpoint {
     server_parameters: ServerParameters,
     defer_idle_timeout: Duration,
     keylog: bool,
+    listener: Option<(Scopes, qtls::TlsServer, Arc<AcceptCallback>)>,
 }
 
-impl From<Endpoint> for QuicEndpoint {
+/// A shared QUIC endpoint. The first registration for a DNS name supplies its
+/// credentials until [`Self::dismiss`]. Anonymous callers share one client endpoint.
+#[derive(Clone)]
+pub struct ArcQuicEndpoint(Arc<RwLock<QuicEndpoint>>);
+
+impl From<Endpoint> for ArcQuicEndpoint {
     fn from(identity: Endpoint) -> Self {
-        Self::from(Arc::new(identity))
+        Self::from(Some(identity))
     }
 }
 
-impl From<Option<Endpoint>> for QuicEndpoint {
+impl From<Option<Endpoint>> for ArcQuicEndpoint {
     fn from(identity: Option<Endpoint>) -> Self {
-        Self::from(identity.map(Arc::new))
+        QuicEndpointRegistry::global().get_or_insert(identity)
     }
 }
 
-impl From<Arc<Endpoint>> for QuicEndpoint {
+impl From<Arc<Endpoint>> for ArcQuicEndpoint {
     fn from(identity: Arc<Endpoint>) -> Self {
-        Self::from(identity)
+        Self::from(Some(identity))
     }
 }
 
-impl From<Option<Arc<Endpoint>>> for QuicEndpoint {
+impl From<Option<Arc<Endpoint>>> for ArcQuicEndpoint {
     fn from(identity: Option<Arc<Endpoint>>) -> Self {
-        Self::from(identity)
+        QuicEndpointRegistry::global().get_or_insert(identity)
     }
 }
 
-impl From<Anonymous> for QuicEndpoint {
+impl From<Anonymous> for ArcQuicEndpoint {
     fn from(_: Anonymous) -> Self {
-        Self::from(None)
+        Self::anonymous()
     }
 }
 
-impl QuicEndpoint {
-    pub fn from(identity: impl Into<Option<Arc<Endpoint>>>) -> Self {
-        Self {
-            identity: identity.into(),
+impl ArcQuicEndpoint {
+    fn new(identity: Option<Arc<Endpoint>>) -> Self {
+        Self(Arc::new(RwLock::new(QuicEndpoint {
+            identity,
             alpn: vec![b"h3".to_vec()],
             client_parameters: ClientParameters::default(),
             server_parameters: ServerParameters::default(),
             defer_idle_timeout: Duration::from_secs(60),
             keylog: false,
-        }
+            listener: None,
+        })))
     }
 
+    /// Get or create the shared anonymous client. It cannot listen.
     pub fn anonymous() -> Self {
-        Self::from(None)
+        QuicEndpointRegistry::global().get_or_insert(None::<Arc<Endpoint>>)
     }
 
-    /// The configured local name, or `None` for an anonymous endpoint.
-    pub fn name(&self) -> Option<&str> {
-        self.identity.as_deref().map(Endpoint::name)
+    /// Unregister this endpoint and stop listening. Existing connections keep their settings.
+    /// A stale clone cannot remove a later registration of the same name.
+    pub fn dismiss(self) {
+        let key = self.endpoint().map(|identity| identity.name().to_ascii_lowercase());
+        let listener = {
+            let mut endpoints = QuicEndpointRegistry::global().0.write().unwrap();
+            if !endpoints.get(&key).is_some_and(|current| Arc::ptr_eq(&current.0, &self.0)) {
+                return;
+            }
+            endpoints.remove(&key);
+            self.0.write().unwrap().listener.take()
+        };
+        // Captured values may run application code on drop.
+        drop(listener);
+    }
+
+    /// The registered local name, or `None` for an anonymous endpoint.
+    pub fn name(&self) -> Option<String> {
+        self.0.read().unwrap().identity.as_ref().map(|identity| identity.name().to_owned())
     }
 
     /// Share the configured endpoint without copying its credentials.
     pub fn endpoint(&self) -> Option<Arc<Endpoint>> {
-        self.identity.clone()
+        self.0.read().unwrap().identity.clone()
     }
 
-    /// Sets ALPN protocols in preference order for subsequent connect and listen calls.
-    pub fn set_alpn(&mut self, alpn: Vec<Vec<u8>>) {
-        self.alpn = alpn;
+    /// The current listener's scopes, or `None` when not listening.
+    pub fn scopes(&self) -> Option<Scopes> {
+        self.0.read().unwrap().listener.as_ref().map(|(scopes, _, _)| *scopes)
     }
 
-    /// Sets how long each path sends keep-alive PINGs after payload activity.
-    /// Applies to subsequent connect and listen calls. Defaults to 60 seconds.
-    /// Use `Duration::ZERO` to disable keep-alive without changing the idle timeout.
-    pub fn keep_alive(&mut self, duration: Duration) {
-        self.defer_idle_timeout = duration;
-    }
-
-    /// Enable NSS key logging to SSLKEYLOGFILE for subsequent connect and listen calls.
-    /// Disabled by default; the environment variable alone does not enable logging.
-    pub fn set_keylog(&mut self, enabled: bool) {
-        self.keylog = enabled;
-    }
-
-    pub fn set_parameters(
-        &mut self,
-        role: Role,
-        id: ParameterId,
-        value: impl Into<ParameterValue>,
-    ) -> Result<(), qbase::param::error::Error> {
-        match role {
-            Role::Client => self.client_parameters.set(id, value),
-            Role::Server => self.server_parameters.set(id, value),
+    /// Update protocol preferences for new connections in both directions.
+    pub fn set_alpn(&self, alpn: Vec<Vec<u8>>) -> Result<(), qtls::TlsConfigError> {
+        let mut endpoint = self.0.write().unwrap();
+        if let Some((_, server, _)) = &mut endpoint.listener {
+            server.set_alpn(alpn.clone())?;
+        } else {
+            qtls::validate_alpn(&alpn)?;
         }
-    }
-
-    /// Atomically publish or replace this server name for future connections.
-    /// Anonymous endpoints log a warning and return without listening.
-    /// The callback receives only successfully handshaken connections.
-    pub fn listen(&self, scopes: impl Into<Scopes>, accept_cb: impl Fn(Accepted) + Send + Sync + 'static) -> Result<(), Error> {
-        let Some(identity) = self.identity.as_ref() else {
-            tracing::warn!("anonymous QUIC endpoint cannot listen");
-            return Ok(());
-        };
-        // Validate credentials before initializing the global incoming registry.
-        let tls_server = self.tls_server(identity)?;
-        ServerRegistry::global().insert(
-            identity.name().to_owned(),
-            Server {
-                endpoint: identity.clone(),
-                tls_server,
-                server_parameters: self.server_parameters.clone(),
-                defer_idle_timeout: self.defer_idle_timeout,
-                scopes: scopes.into(),
-                accept_cb: Arc::new(accept_cb),
-            },
-        );
+        endpoint.alpn = alpn;
         Ok(())
     }
 
-    fn tls_server(&self, identity: &Endpoint) -> Result<qtls::TlsServer, Error> {
-        let authority = Self::authority(identity)?;
-        let mut server = qtls::TlsServer::new(qtls::ServerTlsConfig {
-            provider: Arc::new(qtls::default_provider()),
-            alpn: self.alpn.clone(),
-            authority,
-            resumption: qtls::ServerResumptionConfig::Disabled,
-            limits: Default::default(),
-        })
-        .map_err(|error| QuicError::with_default_fty(ErrorKind::Internal, error.to_string()))?;
-        server.set_keylog(self.keylog);
-        Ok(server)
+    /// Sets how long each path sends keep-alive PINGs after payload activity.
+    /// Defaults to 60 seconds. Use `Duration::ZERO` to disable keep-alive for new connections.
+    pub fn keep_alive(&self, duration: Duration) {
+        self.0.write().unwrap().defer_idle_timeout = duration;
+    }
+
+    /// Enable NSS key logging to SSLKEYLOGFILE for new connections in both directions.
+    /// Disabled by default. The environment variable alone does not enable logging.
+    pub fn set_keylog(&self, enabled: bool) {
+        let mut endpoint = self.0.write().unwrap();
+        endpoint.keylog = enabled;
+        if let Some((_, server, _)) = &mut endpoint.listener {
+            server.set_keylog(enabled);
+        }
+    }
+
+    pub fn set_parameters(&self, role: Role, id: ParameterId, value: impl Into<ParameterValue>) -> Result<(), qbase::param::error::Error> {
+        let value = value.into();
+        let mut endpoint = self.0.write().unwrap();
+        match role {
+            Role::Client => endpoint.client_parameters.set(id, value),
+            Role::Server => endpoint.server_parameters.set(id, value),
+        }
+    }
+
+    /// Start or replace the listener. Only successful handshakes reach the callback.
+    /// Anonymous endpoints return [`io::ErrorKind::Unsupported`].
+    pub fn listen(&self, scopes: impl Into<Scopes>, accept_cb: impl Fn(Accepted) + Send + Sync + 'static) -> io::Result<()> {
+        let Some(identity) = self.endpoint() else {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "anonymous QUIC endpoint cannot listen"));
+        };
+        let authority = Self::authority(&identity).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        let key = Some(identity.name().to_ascii_lowercase());
+        let scopes = scopes.into();
+        let previous = {
+            let endpoints = QuicEndpointRegistry::global().0.read().unwrap();
+            if !endpoints.get(&key).is_some_and(|current| Arc::ptr_eq(&current.0, &self.0)) {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "endpoint was dismissed"));
+            }
+            let mut endpoint = self.0.write().unwrap();
+            let mut server = qtls::TlsServer::new(qtls::ServerTlsConfig {
+                provider: Arc::new(qtls::default_provider()),
+                alpn: endpoint.alpn.clone(),
+                authority,
+                resumption: qtls::ServerResumptionConfig::Disabled,
+                limits: Default::default(),
+            })
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+            server.set_keylog(endpoint.keylog);
+            endpoint.listener.replace((scopes, server, Arc::new(accept_cb)))
+        };
+        drop(previous);
+        Ok(())
     }
 
     /// Resolve the peer in the background and pair discovered peers with the current ArcAddrBook endpoints.
@@ -173,15 +203,29 @@ impl QuicEndpoint {
             .to_owned()
             .try_into()
             .map_err(|error| QuicError::with_default_fty(ErrorKind::Internal, format!("invalid server name: {error}")))?;
+        let (identity, alpn, keylog, mut client_params, defer_idle_timeout) = {
+            let endpoint = self.0.read().unwrap();
+            (
+                endpoint.identity.clone(),
+                endpoint.alpn.clone(),
+                endpoint.keylog,
+                endpoint.client_parameters.clone(),
+                endpoint.defer_idle_timeout,
+            )
+        };
         let mut tls_client = qtls::TlsClient::new(qtls::ClientTlsConfig {
             provider: Arc::new(qtls::default_provider()),
-            alpn: self.alpn.clone(),
-            authority: self.identity.as_deref().map(Self::authority).transpose()?,
+            alpn,
+            authority: identity
+                .as_deref()
+                .map(Self::authority)
+                .transpose()
+                .map_err(|error| QuicError::with_default_fty(ErrorKind::Internal, error.to_string()))?,
             resumption: qtls::ClientResumptionConfig::Disabled,
             limits: Default::default(),
         })
         .map_err(|error| QuicError::with_default_fty(ErrorKind::Internal, error.to_string()))?;
-        tls_client.set_keylog(self.keylog);
+        tls_client.set_keylog(keylog);
         if host.trim_end_matches('.').to_ascii_lowercase().ends_with(".dhttp.net") {
             tls_client.ocsp_must_staple();
         }
@@ -193,7 +237,6 @@ impl QuicEndpoint {
         let (inbox, rcvd_pkt) = channel::new();
         let router_registry = QuicRouter::global().registry_on_issuing_scid(inbox, reliable_frames.clone());
         let initial_scid = router_registry.gen_unique_cid();
-        let mut client_params = self.client_parameters.clone();
         client_params
             .set(ParameterId::InitialSourceConnectionId, initial_scid)
             .map_err(|error| QuicError::with_default_fty(ErrorKind::Internal, error.to_string()))?;
@@ -210,7 +253,7 @@ impl QuicEndpoint {
             CidRegistry::new(local_cids, ArcRemoteCids::client(origin_dcid, reliable_frames.clone())),
             reliable_frames,
         );
-        paths.idle_timer().set_local_timeout(client_params.get(ParameterId::MaxIdleTimeout), self.defer_idle_timeout);
+        paths.idle_timer().set_local_timeout(client_params.get(ParameterId::MaxIdleTimeout), defer_idle_timeout);
         let token = ArcTokenRegistry::with_sink(host.to_owned(), Arc::new(NoopTokenRegistry));
         let (deliver, connected) = oneshot::channel();
         let (claim, claimed) = oneshot::channel::<()>();
@@ -249,37 +292,30 @@ impl QuicEndpoint {
         result
     }
 
-    fn authority(identity: &Endpoint) -> Result<qtls::LocalAuthority, Error> {
+    fn authority(identity: &Endpoint) -> Result<qtls::LocalAuthority, qtls::InvalidLocalAuthority> {
         qtls::LocalAuthority::from_signing_key(
             Arc::from(identity.name()),
             identity.cert_chain().to_vec(),
             identity.signing_key().clone(),
             identity.ocsp().to_vec(),
         )
-        .map_err(|error| QuicError::with_default_fty(ErrorKind::Internal, error.to_string()).into())
     }
-}
 
-pub type AcceptCallback = dyn Fn(Accepted) + Send + Sync;
-
-pub struct Server {
-    pub(crate) endpoint: Arc<Endpoint>,
-    pub tls_server: qtls::TlsServer,
-    pub server_parameters: ServerParameters,
-    pub defer_idle_timeout: Duration,
-    pub scopes: Scopes,
-    pub accept_cb: Arc<AcceptCallback>,
-}
-
-impl Server {
-    pub fn spawn_connection_with(
+    pub fn on_connected_with(
         &self,
         version: qtls::QuicVersion,
         hello: qtls::incoming::ClientHello,
         scid: ConnectionId,
         odcid: ConnectionId,
-    ) -> Result<(TlsContext, Arc<ClientParameters>, Arc<ServerParameters>), Error> {
-        let mut server_parameters = self.server_parameters.clone();
+    ) -> Result<Incoming, Error> {
+        let ((scopes, tls_server, accept_cb), mut server_parameters, defer_idle_timeout) = {
+            let endpoint = self.0.read().unwrap();
+            let listener = endpoint
+                .listener
+                .clone()
+                .ok_or_else(|| QuicError::with_default_fty(ErrorKind::ConnectionRefused, "endpoint is no longer listening"))?;
+            (listener, endpoint.server_parameters.clone(), endpoint.defer_idle_timeout)
+        };
         server_parameters
             .set(ParameterId::InitialSourceConnectionId, scid)
             .map_err(|error| QuicError::with_default_fty(ErrorKind::Internal, error.to_string()))?;
@@ -289,17 +325,27 @@ impl Server {
         let server_parameters = Arc::new(server_parameters);
         let mut encoded_server_parameters = BytesMut::new();
         encoded_server_parameters.put_parameters(&server_parameters);
-        let (tls, client_parameters) = TlsContext::server(&self.tls_server, version, encoded_server_parameters.freeze(), hello)?;
-        Ok((tls, client_parameters, server_parameters))
+        let (tls, client_parameters) = TlsContext::server(&tls_server, version, encoded_server_parameters.freeze(), hello)?;
+        Ok(Incoming { tls, client_parameters, server_parameters, defer_idle_timeout, scopes, accept_cb })
     }
 }
 
-/// The process-wide SNI registry. Each lookup returns one immutable server snapshot.
-pub struct ServerRegistry(RwLock<HashMap<String, Arc<Server>>>);
+/// Connection-specific state captured when a listener accepts a ClientHello.
+pub struct Incoming {
+    pub tls: TlsContext,
+    pub client_parameters: Arc<ClientParameters>,
+    pub server_parameters: Arc<ServerParameters>,
+    pub defer_idle_timeout: Duration,
+    pub scopes: Scopes,
+    pub accept_cb: Arc<AcceptCallback>,
+}
 
-impl ServerRegistry {
+/// Process-wide endpoints keyed by lowercase DNS name, with `None` for the anonymous client.
+pub struct QuicEndpointRegistry(RwLock<HashMap<Option<String>, ArcQuicEndpoint>>);
+
+impl QuicEndpointRegistry {
     pub fn global() -> &'static Self {
-        static GLOBAL: OnceLock<ServerRegistry> = OnceLock::new();
+        static GLOBAL: OnceLock<QuicEndpointRegistry> = OnceLock::new();
         GLOBAL.get_or_init(|| {
             QuicRouter::global().on_incoming(|packet, pathway, link| {
                 let odcid = *packet.dcid();
@@ -316,7 +362,7 @@ impl ServerRegistry {
                 };
                 let initial_scid = router_registry.gen_unique_cid();
                 let local_cids = ArcLocalCids::new(Role::Server, odcid, initial_scid, router_registry);
-                let Some(initial_keys) = ServerRegistry::global().initial_keys(odcid) else {
+                let Some(initial_keys) = QuicEndpointRegistry::global().initial_keys(odcid) else {
                     return;
                 };
                 let facts = Arc::new(HandshakeFacts::with_role(Role::Server));
@@ -349,25 +395,35 @@ impl ServerRegistry {
     }
 
     fn initial_keys(&self, odcid: ConnectionId) -> Option<qtls::BidirectionalKeys> {
-        let server = self.0.read().unwrap().values().next()?.clone();
-        server.tls_server.initial_keys(qtls::QuicVersion::V1, odcid.as_ref()).ok()
+        self.0.read().unwrap().values().find_map(|endpoint| {
+            let endpoint = endpoint.0.read().unwrap();
+            let (_, server, _) = endpoint.listener.as_ref()?;
+            server.initial_keys(qtls::QuicVersion::V1, odcid.as_ref()).ok()
+        })
     }
 
-    fn insert(&self, server_name: String, server: Server) -> Option<Arc<Server>> {
-        self.0.write().unwrap().insert(server_name, Arc::new(server))
-    }
-
-    pub fn remove(&self, server_name: &str) -> Option<Arc<Server>> {
-        self.0.write().unwrap().remove(server_name)
-    }
-
-    /// Without a server name, select a listener only if it is the sole entry.
-    pub fn get(&self, server_name: Option<&str>) -> Option<Arc<Server>> {
-        let servers = self.0.read().unwrap();
-        match server_name {
-            Some(name) => servers.get(name).cloned(),
-            None if servers.len() == 1 => servers.values().next().cloned(),
-            None => None,
+    fn get_or_insert(&self, identity: Option<impl Borrow<Endpoint> + Into<Arc<Endpoint>>>) -> ArcQuicEndpoint {
+        let key = identity.as_ref().map(|identity| identity.borrow().name().to_ascii_lowercase());
+        if let Some(endpoint) = self.0.read().unwrap().get(&key) {
+            return endpoint.clone();
         }
+        let mut endpoints = self.0.write().unwrap();
+        endpoints.entry(key).or_insert_with(|| ArcQuicEndpoint::new(identity.map(Into::into))).clone()
+    }
+
+    /// Find a registered endpoint, including the anonymous client for `None`.
+    pub fn get(&self, name: Option<&str>) -> Option<ArcQuicEndpoint> {
+        self.0.read().unwrap().get(&name.map(str::to_ascii_lowercase)).cloned()
+    }
+
+    /// Select by SNI. Without SNI, only a single active listener can be selected.
+    pub fn listener(&self, server_name: Option<&str>) -> Option<ArcQuicEndpoint> {
+        if server_name.is_some() {
+            return self.get(server_name).filter(|endpoint| endpoint.scopes().is_some());
+        }
+        let endpoints = self.0.read().unwrap();
+        let mut listeners = endpoints.values().filter(|endpoint| endpoint.scopes().is_some());
+        let endpoint = listeners.next()?;
+        listeners.next().is_none().then(|| endpoint.clone())
     }
 }

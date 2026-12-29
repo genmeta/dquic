@@ -76,7 +76,7 @@ DQuic 在 [Using QUIC to traverse NATs](https://datatracker.ietf.org/doc/html/dr
 ## 快速开始
 
 `dquic` crate 统一导出 `qconnection` API 及相关类型，可通过
-`dquic::QuicEndpoint` 建连或监听：
+`dquic::ArcQuicEndpoint` 建连或监听：
 
 - [公共接口入口](dquic/README.md)
 - [DQuic 使用文档](https://docs.dhttp.net/zh/docs/protocol/dquic)
@@ -103,7 +103,7 @@ let services = NameServices::global()?;
 ### 作为客户端
 
 ```rust,no_run
-let endpoint = QuicEndpoint::anonymous();
+let endpoint = ArcQuicEndpoint::anonymous();
 let (_, _, connection) = endpoint.connect("localhost:4433".into()).await?;
 let (_, (mut reader, mut writer)) = connection
     .open_bi_stream()
@@ -133,7 +133,7 @@ let endpoint = Endpoint::new(
     include_bytes!("keychain/server.ocsp").to_vec(),
 );
 
-let endpoint: QuicEndpoint = endpoint.into();
+let endpoint: ArcQuicEndpoint = endpoint.into();
 endpoint.listen(Loopback, |(_, _, connection)| {
     tokio::spawn(async move {
         let (_, (mut reader, mut writer)) = connection.accept_bi_stream().await?;
@@ -149,6 +149,7 @@ endpoint.listen(Loopback, |(_, _, connection)| {
 })?;
 println!("Listening on localhost:4433 (Ctrl-C to stop)");
 tokio::signal::ctrl_c().await?;
+endpoint.dismiss();
 ```
 
 ## 参与贡献

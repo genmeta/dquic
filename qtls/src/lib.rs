@@ -25,7 +25,7 @@ mod resumption;
 mod root;
 
 pub use authority::{LocalAuthority, RemoteAuthority, SignError};
-pub use config::{ClientStart, ClientTlsConfig, ServerTlsConfig, TlsClient, TlsLimits, TlsServer};
+pub use config::{ClientStart, ClientTlsConfig, ServerTlsConfig, TlsClient, TlsLimits, TlsServer, validate_alpn};
 pub use epoch::Epoch;
 pub use error::{
     CertificateError, CryptoError, ExporterError, HandshakeNotComplete, InvalidLocalAuthority, PeerTlsError, StoreError, TlsAlert,

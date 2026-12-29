@@ -7,7 +7,7 @@ use std::time::Duration;
 use clap::Parser;
 use ddns::EndpointAddr;
 use qbase::endpoint::Endpoint;
-use qconnection::{NameServices, QuicEndpoint};
+use qconnection::{ArcQuicEndpoint, NameServices};
 use tls_backend::pki_types::pem::PemObject;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -37,7 +37,7 @@ async fn main() -> Result<(), Error> {
         qtls::load_private_key(qtls::PrivateKeyDer::from_pem_slice(include_bytes!("../tests/keychain/localhost/client.key"))?)?,
         include_bytes!("../tests/keychain/localhost/client.ocsp").to_vec(),
     );
-    let endpoint = QuicEndpoint::from(identity);
+    let endpoint = ArcQuicEndpoint::from(identity);
 
     let EndpointAddr::Mediate { agent, .. } = options.server else {
         return Err("--server must be the relay endpoint printed by traversal-server".into());

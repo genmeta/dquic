@@ -1,6 +1,6 @@
 mod common;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use bytes::BytesMut;
 use qbase::{
@@ -11,7 +11,7 @@ use qbase::{
     param::{ClientParameters, ParameterId, WriteParameters},
     role::Role,
 };
-use qconnection::{Interceptor, Scope, ServerRegistry};
+use qconnection::{Interceptor, QuicEndpointRegistry, Scope};
 use qtls::{ClientStart, QuicVersion, TlsEvent};
 
 #[tokio::test]
@@ -26,7 +26,7 @@ async fn interceptor_returns_the_client_hello_error_only_once() {
 async fn interceptor_upgrades_a_fragmented_client_hello_into_server_tls() {
     let (client_parameters, _) = common::parameters();
     let client = common::anonymous_client();
-    let mut endpoint = common::quic_endpoint();
+    let endpoint = common::quic_endpoint();
     endpoint.listen(Scope::Loopback | Scope::Internal, |_| {}).unwrap();
     let mut encoded_client_parameters = BytesMut::new();
     encoded_client_parameters.put_parameters(&client_parameters);
@@ -56,29 +56,37 @@ async fn interceptor_upgrades_a_fragmented_client_hello_into_server_tls() {
         client_parameters.get::<ConnectionId>(ParameterId::InitialSourceConnectionId)
     );
 
-    let server = ServerRegistry::global().get(hello.server_name()).unwrap();
-    assert!(Pathway::new("1.1.1.1:4433".parse().unwrap(), "127.0.0.1:4433".parse().unwrap(),).belongs_to(server.scopes));
+    let server = QuicEndpointRegistry::global().listener(hello.server_name()).unwrap();
     let scid = ConnectionId::from_slice(b"server00");
     let odcid = ConnectionId::from_slice(b"original");
-    let (tls, intercepted_parameters, connection_parameters) = server.spawn_connection_with(QuicVersion::V1, hello, scid, odcid).unwrap();
+    let start = || server.on_connected_with(QuicVersion::V1, hello.clone(), scid, odcid).unwrap();
+    let first = start();
+    assert!(Pathway::new("1.1.1.1:4433".parse().unwrap(), "127.0.0.1:4433".parse().unwrap(),).belongs_to(first.scopes));
     assert_eq!(
-        intercepted_parameters.get::<ConnectionId>(ParameterId::InitialSourceConnectionId),
+        first.client_parameters.get::<ConnectionId>(ParameterId::InitialSourceConnectionId),
         client_parameters.get::<ConnectionId>(ParameterId::InitialSourceConnectionId)
     );
-    assert_eq!(connection_parameters.get::<ConnectionId>(ParameterId::InitialSourceConnectionId), scid);
-    assert_eq!(connection_parameters.get::<ConnectionId>(ParameterId::OriginalDestinationConnectionId), odcid);
-    assert!(matches!(tls.read_keys().await.unwrap(), qtls::InstalledKeys::Handshake(_)));
+    assert_eq!(first.server_parameters.get::<ConnectionId>(ParameterId::InitialSourceConnectionId), scid);
+    assert_eq!(first.server_parameters.get::<ConnectionId>(ParameterId::OriginalDestinationConnectionId), odcid);
+    assert!(matches!(first.tls.read_keys().await.unwrap(), qtls::InstalledKeys::Handshake(_)));
 
-    let initial_max_data = server.server_parameters.get::<qbase::varint::VarInt>(ParameterId::InitialMaxData);
+    let initial_max_data = first.server_parameters.get::<qbase::varint::VarInt>(ParameterId::InitialMaxData);
     endpoint.set_parameters(Role::Server, ParameterId::InitialMaxData, 123_456u32).unwrap();
-    assert_eq!(server.server_parameters.get::<qbase::varint::VarInt>(ParameterId::InitialMaxData), initial_max_data);
-    endpoint.listen(Scope::External, |_| {}).unwrap();
-    let updated = ServerRegistry::global().get(Some("localhost")).unwrap();
-    assert!(!Arc::ptr_eq(&server, &updated));
+    endpoint.keep_alive(Duration::ZERO);
+    let updated = start();
+    assert_eq!(first.server_parameters.get::<qbase::varint::VarInt>(ParameterId::InitialMaxData), initial_max_data);
+    assert_eq!(first.defer_idle_timeout, Duration::from_secs(60));
+    assert_eq!(updated.defer_idle_timeout, Duration::ZERO);
     assert_eq!(
         updated.server_parameters.get::<qbase::varint::VarInt>(ParameterId::InitialMaxData),
         qbase::varint::VarInt::from(123_456u32)
     );
-    assert!(Pathway::new("127.0.0.1:4433".parse().unwrap(), "1.1.1.1:4433".parse().unwrap(),).belongs_to(updated.scopes));
-    assert!(ServerRegistry::global().remove("localhost").is_some());
+    assert!(Arc::ptr_eq(&first.accept_cb, &updated.accept_cb));
+
+    endpoint.listen(Scope::External, |_| {}).unwrap();
+    let replaced = start();
+    assert!(!Arc::ptr_eq(&first.accept_cb, &replaced.accept_cb));
+    assert!(Pathway::new("127.0.0.1:4433".parse().unwrap(), "1.1.1.1:4433".parse().unwrap(),).belongs_to(replaced.scopes));
+    endpoint.dismiss();
+    assert!(server.on_connected_with(QuicVersion::V1, hello, scid, odcid).is_err());
 }

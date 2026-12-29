@@ -12,8 +12,8 @@ use std::{
 
 use clap::Parser;
 use dquic::{
-    ArcAddrBook, ArcConnection, CertificateDer, Dock, Endpoint, ParameterId, PrivateKeyDer, QuicEndpoint, Role, RootCerts, Scopes,
-    ServerRegistry, load_private_key, qtls::PemObject,
+    ArcAddrBook, ArcConnection, ArcQuicEndpoint, CertificateDer, Dock, Endpoint, ParameterId, PrivateKeyDer, Role, RootCerts, Scopes,
+    load_private_key, qtls::PemObject,
 };
 use http09::Request;
 use tokio::{fs, task::JoinSet};
@@ -34,7 +34,7 @@ struct Options {
     downloads: PathBuf,
     #[arg(long, value_delimiter = ',', default_value = "server,server4,server6,server46")]
     name: Vec<String>,
-    /// Enable QuicEndpoint key logging to SSLKEYLOGFILE.
+    /// Enable ArcQuicEndpoint key logging to SSLKEYLOGFILE.
     #[arg(long)]
     keylog: bool,
 }
@@ -94,13 +94,13 @@ async fn run(options: Options, testcase: &str) -> Result<(), Error> {
     result
 }
 
-fn configure(endpoint: &mut QuicEndpoint, role: Role, keylog: bool, testcase: &str) -> Result<(), Error> {
+fn configure(endpoint: &ArcQuicEndpoint, role: Role, keylog: bool, testcase: &str) -> Result<(), Error> {
     let alpn = if testcase == "http3" {
         h3x::ALPN
     } else {
         http09::ALPN
     };
-    endpoint.set_alpn(vec![alpn.to_vec()]);
+    endpoint.set_alpn(vec![alpn.to_vec()])?;
     endpoint.set_keylog(keylog);
     for (id, value) in [
         (ParameterId::InitialMaxData, 1024 * 1024_u32),
@@ -122,10 +122,11 @@ async fn run_server(options: &Options, testcase: &str) -> Result<(), Error> {
     let certificates = CertificateDer::pem_slice_iter(&certificates).collect::<Result<Vec<_>, _>>()?;
     let key = load_private_key(PrivateKeyDer::from_pem_slice(&fs::read(options.certs.join("priv.key")).await?)?)?;
     let root = Arc::new(fs::canonicalize(&options.www).await?);
+    let mut endpoints = Vec::new();
     for name in &options.name {
         let identity = Endpoint::new(name, certificates.clone(), key.clone(), Vec::new());
-        let mut endpoint: QuicEndpoint = identity.into();
-        configure(&mut endpoint, Role::Server, options.keylog, testcase)?;
+        let endpoint: ArcQuicEndpoint = identity.into();
+        configure(&endpoint, Role::Server, options.keylog, testcase)?;
         let root = root.clone();
         let http3 = testcase == "http3";
         endpoint.listen(Scopes::ALL, move |(_, _, connection)| {
@@ -135,6 +136,7 @@ async fn run_server(options: &Options, testcase: &str) -> Result<(), Error> {
                 tokio::spawn(serve_connection(connection, root.clone()));
             }
         })?;
+        endpoints.push(endpoint);
     }
     let protocol = if testcase == "http3" {
         "HTTP/3"
@@ -143,8 +145,8 @@ async fn run_server(options: &Options, testcase: &str) -> Result<(), Error> {
     };
     eprintln!("Serving {protocol} from {}", root.display());
     tokio::signal::ctrl_c().await?;
-    for name in &options.name {
-        ServerRegistry::global().remove(name);
+    for endpoint in endpoints {
+        endpoint.dismiss();
     }
     Ok(())
 }
@@ -174,8 +176,8 @@ async fn run_client(options: &Options, testcase: &str) -> Result<(), Error> {
         }
     }
     fs::create_dir_all(&options.downloads).await?;
-    let mut endpoint = QuicEndpoint::anonymous();
-    configure(&mut endpoint, Role::Client, options.keylog, testcase)?;
+    let endpoint = ArcQuicEndpoint::anonymous();
+    configure(&endpoint, Role::Client, options.keylog, testcase)?;
     if testcase == "multiconnect" {
         for request in requests {
             download_files(&endpoint, vec![request], &options.downloads, testcase).await?;
@@ -192,7 +194,7 @@ async fn run_client(options: &Options, testcase: &str) -> Result<(), Error> {
     Ok(())
 }
 
-async fn download_files(endpoint: &QuicEndpoint, requests: Vec<Request>, directory: &Path, testcase: &str) -> Result<(), Error> {
+async fn download_files(endpoint: &ArcQuicEndpoint, requests: Vec<Request>, directory: &Path, testcase: &str) -> Result<(), Error> {
     let (_, _, connection) = endpoint.connect(requests[0].authority.clone()).await?;
     let http3 = if testcase == "http3" {
         Some(http3::connection(connection.clone(), h3x::Role::Client)?)

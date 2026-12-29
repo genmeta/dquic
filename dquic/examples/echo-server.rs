@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use dquic::{
-    ArcConnection, CertificateDer, Dock, Endpoint, PrivateKeyDer, QuicEndpoint, RootCerts, Scope::Loopback, UdpSocket, load_private_key,
+    ArcConnection, ArcQuicEndpoint, CertificateDer, Dock, Endpoint, PrivateKeyDer, RootCerts, Scope::Loopback, UdpSocket, load_private_key,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -32,7 +32,7 @@ async fn main() -> Result<(), Error> {
     Dock::global().with_socket_factory(Arc::new(move |addr| UdpSocket::bind(addr, ifindex)));
     let _socket = Dock::global().use_socket("127.0.0.1:4433".parse()?)?;
 
-    let endpoint: QuicEndpoint = endpoint.into();
+    let endpoint: ArcQuicEndpoint = endpoint.into();
     endpoint.listen(Loopback, |(_, _, connection)| {
         tokio::spawn(async move {
             if let Err(error) = echo(connection).await {
@@ -42,6 +42,7 @@ async fn main() -> Result<(), Error> {
     })?;
     println!("Listening on localhost:4433 (Ctrl-C to stop)");
     tokio::signal::ctrl_c().await?;
+    endpoint.dismiss();
     Ok(())
 }
 

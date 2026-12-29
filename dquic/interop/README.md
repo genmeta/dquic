@@ -9,7 +9,7 @@ aioquic-client to dquic-server handshake fix.
 
 ## OCSP and key logging
 
-`QuicEndpoint::connect` requires server OCSP only for targets ending in
+`ArcQuicEndpoint::connect` requires server OCSP only for targets ending in
 `.dhttp.net`. The Runner names `server`, `server4`, `server6` and `server46`
 can omit server OCSP. The interop client connects anonymously. Clients that
 present a certificate must staple OCSP. Certificate names, chains, signatures
@@ -22,9 +22,9 @@ all other validation rules remain enabled. Consumers need no local Cargo patch.
 Use the runtime API to enable TLS key logging.
 
 ```rust,no_run
-let mut endpoint = dquic::QuicEndpoint::anonymous();
+let endpoint = dquic::ArcQuicEndpoint::anonymous();
 endpoint.set_keylog(true);
-// Subsequent connect/listen calls write NSS secrets to SSLKEYLOGFILE, if set.
+// New connections in both directions write NSS secrets to SSLKEYLOGFILE, if set.
 endpoint.set_keylog(false);
 ```
 

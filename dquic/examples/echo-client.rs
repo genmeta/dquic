@@ -3,7 +3,7 @@
 //! Omit it to let the OS choose the outgoing interface.
 use std::{error::Error, sync::Arc};
 
-use dquic::{CertificateDer, Dock, QuicEndpoint, RootCerts, UdpSocket};
+use dquic::{ArcQuicEndpoint, CertificateDer, Dock, RootCerts, UdpSocket};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[tokio::main(flavor = "current_thread")]
@@ -22,7 +22,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     Dock::global().with_socket_factory(Arc::new(move |addr| UdpSocket::bind(addr, ifindex)));
     let _socket = Dock::global().use_socket("127.0.0.1:0".parse()?)?;
 
-    let endpoint = QuicEndpoint::anonymous();
+    let endpoint = ArcQuicEndpoint::anonymous();
     let (_, _, connection) = endpoint.connect("localhost:4433".into()).await?;
     let (_, (mut reader, mut writer)) = connection.open_bi_stream().await?.ok_or("stream IDs exhausted")?;
 
