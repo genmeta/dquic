@@ -104,23 +104,18 @@ impl<T> ReceivingValue<T> {
         F: FnOnce() -> Fut,
         Fut: Future<Output = T>,
     {
-        struct Producer<T>(Arc<Mutex<ReceivingInner<T>>>);
-        impl<T> Drop for Producer<T> {
-            fn drop(&mut self) {
-                let mut state = self.0.lock().unwrap();
-                if matches!(*state, ReceivingInner::Pending | ReceivingInner::Waiting(_)) {
-                    state.cancel();
-                }
+        let producer = std::mem::DropGuard::new(self.0.clone(), |inner| {
+            let mut state = inner.lock().unwrap();
+            if matches!(*state, ReceivingInner::Pending | ReceivingInner::Waiting(_)) {
+                state.cancel();
             }
-        }
-
-        let producer = Producer(self.0.clone());
+        });
         async move {
-            if !matches!(*producer.0.lock().unwrap(), ReceivingInner::Pending | ReceivingInner::Waiting(_)) {
+            if !matches!(*producer.lock().unwrap(), ReceivingInner::Pending | ReceivingInner::Waiting(_)) {
                 return false;
             }
             let value = receiving().await;
-            producer.0.lock().unwrap().obtain(value)
+            producer.lock().unwrap().obtain(value)
         }
     }
 

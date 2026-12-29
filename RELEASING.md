@@ -7,12 +7,13 @@ GitHub Release. Do not publish this workspace from a local machine.
 
 ## Versions for v0.13.0
 
-Use the workspace tag `v0.13.0` to publish the 12 crates below in order.
-CI skips `qmacro 0.7.0` and `dbasis 1.0.0`, which are already on crates.io.
+Use the workspace tag `v0.13.0` to publish the 13 crates below in order.
+CI skips `qmacro 0.7.0`, which is already on crates.io.
 
 | Crate | Previous published version | Prepared version |
 | --- | --- | --- |
 | qtls | 0.4.0 | 0.5.0 |
+| dbasis | 1.0.0 | 1.1.0 |
 | qbase | 0.11.0 | 0.12.0 |
 | qdatagram | 0.11.0 | 0.12.0 |
 | qevent | 0.11.0 | 0.12.0 |
@@ -68,7 +69,7 @@ Report the matrix result separately from the per-connection counts.
 
 ## CI authentication
 
-All 12 crates in this release already exist on crates.io. Confirm Trusted
+All 13 crates in this release already exist on crates.io. Confirm Trusted
 Publishing is configured for each using repository `genmeta/dquic` and workflow
 `publish-crates.yml`.
 New versions use OIDC through
