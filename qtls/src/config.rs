@@ -78,6 +78,7 @@ pub struct TlsClient {
     ocsp_must_staple: bool,
 }
 
+#[derive(Clone)]
 pub struct TlsServer {
     provider: Arc<rustls::crypto::CryptoProvider>,
     roots: RootCertsSnapshot,
@@ -180,6 +181,13 @@ impl TlsClient {
 }
 
 impl TlsServer {
+    /// Replace the protocol preferences for subsequent handshakes.
+    pub fn set_alpn(&mut self, alpn: Vec<Vec<u8>>) -> Result<(), TlsConfigError> {
+        validate_alpn(&alpn)?;
+        self.alpn = alpn.into();
+        Ok(())
+    }
+
     pub fn new(config: ServerTlsConfig) -> Result<Self, TlsConfigError> {
         validate_config(&config.provider, &config.alpn, config.limits)?;
         #[cfg(not(any(feature = "ring", feature = "aws-lc-rs")))]
@@ -240,6 +248,14 @@ impl TlsServer {
     }
 }
 
+/// Validate the protocol identifiers before publishing a new configuration.
+pub fn validate_alpn(alpn: &[Vec<u8>]) -> Result<(), TlsConfigError> {
+    if alpn.iter().any(|protocol| protocol.is_empty() || protocol.len() > u8::MAX as usize) {
+        return Err(TlsConfigError::Invalid("each ALPN protocol must contain 1..=255 bytes".into()));
+    }
+    Ok(())
+}
+
 fn validate_config(provider: &rustls::crypto::CryptoProvider, alpn: &[Vec<u8>], limits: TlsLimits) -> Result<(), TlsConfigError> {
     if quic_suite(provider).is_none() {
         return Err(TlsConfigError::MissingQuicSuite);
@@ -250,9 +266,7 @@ fn validate_config(provider: &rustls::crypto::CryptoProvider, alpn: &[Vec<u8>], 
     if provider.signature_verification_algorithms.supported_schemes().is_empty() {
         return Err(TlsConfigError::Invalid("the crypto provider has no signature verification algorithm".into()));
     }
-    if alpn.iter().any(|protocol| protocol.is_empty() || protocol.len() > u8::MAX as usize) {
-        return Err(TlsConfigError::Invalid("each ALPN protocol must contain 1..=255 bytes".into()));
-    }
+    validate_alpn(alpn)?;
     if limits.max_handshake_bytes == 0
         || limits.max_flight_bytes == 0
         || limits.max_certificate_chain_bytes == 0

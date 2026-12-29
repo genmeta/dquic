@@ -10,8 +10,9 @@ use std::{
 
 use ddns::EndpointAddr;
 use qbase::{cid::ConnectionId, endpoint::Anonymous, role::Role};
-use qconnection::{NameServices, QuicEndpoint, Scope, ServerRegistry};
+use qconnection::{ArcQuicEndpoint, NameServices, Scope};
 use qprotocol::{ArcAddrBook, Dock, EphemeralSocket, UdpSocket};
+use qtls::{CertificateDer, PemObject, PrivateKeyDer};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     time::timeout,
@@ -69,11 +70,9 @@ async fn connect_uses_mock_addresses_and_the_global_address_book() {
 }
 
 async fn missing_ocsp_depends_on_connect_target() {
-    use qtls::{CertificateDer, PemObject, PrivateKeyDer};
-
     let server_socket = Registration::new(false);
     let _local = Registration::new(true);
-    let client = QuicEndpoint::anonymous();
+    let client = ArcQuicEndpoint::anonymous();
     for target in ["localhost:65536", "[::1]:65536", "[::1]:bad"] {
         let error = client.connect(target.into()).await.err().expect(target);
         assert_eq!(error.kind(), qbase::error::ErrorKind::Internal, "{target}");
@@ -94,7 +93,8 @@ async fn missing_ocsp_depends_on_connect_target() {
     ] {
         let sni = name.trim_end_matches('.');
         let identity = qbase::endpoint::Endpoint::new(sni, vec![cert.clone()], key.clone(), Vec::new());
-        QuicEndpoint::from(identity).listen(Scope::Loopback, |_| {}).unwrap();
+        let server = ArcQuicEndpoint::from(identity);
+        server.listen(Scope::Loopback, |_| {}).unwrap();
         let hostname = if required {
             format!("{name}:65536")
         } else {
@@ -102,7 +102,7 @@ async fn missing_ocsp_depends_on_connect_target() {
         };
         let _mapping = lookup(&hostname, server_socket.0.address().into());
         let result = timeout(Duration::from_secs(5), client.connect(hostname)).await.unwrap();
-        ServerRegistry::global().remove(sni);
+        server.dismiss();
         if required {
             let alert = tls_backend::AlertDescription::BadCertificateStatusResponse;
             assert_eq!(result.err().expect(name).kind(), qbase::error::ErrorKind::Crypto(alert.into()), "{name}");
@@ -116,8 +116,8 @@ async fn missing_ocsp_depends_on_connect_target() {
 async fn connect_case(anonymous: bool, alpn: &[u8]) {
     let server_socket = Registration::new(false);
     let _client_socket = Registration::new(true);
-    let mut server = common::quic_endpoint();
-    server.set_alpn(vec![alpn.to_vec()]);
+    let server = common::quic_endpoint();
+    server.set_alpn(vec![alpn.to_vec()]).unwrap();
     let (accepted, mut incoming) = tokio::sync::mpsc::unbounded_channel();
     server
         .listen(Scope::Loopback, move |result| {
@@ -127,7 +127,15 @@ async fn connect_case(anonymous: bool, alpn: &[u8]) {
     let server_name = format!("localhost:{}", server_socket.0.address().port());
     let _mapping = lookup(&server_name, server_socket.0.address().into());
     let ((_, _, client_conn), (_, _, server_conn)) = timeout(Duration::from_secs(5), async {
-        let connected = connect(anonymous, server_name, alpn).await.unwrap();
+        let connected = if anonymous {
+            ArcQuicEndpoint::anonymous().set_alpn(vec![alpn.to_vec()]).unwrap();
+            let client: ArcQuicEndpoint = Anonymous.into();
+            let connected = client.connect(server_name).await.unwrap();
+            client.dismiss();
+            connected
+        } else {
+            connect(false, server_name, alpn).await.unwrap()
+        };
         let accepted = incoming.recv().await.unwrap();
         assert_eq!(connected.0.is_none(), anonymous);
         assert_eq!(accepted.0.is_none(), anonymous);
@@ -161,7 +169,7 @@ async fn connect_case(anonymous: bool, alpn: &[u8]) {
 
     client_conn.close(0u32.into(), "test complete");
     server_conn.close(0u32.into(), "test complete");
-    ServerRegistry::global().remove("localhost");
+    server.dismiss();
 }
 
 async fn wait_until(mut condition: impl FnMut() -> bool) {
@@ -175,7 +183,7 @@ async fn wait_until(mut condition: impl FnMut() -> bool) {
 }
 
 async fn connect(anonymous: bool, server_name: String, alpn: &[u8]) -> Result<qconnection::Connected, qconnection::Error> {
-    let mut endpoint: QuicEndpoint = if anonymous {
+    let endpoint: ArcQuicEndpoint = if anonymous {
         Anonymous.into()
     } else {
         common::quic_endpoint()
@@ -183,7 +191,7 @@ async fn connect(anonymous: bool, server_name: String, alpn: &[u8]) -> Result<qc
     for (id, value) in qbase::param::ClientParameters::default().iter() {
         endpoint.set_parameters(Role::Client, *id, value.clone()).unwrap();
     }
-    endpoint.set_alpn(vec![alpn.to_vec()]);
+    endpoint.set_alpn(vec![alpn.to_vec()]).unwrap();
     endpoint.connect(server_name).await
 }
 
@@ -290,7 +298,7 @@ async fn cancel_queued_connection() {
     wait_until(|| ready.0.load(Ordering::SeqCst)).await;
     drop(connecting);
     assert!(timeout(Duration::from_secs(5), connection.accept_uni_stream()).await.unwrap().is_err());
-    ServerRegistry::global().remove("localhost");
+    server.dismiss();
 }
 
 async fn reject_wrong_server_identity() {
@@ -303,7 +311,7 @@ async fn reject_wrong_server_identity() {
         identity.signing_key().clone(),
         identity.ocsp().to_vec(),
     );
-    let mut server = QuicEndpoint::from(wrong);
+    let server = ArcQuicEndpoint::from(wrong);
     for (id, value) in qbase::param::ServerParameters::default().iter() {
         server.set_parameters(Role::Server, *id, value.clone()).unwrap();
     }
@@ -317,7 +325,7 @@ async fn reject_wrong_server_identity() {
     let _mapping = lookup("wrong.test", server_socket.0.address().into());
     assert!(timeout(Duration::from_secs(5), connect(true, "wrong.test".into(), b"h3")).await.unwrap().is_err());
     assert!(!accepted.load(Ordering::SeqCst), "wrong-name handshake must not be accepted");
-    ServerRegistry::global().remove("wrong.test");
+    server.dismiss();
 }
 
 async fn reject_invalid_client_ocsp(ocsp: &[u8]) {
@@ -330,10 +338,10 @@ async fn reject_invalid_client_ocsp(ocsp: &[u8]) {
             let _ = send_accepted.send(result);
         })
         .unwrap();
-    let identity = common::identity();
-    let invalid =
-        qbase::endpoint::Endpoint::new("localhost", identity.cert_chain().to_vec(), identity.signing_key().clone(), ocsp.to_vec());
-    let mut client = QuicEndpoint::from(invalid);
+    let cert = CertificateDer::from_pem_slice(include_bytes!("keychain/localhost/client.cert")).unwrap();
+    let key = qtls::load_private_key(PrivateKeyDer::from_pem_slice(include_bytes!("keychain/localhost/client.key")).unwrap()).unwrap();
+    let invalid = qbase::endpoint::Endpoint::new("client", vec![cert], key, ocsp.to_vec());
+    let client = ArcQuicEndpoint::from(invalid);
     for (id, value) in qbase::param::ClientParameters::default().iter() {
         client.set_parameters(Role::Client, *id, value.clone()).unwrap();
     }
@@ -351,5 +359,6 @@ async fn reject_invalid_client_ocsp(ocsp: &[u8]) {
         matches!(accepted.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty)),
         "invalid credentials must not invoke the accept callback"
     );
-    ServerRegistry::global().remove("localhost");
+    client.dismiss();
+    server.dismiss();
 }

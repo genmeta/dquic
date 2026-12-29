@@ -1,16 +1,17 @@
+mod common;
+
 use bytes::BytesMut;
 use qbase::{
     cid::ConnectionId,
     net::route::Link,
     packet::{DataHeader, DataPacket, LongHeaderBuilder, Packet, long},
 };
-use qconnection::ServerRegistry;
 use qtransport::router::QuicRouter;
 
 #[tokio::test]
 async fn initial_without_a_listening_server_leaves_no_odcid_route() {
-    // A separate test process keeps the global server registry empty.
-    ServerRegistry::global();
+    // A registered client must not create a route for incoming Initial packets.
+    let endpoint = common::quic_endpoint();
     let router = QuicRouter::global();
     let odcid = ConnectionId::from_slice(b"original");
     let scid = ConnectionId::from_slice(b"client00");
@@ -25,4 +26,5 @@ async fn initial_without_a_listening_server_leaves_no_odcid_route() {
 
     router.deliver(packet(), link.into(), link, 0);
     assert!(router.find_entry(&packet(), &link).is_none());
+    endpoint.dismiss();
 }

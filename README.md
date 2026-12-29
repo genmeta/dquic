@@ -112,7 +112,7 @@ And interconnection does not mean unfettered access: DQuic enforces name-centere
 ## Quick Start
 
 The `dquic` crate re-exports the `qconnection` API and related types. Start with
-`dquic::QuicEndpoint` to connect or listen:
+`dquic::ArcQuicEndpoint` to connect or listen:
 
 - [Public crate API](dquic/README.md)
 - [DQuic Protocol Documentation](https://docs.dhttp.net/en/docs/protocol/dquic)
@@ -144,7 +144,7 @@ and `services.mdns().leave(ifindex, ip)?` when its address is removed.
 ### As a Client
 
 ```rust,no_run
-let endpoint = QuicEndpoint::anonymous();
+let endpoint = ArcQuicEndpoint::anonymous();
 let (_, _, connection) = endpoint.connect("localhost:4433".into()).await?;
 let (_, (mut reader, mut writer)) = connection
     .open_bi_stream()
@@ -174,7 +174,7 @@ let endpoint = Endpoint::new(
     include_bytes!("keychain/server.ocsp").to_vec(),
 );
 
-let endpoint: QuicEndpoint = endpoint.into();
+let endpoint: ArcQuicEndpoint = endpoint.into();
 endpoint.listen(Loopback, |(_, _, connection)| {
     tokio::spawn(async move {
         let (_, (mut reader, mut writer)) = connection.accept_bi_stream().await?;
@@ -190,6 +190,7 @@ endpoint.listen(Loopback, |(_, _, connection)| {
 })?;
 println!("Listening on localhost:4433 (Ctrl-C to stop)");
 tokio::signal::ctrl_c().await?;
+endpoint.dismiss();
 ```
 
 ## Contributing

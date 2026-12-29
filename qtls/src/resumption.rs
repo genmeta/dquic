@@ -230,6 +230,7 @@ pub enum ClientResumptionConfig {
     Enabled { namespace: Arc<str>, store: Arc<dyn ResumptionStore>, seal_keys: Arc<SessionSealKeyRing> },
 }
 
+#[derive(Clone)]
 pub enum ServerResumptionConfig {
     Disabled,
     Stateful { namespace: Arc<str>, store: Arc<dyn ResumptionStore>, seal_keys: Arc<SessionSealKeyRing> },

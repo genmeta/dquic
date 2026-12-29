@@ -6,7 +6,7 @@ static QUIC_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(()
 mod endpoint {
     include!("main.rs");
 
-    pub(super) async fn download(endpoint: &QuicEndpoint, authority: String, directory: &Path) -> Result<(), Error> {
+    pub(super) async fn download(endpoint: &ArcQuicEndpoint, authority: String, directory: &Path) -> Result<(), Error> {
         download_files(endpoint, vec![Request::parse(&format!("https://{authority}/late.bin"))?], directory, "transfer").await
     }
 
@@ -44,8 +44,8 @@ mod endpoint {
                 key.clone(),
                 Vec::new(),
             );
-            let mut server: QuicEndpoint = identity.into();
-            configure(&mut server, Role::Server, false, testcase).unwrap();
+            let server: ArcQuicEndpoint = identity.into();
+            configure(&server, Role::Server, false, testcase).unwrap();
             if testcase == "http3" {
                 server.set_parameters(Role::Server, ParameterId::InitialMaxStreamDataBidiRemote, 64_u32).unwrap();
             }
@@ -55,8 +55,8 @@ mod endpoint {
                     accepted.send(connection).unwrap();
                 })
                 .unwrap();
-            let mut client = QuicEndpoint::anonymous();
-            configure(&mut client, Role::Client, false, testcase).unwrap();
+            let client = ArcQuicEndpoint::anonymous();
+            configure(&client, Role::Client, false, testcase).unwrap();
             client.set_parameters(Role::Client, ParameterId::InitialMaxData, 64 * 1024_u32).unwrap();
             client.set_parameters(Role::Client, ParameterId::InitialMaxStreamDataBidiLocal, 16 * 1024_u32).unwrap();
             let directory = root.join(testcase);
@@ -166,7 +166,8 @@ mod endpoint {
                 assert!(!directory.join("reset.bin").exists());
                 assert!(directory.join("reset.bin.part").exists());
             }
-            ServerRegistry::global().remove("localhost");
+            client.dismiss();
+            server.dismiss();
         }
         ArcAddrBook::global().del_sock_addr(client_address);
         drop((server_socket, client_socket));
@@ -344,8 +345,8 @@ async fn quic_http09_transfers_with_small_windows() {
     };
 
     use dquic::{
-        ArcAddrBook, CertificateDer, Dock, Endpoint, ParameterId, PrivateKeyDer, QuicEndpoint, Role, RootCerts, Scope, ServerRegistry,
-        load_private_key, qtls::PemObject,
+        ArcAddrBook, ArcQuicEndpoint, CertificateDer, Dock, Endpoint, ParameterId, PrivateKeyDer, Role, RootCerts, Scope, load_private_key,
+        qtls::PemObject,
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -365,16 +366,16 @@ async fn quic_http09_transfers_with_small_windows() {
     let client_socket = Dock::global().ephemeral_socket("127.0.0.1:0".parse().unwrap()).unwrap();
     let client_address = client_socket.socket().address();
     ArcAddrBook::global().add_sock_addr(client_address);
-    let mut server: QuicEndpoint = identity.into();
-    server.set_alpn(vec![http09::ALPN.to_vec()]);
+    let server: ArcQuicEndpoint = identity.into();
+    server.set_alpn(vec![http09::ALPN.to_vec()]).unwrap();
     let (accepted, mut incoming) = tokio::sync::mpsc::unbounded_channel();
     server
         .listen(Scope::Loopback, move |connection| {
             accepted.send(connection).unwrap();
         })
         .unwrap();
-    let mut client = QuicEndpoint::anonymous();
-    client.set_alpn(vec![http09::ALPN.to_vec()]);
+    let client = ArcQuicEndpoint::anonymous();
+    client.set_alpn(vec![http09::ALPN.to_vec()]).unwrap();
     client.set_parameters(Role::Client, ParameterId::InitialMaxData, 64 * 1024_u32).unwrap();
     client.set_parameters(Role::Client, ParameterId::InitialMaxStreamDataBidiLocal, 32 * 1024_u32).unwrap();
     tokio::time::timeout(Duration::from_secs(30), async {
@@ -530,7 +531,8 @@ async fn quic_http09_transfers_with_small_windows() {
     assert_eq!(tokio::fs::read(downloads.join("late.bin")).await.unwrap(), b"late path probe");
     proxy.abort();
     let _ = proxy.await;
-    ServerRegistry::global().remove("localhost");
+    client.dismiss();
+    server.dismiss();
     ArcAddrBook::global().del_sock_addr(client_address);
     drop((client_socket, server_socket));
     std::fs::remove_dir_all(root).unwrap();

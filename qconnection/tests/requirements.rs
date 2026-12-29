@@ -15,7 +15,7 @@ use qbase::{
     role::Role,
     token::{ArcTokenRegistry, handy::NoopTokenRegistry},
 };
-use qconnection::{Error, Paths, Scope, ServerRegistry, TlsContext, server_growing};
+use qconnection::{Error, Paths, Scope, TlsContext, server_growing};
 use qprotocol::{QuicProtocol, UdpSocket};
 use qrecovery::journal::ArcSentJournal;
 use qtransport::{
@@ -30,7 +30,8 @@ use tokio::sync::oneshot;
 async fn server_rejects_client_parameters_with_a_different_initial_scid() {
     let (accepted, mut acceptance) = oneshot::channel();
     let accepted = Mutex::new(Some(accepted));
-    common::quic_endpoint()
+    let endpoint = common::quic_endpoint();
+    endpoint
         .listen(Scope::Loopback, move |result| {
             accepted.lock().unwrap().take().unwrap().send(result).ok();
         })
@@ -42,14 +43,13 @@ async fn server_rejects_client_parameters_with_a_different_initial_scid() {
     let link = Link::new(socket.address(), peer_socket.address());
     let pathway = Pathway::from(link);
 
-    let client = common::anonymous_client();
+    let (client, server) = common::endpoints(false);
     let (client_parameters, _) = common::parameters();
     let tls = TlsContext::client(&client, "localhost".try_into().unwrap(), &client_parameters).unwrap();
     let (_, hello) = tls.read_msg().await.unwrap();
     let odcid = ConnectionId::from_slice(b"original");
     let client_keys = client.initial_keys(qtls::QuicVersion::V1, odcid.as_ref()).unwrap();
-    let server_keys =
-        ServerRegistry::global().get(Some("localhost")).unwrap().tls_server.initial_keys(qtls::QuicVersion::V1, odcid.as_ref()).unwrap();
+    let server_keys = server.initial_keys(qtls::QuicVersion::V1, odcid.as_ref()).unwrap();
     let router = Arc::new(QuicRouter::new());
     let (inbox, received) = channel::new();
     let scid = ConnectionId::from_slice(b"server00");
@@ -98,5 +98,5 @@ async fn server_rejects_client_parameters_with_a_different_initial_scid() {
     );
     common::drop_paths_and_wait(paths).await;
     QuicProtocol::global().unregister(local, &socket);
-    ServerRegistry::global().remove("localhost");
+    endpoint.dismiss();
 }

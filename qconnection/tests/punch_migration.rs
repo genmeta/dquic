@@ -18,7 +18,7 @@ use qbase::{
     token::{ArcTokenRegistry, handy::NoopTokenRegistry},
 };
 use qconnection::{
-    ArcConnection, ArcLocalCids, ArcReliableFrames, Error, Paths, Scope, ServerRegistry, TlsContext, client_growing, server_growing,
+    ArcConnection, ArcLocalCids, ArcReliableFrames, Error, Paths, QuicEndpointRegistry, Scope, TlsContext, client_growing, server_growing,
 };
 use qprotocol::{ArcAddrBook, Dock, EphemeralSocket, QuicProtocol, UdpSocket};
 use qtransport::{StreamReader, StreamWriter, keys::ArcKeys, packet::channel, router::QuicRouter, space::InitialSpace};
@@ -93,7 +93,7 @@ impl Drop for Peer {
 /// Use the production lifecycle while retaining read-only access to its paths.
 async fn connect(server_socket: &Socket, mut parameters: ClientParameters, disable_server: bool) -> (Peer, Peer) {
     let (accepted, mut incoming) = mpsc::unbounded_channel();
-    let mut endpoint = common::quic_endpoint();
+    let endpoint = common::quic_endpoint();
     if disable_server {
         endpoint.set_parameters(Role::Server, ParameterId::EnableNatTraversal, false).unwrap();
     }
@@ -102,7 +102,7 @@ async fn connect(server_socket: &Socket, mut parameters: ClientParameters, disab
             accepted.send(result).unwrap();
         })
         .unwrap();
-    let server = ServerRegistry::global().get(Some("localhost")).unwrap();
+    let (_, server) = common::endpoints(false);
     let (created, mut server_state) = mpsc::unbounded_channel();
     QuicRouter::global().on_incoming(move |packet, pathway, link| {
         let odcid = *packet.dcid();
@@ -116,7 +116,7 @@ async fn connect(server_socket: &Socket, mut parameters: ClientParameters, disab
         let mpbuf_states = qrecovery::mphs::ArcMultiBufMap::new();
         let initial_space = Arc::new(InitialSpace::new(
             scid,
-            ArcKeys::new(Arc::new(server.tls_server.initial_keys(qtls::QuicVersion::V1, odcid.as_ref()).unwrap())),
+            ArcKeys::new(Arc::new(server.initial_keys(qtls::QuicVersion::V1, odcid.as_ref()).unwrap())),
             None,
             facts.clone(),
             mpbuf_states.clone(),
@@ -288,7 +288,7 @@ async fn plain_and_opted_out_peers_can_transfer_and_close_with_candidates_presen
         server.paths.terminator.terminate();
         timeout(STEP_TIMEOUT, &mut client.growing).await.unwrap().unwrap();
         timeout(STEP_TIMEOUT, &mut server.growing).await.unwrap().unwrap();
-        ServerRegistry::global().remove("localhost");
+        QuicEndpointRegistry::global().listener(Some("localhost")).unwrap().dismiss();
     }
 }
 
@@ -366,5 +366,5 @@ async fn added_address_punches_validates_and_keeps_the_stream_alive_after_old_so
     );
     assert!(client.paths.entries.lock().unwrap().get(&new_route).is_some_and(|p| p.validation.is_validated()));
     assert!(server.paths.entries.lock().unwrap().get(&new_route.flip()).is_some_and(|p| p.validation.is_validated()));
-    ServerRegistry::global().remove("localhost");
+    QuicEndpointRegistry::global().listener(Some("localhost")).unwrap().dismiss();
 }

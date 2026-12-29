@@ -14,14 +14,15 @@ use qbase::{
     },
     packet::{DataHeader, LongHeaderBuilder, Packet, PacketContent, PacketReader, long},
 };
-use qconnection::{Scope, ServerRegistry, TlsContext};
+use qconnection::{Scope, TlsContext};
 use qprotocol::{QuicProtocol, UdpSocket};
 use qrecovery::journal::ArcSentJournal;
 use qtransport::router::QuicRouter;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn server_coalesces_ack_and_handshake_when_initial_padding_is_outside_the_packet() {
-    common::quic_endpoint().listen(Scope::Loopback, |_| {}).unwrap();
+    let endpoint = common::quic_endpoint();
+    endpoint.listen(Scope::Loopback, |_| {}).unwrap();
     let server = Arc::new(UdpSocket::bind("127.0.0.1:0".parse().unwrap(), common::loopback_ifindex()).unwrap());
     let client = UdpSocket::bind("127.0.0.1:0".parse().unwrap(), common::loopback_ifindex()).unwrap();
     let local = EndpointAddr::direct(server.address());
@@ -70,7 +71,7 @@ async fn server_coalesces_ack_and_handshake_when_initial_padding_is_outside_the_
         .expect("server must reply without waiting for another client datagram")
         .unwrap();
     QuicProtocol::global().unregister(local, &server);
-    ServerRegistry::global().remove("localhost");
+    endpoint.dismiss();
 
     let length = lines[0].seg_size as usize;
     assert!(length <= 3 * 1200, "server exceeded the datagram's amplification allowance");

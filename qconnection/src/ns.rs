@@ -16,7 +16,7 @@ use futures::{FutureExt, Stream, StreamExt, future::FusedFuture, stream};
 use qbase::net::AddrFamily;
 use qprotocol::ArcAddrBook;
 
-use crate::{Scope, ServerRegistry};
+use crate::{QuicEndpointRegistry, Scope};
 
 /// Process-wide resolvers shared by all QUIC endpoints.
 pub struct NameServices {
@@ -109,8 +109,8 @@ impl NameServices {
         if !name.is_dhttp_name() {
             return None;
         }
-        let server = ServerRegistry::global().get(Some(name))?;
-        if !server.scopes.contains(Scope::Internal) {
+        let endpoint = QuicEndpointRegistry::global().listener(Some(name))?;
+        if !endpoint.scopes()?.contains(Scope::Internal) {
             return None;
         }
         let addr = EndpointAddr::direct(ArcAddrBook::global().mdns_query(from_ip)?);
@@ -118,13 +118,13 @@ impl NameServices {
             return None;
         }
 
-        let owner = &server.endpoint;
+        let owner = endpoint.endpoint()?;
         let usage = owner.usage();
         let record = E::new(usage.client_auth && usage.server_auth, owner.sequence(), None, [addr]);
         // Sign the final multicast name and TTL. The sender must preserve both.
         let mut rr = ResourceRecord::new(name.local_name(), Class::IN, 300, RData::E(record));
         let scheme = owner.signing_key().choose_scheme(schemes)?.scheme();
-        rr.credential = Some(Signer::new(owner.clone(), scheme).sign(&rr).ok()?);
+        rr.credential = Some(Signer::new(owner, scheme).sign(&rr).ok()?);
         Some(rr)
     }
 }

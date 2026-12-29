@@ -24,7 +24,7 @@ use qbase::{
     role::Role,
     time::heartbeat::ArcHeartbeat,
 };
-use qconnection::{Scope, ServerRegistry, TlsContext};
+use qconnection::{Scope, TlsContext};
 use qprotocol::{QuicProtocol, UdpSocket};
 use qrecovery::journal::ArcSentJournal;
 use qtransport::{packet::CipherPacket, path::Path, router::QuicRouter};
@@ -33,7 +33,8 @@ use qtransport::{packet::CipherPacket, path::Path, router::QuicRouter};
 async fn server_sends_initial_ack_before_client_hello_is_complete() {
     let accepted = Arc::new(AtomicBool::new(false));
     let observed = accepted.clone();
-    common::quic_endpoint()
+    let endpoint = common::quic_endpoint();
+    endpoint
         .listen(Scope::Loopback, move |_| {
             observed.store(true, Ordering::Relaxed);
         })
@@ -130,5 +131,5 @@ async fn server_sends_initial_ack_before_client_hello_is_complete() {
     );
     assert!(!incoming.load(Ordering::Relaxed), "a repeated Initial must keep routing to the existing connection");
     QuicProtocol::global().unregister(local, &server_socket);
-    ServerRegistry::global().remove("localhost");
+    endpoint.dismiss();
 }

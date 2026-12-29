@@ -20,7 +20,7 @@ use qbase::{
     param::{ClientParameters, ParameterId, ServerParameters},
     role::Role,
 };
-use qconnection::{ArcConnection, QuicEndpoint, Scopes, ServerRegistry};
+use qconnection::{ArcConnection, ArcQuicEndpoint, Scopes};
 use qprotocol::{ArcAddrBook, Dock, EphemeralSocket, UdpSocket};
 use tls_backend::pki_types::pem::PemObject;
 use tokio::{
@@ -58,11 +58,11 @@ impl Drop for LocalSocket {
     }
 }
 
-struct Listener;
+struct Listener(ArcQuicEndpoint);
 
 impl Drop for Listener {
     fn drop(&mut self) {
-        ServerRegistry::global().remove("localhost");
+        self.0.clone().dismiss();
     }
 }
 
@@ -220,14 +220,14 @@ async fn local_quic_1024_streams_10mib() -> Result<(), Error> {
     qtls::RootCerts::set([qtls::CertificateDer::from_pem_slice(include_bytes!("keychain/localhost/ca.cert"))?])?;
     let server_socket = LocalSocket::bind(false)?;
     let client_socket = LocalSocket::bind(true)?;
-    let mut server = QuicEndpoint::from(identity(true)?);
+    let server = ArcQuicEndpoint::from(identity(true)?);
     for (id, value) in ServerParameters::default().iter() {
         server.set_parameters(Role::Server, *id, value.clone())?;
     }
     server.set_parameters(Role::Server, ParameterId::InitialMaxStreamsBidi, count as u32)?;
     server.set_parameters(Role::Server, ParameterId::InitialMaxData, 16u32 * 1024 * 1024)?;
     server.set_parameters(Role::Server, ParameterId::InitialMaxStreamDataBidiRemote, CHUNK_SIZE as u32)?;
-    let mut client = QuicEndpoint::from(identity(false)?);
+    let client = ArcQuicEndpoint::from(identity(false)?);
     for (id, value) in ClientParameters::default().iter() {
         client.set_parameters(Role::Client, *id, value.clone())?;
     }
@@ -235,7 +235,7 @@ async fn local_quic_1024_streams_10mib() -> Result<(), Error> {
     server.listen(Scopes::ALL, move |result| {
         let _ = incoming.send(result);
     })?;
-    let _listener = Listener;
+    let _listener = Listener(server);
     let ((_, _, client_conn), (_, _, server_conn)) = timeout(Duration::from_secs(15), async {
         tokio::try_join!(client.connect(format!("localhost:{}", server_socket.addr.port())), async {
             Ok(accepted.recv().await.expect("listener stopped"))

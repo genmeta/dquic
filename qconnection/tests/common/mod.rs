@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 pub use transport::*;
 
-pub fn quic_endpoint() -> qconnection::QuicEndpoint {
+pub fn quic_endpoint() -> qconnection::ArcQuicEndpoint {
     let (client_parameters, server_parameters) = parameters();
-    let mut endpoint: qconnection::QuicEndpoint = identity().into();
+    let endpoint: qconnection::ArcQuicEndpoint = identity().into();
     for (id, value) in client_parameters.iter() {
         endpoint.set_parameters(qbase::role::Role::Client, *id, value.clone()).unwrap();
     }

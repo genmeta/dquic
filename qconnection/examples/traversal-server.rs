@@ -4,7 +4,7 @@ mod network;
 use std::io;
 
 use qbase::endpoint::Endpoint;
-use qconnection::{ArcConnection, QuicEndpoint, Scopes};
+use qconnection::{ArcConnection, ArcQuicEndpoint, Scopes};
 use tls_backend::pki_types::pem::PemObject;
 use tokio::{io::AsyncWriteExt, sync::mpsc};
 
@@ -23,7 +23,7 @@ async fn main() -> Result<(), Error> {
         qtls::load_private_key(qtls::PrivateKeyDer::from_pem_slice(include_bytes!("../tests/keychain/localhost/server.key"))?)?,
         include_bytes!("../tests/keychain/localhost/server.ocsp").to_vec(),
     );
-    let endpoint = QuicEndpoint::from(identity);
+    let endpoint = ArcQuicEndpoint::from(identity);
 
     let (sender, mut incoming) = mpsc::unbounded_channel();
     endpoint.listen(Scopes::ALL, move |connection| {

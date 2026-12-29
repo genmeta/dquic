@@ -22,7 +22,7 @@ use tokio::io::AsyncWriteExt;
 
 use super::{any, interceptor::read_crypto_stream_to_interceptor};
 use crate::{
-    ArcParameters, CloseReason, DataStreams, Error, Interceptor, Paths, ServerRegistry,
+    ArcParameters, CloseReason, DataStreams, Error, Interceptor, Paths, QuicEndpointRegistry,
     recv::{receive_1rtt_pkt_and_deliver_frames, recv_ih_pkt_and_deliver_frames},
     tls::{read_space_to_tls, read_tls_to_space},
 };
@@ -53,7 +53,7 @@ pub async fn server_growing(initial_space: Arc<InitialSpace>, rcvd_pkt: RcvdPack
                 return terminator.close(reason.into(), paths.closing_pto()).await;
             }
         };
-        let Some(server) = ServerRegistry::global().get(hello.server_name()) else {
+        let Some(endpoint) = QuicEndpointRegistry::global().listener(hello.server_name()) else {
             return terminator
                 .close(
                     CloseReason::Internal(QuicError::with_default_fty(ErrorKind::ConnectionRefused, "no matching server is listening")),
@@ -61,17 +61,17 @@ pub async fn server_growing(initial_space: Arc<InitialSpace>, rcvd_pkt: RcvdPack
                 )
                 .await;
         };
-        paths.idle_timer().set_local_timeout(server.server_parameters.get(ParameterId::MaxIdleTimeout), server.defer_idle_timeout);
-        let (tls_ctx, client_parameters, server_parameters) =
-            match server.spawn_connection_with(qtls::QuicVersion::V1, hello, scid, origin_dcid) {
-                Ok(ready) => ready,
-                Err(error) => {
-                    tracing::warn!(%error, "QUIC server handshake failed");
-                    return terminator.close(error.into(), paths.closing_pto()).await;
-                }
-            };
+        let incoming = match endpoint.on_connected_with(qtls::QuicVersion::V1, hello, scid, origin_dcid) {
+            Ok(ready) => ready,
+            Err(error) => {
+                tracing::warn!(%error, "QUIC server handshake failed");
+                return terminator.close(error.into(), paths.closing_pto()).await;
+            }
+        };
+        drop(endpoint);
+        let crate::Incoming { tls: tls_ctx, client_parameters, server_parameters, defer_idle_timeout, scopes, accept_cb } = incoming;
+        paths.idle_timer().set_local_timeout(server_parameters.get(ParameterId::MaxIdleTimeout), defer_idle_timeout);
         terminator.register(Arc::new(tls_ctx.clone()));
-        let scopes = server.scopes;
         let establish = async {
             let parameters = ArcParameters::new(Role::Server, client_parameters, server_parameters);
             let client_scid = poll_fn(|cx| hs_dcid.poll_borrow(cx)).await.expect("handshake CID is available");
@@ -170,7 +170,8 @@ pub async fn server_growing(initial_space: Arc<InitialSpace>, rcvd_pkt: RcvdPack
             }
         };
 
-        (server.accept_cb)(connection);
+        accept_cb(connection);
+        drop(accept_cb);
         paths.puncher.observe_addr_book(scopes, terminator).await
     };
 

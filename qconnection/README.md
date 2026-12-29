@@ -29,8 +29,15 @@
 ### 具名端点与匿名建连
 
 `Endpoint`、`Option<Endpoint>` 及其 Arc 形式、`Anonymous` 均可通过 `.into()`
-构造 `QuicEndpoint`。所有端点统一调用 `QuicEndpoint::connect(server_name)` 建连。
-具名端点可监听；匿名端点调用 `listen` 只打印 warn 并返回 `Ok(())`，不注册监听。
+构造 `ArcQuicEndpoint`。所有端点统一调用 `ArcQuicEndpoint::connect(server_name)` 建连。
+`QuicEndpointRegistry` 按 DNS 名共享具名端点，忽略 ASCII 大小写。首次注册的凭据会一直保留，
+即使调用方释放所有句柄。换证前先调用 `endpoint.dismiss()` 注销并停止监听，再用新凭据构造端点。
+旧句柄无法撤销或重新监听新的同名注册项。
+
+`ArcQuicEndpoint::anonymous()`、`Anonymous.into()` 和两种 `None` 转换共享注册表中键为 `None` 的匿名端点。
+`get(None)` 查询这个端点，调用 `dismiss()` 后再次构造会恢复默认配置。
+`listener(None)` 用于没有 SNI 的连接，仅在恰好有一个端点监听时返回它。
+只有具名端点可以监听。匿名端点调用 `listen` 会返回 `std::io::ErrorKind::Unsupported` 错误。
 `listen` 回调只在握手成功时接收 `Accepted`；握手失败由内部记录日志并关闭清理，
 不触发回调。`listen` 自身的 `Result` 仍用于报告本地监听配置错误。
 
@@ -38,12 +45,16 @@
 `Connected.0` 为 None，服务端的 `Accepted.0` 为 None；客户端握手失败返回 Err，
 无效凭据不会降级为匿名。连接的身份以握手结果为准。
 
-端点字段私有，通过 `set_alpn` 配置 ALPN（同时用于客户端和服务端，默认 `h3`），
+端点字段私有，通过 `set_alpn(protocols)?` 配置 ALPN（同时用于客户端和服务端，默认 `h3`），
 通过 `set_parameters(role, id, value)` 配置传输参数。取消尚未交付的 connect future
 会请求连接关闭；客户端生命周期停止解析并按现有 Closing/Draining 流程清理路径和 CID。连接交付后
 由连接句柄管理生命周期，包括匿名连接。
 
-`QuicEndpoint::keep_alive(duration)` 设置每条路径在有效活动后发送保活 PING 的时长，默认 60 秒。设置 `Duration::ZERO` 可关闭主动保活。配置对后续的 `connect` 和 `listen` 生效。客户端和服务端默认都宣告 60 秒的 `max_idle_timeout`。
+`ArcQuicEndpoint::keep_alive(duration)` 设置每条路径在有效活动后发送保活 PING 的时长，默认 60 秒。设置 `Duration::ZERO` 可关闭主动保活。客户端和服务端默认都宣告 60 秒的 `max_idle_timeout`。
+
+同一端点的所有句柄共享配置。主动建连在首次轮询 `connect` 时读取配置，被动建连在处理 ClientHello 时读取配置。
+修改 ALPN、密钥日志、保活时长和传输参数后无需重新调用 `listen`。再次监听会替换作用域和接收回调。
+已读取配置的连接继续使用原来的设置。
 
 ### 本地多流文件传输测试
 
@@ -72,7 +83,7 @@ DQUIC_TEST_STREAMS=4 cargo test -p qconnection --test local_transfer -- --ignore
 
 初次探测完成后，每 20 秒向 agent 发送一次 Binding Request，响应等待最多 3 秒。连续失败 3 次撤销该映射的端点、QUIC 路由和 Candidate，保留本地通信记录并继续心跳；响应恢复后重新登记。映射变化时先撤销旧映射，再以已有 NAT 类型登记新映射。外部网卡发现通过 `with_socket_factory` 提供接口索引，默认值为 0。接收或 STUN 发送出现 socket 致命错误时停止接收和探测，撤销地址簿记录和协议路由，最后调用 `on_socket_closed`。临时 socket 通过 `Dock::global().ephemeral_socket(addr)` 创建，drop 后异步注销并释放，不启动自动探测和保活，不进入地址簿，也不调用关闭回调。
 
-`QuicEndpoint::connect(server_name)` 使用 `NameServices::global()?.resolve(&server_name, None, None)`。
+`ArcQuicEndpoint::connect(server_name)` 使用 `NameServices::global()?.resolve(&server_name, None, None)`。
 每个成功后端交付一张完整的 `HashMap<HostId, AddrByIp>`，允许空表。`AddrByIp` 按本地 IP 分组，`None` 表示不限制出口。
 每组 `AddrResult` 的 `addresses` 保留地址顺序和重复项，`expire_at` 表示整组的缓存期限。
 系统解析、组播和手工映射返回的 `expire_at` 均为 `None`，表示调用方不应缓存这组地址。
@@ -97,7 +108,7 @@ Endpoint 列表与 NAT 分类独立，outer 就绪即可用于普通通信。握
 网卡上线调用 `services.mdns().join(ifindex, ip)?`，地址退出调用 `services.mdns().leave(ifindex, ip)?`。
 发送和收集共享 300 ms，正常发送但无人响应时交付空表。
 
-收到 DHTTP 查询后，通过 `ServerRegistry::global().get(Some(name))` 精确查询监听项。
+收到 DHTTP 查询后，通过 `QuicEndpointRegistry::global().listener(Some(name))` 精确查询监听项。
 仅当监听允许内网且入接口有有效的内网 Direct 绑定时，才用该监听项的 `Endpoint` 签发 E 记录。
 地址可见。收到带签名记录时，dmns 先验签并核对证书域名和主机身份，验证失败的记录直接丢弃。
 无签名记录可用于发现，建连时仍执行 TLS 身份验证。
