@@ -268,7 +268,7 @@ impl Future for Receive<'_> {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        let mut bufs: SmallVec<[_; BATCH_SIZE]> = this.iovecs.iter_mut().take(BATCH_SIZE).map(|b| IoSliceMut::new(b)).collect();
+        let mut bufs: SmallVec<_, BATCH_SIZE> = this.iovecs.iter_mut().take(BATCH_SIZE).map(|b| IoSliceMut::new(b)).collect();
         let received = ready!(this.socket.poll_recv(cx, &mut bufs, this.lines))?;
         let lengths: [_; BATCH_SIZE] = std::array::from_fn(|index| bufs.get(index).map_or(0, |buf| buf.len()));
         drop(bufs);

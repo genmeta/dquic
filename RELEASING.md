@@ -113,7 +113,7 @@ crate and publish its dependents.
    its existing version checks skip versions already uploaded.
 
 Local checks may use `cargo test --workspace --all-features --all-targets --
---test-threads=1`, `cargo +1.88.0 check --workspace`, and `cargo package`. Actual
+--test-threads=1`, `cargo +1.100.0 check --workspace`, and `cargo package`. Actual
 publication stays in CI. A local package check with uncommitted changes requires
 `--allow-dirty`; the CI checkout must be clean.
 

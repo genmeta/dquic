@@ -174,7 +174,7 @@ impl Encapsulate for DataSpace {
         let mut crypto = self.crypto().outgoing();
         let mut reliable = self.reliable_frames.clone();
         let mut streams = self.streams.clone();
-        let mut sources: SmallVec<[&mut dyn Package<&mut [u8]>; 12]> =
+        let mut sources: SmallVec<&mut dyn Package<&mut [u8]>, 12> =
             sources.iter_mut().map(|source| &mut **source as &mut dyn Package<&mut [u8]>).collect();
         sources.push(&mut probe);
         // Standby and reserved packets only service validation, ACK and PING sources.

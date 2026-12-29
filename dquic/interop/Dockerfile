@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 FROM martenseemann/quic-network-simulator-endpoint:latest AS build
 
-ARG RUST_VERSION=1.88.0
+ARG RUST_VERSION=1.100.0
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential ca-certificates curl && rm -rf /var/lib/apt/lists/*
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \

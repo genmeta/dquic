@@ -77,7 +77,7 @@ impl ArcSpaces {
         packet_content: PacketContent,
         frames: &mut Vec<GuaranteedFrame>,
         sources: &mut [&mut dyn for<'b> Package<&'b mut [u8]>],
-    ) -> (usize, SmallVec<[Metadata; 1]>) {
+    ) -> (usize, SmallVec<Metadata, 1>) {
         let spaces = self.0.read().unwrap();
         let quota = cc.burst_budget();
         // A sub-MTU remainder must not truncate a probe deferred from an earlier datagram.
@@ -118,7 +118,7 @@ impl Spaces {
         min_size: usize,
         frames: &mut Vec<GuaranteedFrame>,
         sources: &mut [&mut dyn for<'b> Package<&'b mut [u8]>],
-    ) -> (usize, SmallVec<[Metadata; 1]>) {
+    ) -> (usize, SmallVec<Metadata, 1>) {
         match self.0.get(epoch as u64) {
             None if epoch == Epoch::Data => (0, SmallVec::new()),
             None => self.poll_dump_at(cx, cc, dcid, epoch.next(), datagram, content, min_size, frames, sources),

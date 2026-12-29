@@ -134,7 +134,7 @@ impl Paths {
     /// Confirm shared frame data once and apply packet feedback to each sending path.
     pub(crate) fn on_data_ack(&self, via: &Arc<Path>, data: &DataSpace, ack: AckFrame, now: Instant) -> Result<(), Error> {
         // Snapshot instances, including inactive paths, before locking any controller.
-        let others: SmallVec<[_; 2]> = self.entries.lock().unwrap().values().filter(|path| !Arc::ptr_eq(path, via)).cloned().collect();
+        let others: SmallVec<_, 2> = self.entries.lock().unwrap().values().filter(|path| !Arc::ptr_eq(path, via)).cloned().collect();
         // Reset the handoff round under the same CC lock as the PTO count.
         let progress = |path: &Path| {
             path.proven.store(true, Ordering::Release);

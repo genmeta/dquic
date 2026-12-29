@@ -40,7 +40,7 @@ repository = "https://github.com/genmeta/dquic"
 license = "Apache-2.0"
 keywords = ["async", "quic", "http3"]
 categories = ["network-programming", "asynchronous"]
-rust-version = "1.88.0"
+rust-version = "1.100.0"
 
 [workspace.dependencies]
 # arc-swap = "1"
@@ -64,11 +64,7 @@ rustls = { package = "qrustls", version = "=0.23.46", default-features = false, 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_with = "3"
-smallvec = { version = "1", features = [
-    "union",
-    "const_generics",
-    "const_new",
-] }
+smallvec = "2"
 socket2 = { version = "0.6", features = ["all"] }
 thiserror = "2.0.20"
 tokio = { version = "1" }

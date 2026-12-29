@@ -62,10 +62,9 @@ impl ConnectionMetrics {
     }
 
     /// Records a packet authentication failure and returns the count, capped at `usize::MAX`.
-    #[allow(deprecated, reason = "fetch_update supports the workspace's Rust 1.88 minimum version")]
     pub fn on_pkt_failed_opened(&self) -> usize {
         self.failed_opened
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| count.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| count.checked_add(1))
             .map_or(usize::MAX, |count| count + 1)
     }
 

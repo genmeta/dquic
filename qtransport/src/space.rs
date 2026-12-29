@@ -106,7 +106,7 @@ impl<K> ReceiveFrame<AckFrame> for Space<K> {
 
     /// The caller holds the receiving path's CC lock before entering the journal.
     fn recv_frame(&self, frame: AckFrame) -> Result<Self::Output, Error> {
-        let mut crypto_frames = SmallVec::<[_; 2]>::new();
+        let mut crypto_frames = SmallVec::<_, 2>::new();
         self.sent_journal.on_acked(&frame, |frame| {
             if let GuaranteedFrame::Crypto(frame) = frame {
                 crypto_frames.push(*frame);
@@ -301,7 +301,7 @@ pub trait Encapsulate: Transmit {
         let start = frames.len();
         let offset = datagram.position() as usize;
         let mut crypto = self.crypto().outgoing();
-        let mut sources: SmallVec<[&mut dyn Package<&mut [u8]>; 12]> =
+        let mut sources: SmallVec<&mut dyn Package<&mut [u8]>, 12> =
             sources.iter_mut().map(|source| &mut **source as &mut dyn Package<&mut [u8]>).collect();
         sources.push(&mut probe);
         if self.sent_journal().has_capacity() {
