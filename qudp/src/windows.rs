@@ -6,14 +6,14 @@ use std::{
     ptr,
 };
 
-use libc::c_uchar;
 use qbase::net::route::{Line, Link};
 use socket2::Socket;
 use windows_sys::Win32::Networking::WinSock::{self, SOCKET};
 
 use crate::{Io, UdpSocket};
 
-const CMSG_LEN: usize = 128;
+pub(super) const CMSG_LEN: usize = 128;
+const CMSG_HEADER_LEN: usize = size_of::<WinSock::CMSGHDR>();
 
 enum PacketInfo {
     V4(WinSock::IN_PKTINFO),
@@ -100,11 +100,30 @@ impl Io for UdpSocket {
 
         for buf in bufs {
             let mut ctrl_buf = Aligned([0; CMSG_LEN]);
+            // Both packet-info structs consist of a fully initialized address and a u32, without padding.
+            let mut cmsg_len = match &packet_info {
+                Some(PacketInfo::V4(info)) => unsafe { append_cmsg(&mut ctrl_buf.0, WinSock::IPPROTO_IP, WinSock::IP_PKTINFO, *info) },
+                Some(PacketInfo::V6(info)) => unsafe { append_cmsg(&mut ctrl_buf.0, WinSock::IPPROTO_IPV6, WinSock::IPV6_PKTINFO, *info) },
+                None => 0,
+            };
+
+            if let Some(ecn) = line.ecn {
+                let is_ipv4 = line.dst.is_ipv4() || matches!(line.dst.ip(), IpAddr::V6(addr) if addr.to_ipv4_mapped().is_some());
+                let (level, ty) = if is_ipv4 {
+                    (WinSock::IPPROTO_IP, WinSock::IP_ECN)
+                } else {
+                    (WinSock::IPPROTO_IPV6, WinSock::IPV6_TCLASS)
+                };
+                cmsg_len += unsafe { append_cmsg(&mut ctrl_buf.0[cmsg_len..], level, ty, c_int::from(ecn)) };
+            }
+
             let mut data = WinSock::WSABUF { buf: buf.as_ptr() as *mut _, len: buf.len() as _ };
-
-            let ctrl = WinSock::WSABUF { buf: ctrl_buf.0.as_mut_ptr(), len: ctrl_buf.0.len() as _ };
-
-            let mut wsa_msg = WinSock::WSAMSG {
+            let ctrl = if cmsg_len == 0 {
+                WinSock::WSABUF::default()
+            } else {
+                WinSock::WSABUF { buf: ctrl_buf.0.as_mut_ptr(), len: cmsg_len as _ }
+            };
+            let wsa_msg = WinSock::WSAMSG {
                 name: dst.as_ptr() as *mut _,
                 namelen: dst.len(),
                 lpBuffers: &mut data,
@@ -112,32 +131,6 @@ impl Io for UdpSocket {
                 dwBufferCount: 1,
                 dwFlags: 0,
             };
-
-            let mut cmsg = unsafe { first_cmsg(&mut wsa_msg).as_mut() };
-            let mut cmsg_len = 0;
-            match &packet_info {
-                Some(PacketInfo::V4(info)) => {
-                    cmsg = append_cmsg(&wsa_msg, cmsg, WinSock::IPPROTO_IP, WinSock::IP_PKTINFO, *info, &mut cmsg_len);
-                }
-                Some(PacketInfo::V6(info)) => {
-                    cmsg = append_cmsg(&wsa_msg, cmsg, WinSock::IPPROTO_IPV6, WinSock::IPV6_PKTINFO, *info, &mut cmsg_len);
-                }
-                None => {}
-            }
-
-            if let Some(ecn) = line.ecn {
-                let is_ipv4 = line.dst.is_ipv4() || matches!(line.dst.ip(), IpAddr::V6(addr) if addr.to_ipv4_mapped().is_some());
-                if is_ipv4 {
-                    _ = append_cmsg(&wsa_msg, cmsg, WinSock::IPPROTO_IP, WinSock::IP_ECN, ecn, &mut cmsg_len);
-                } else {
-                    _ = append_cmsg(&wsa_msg, cmsg, WinSock::IPPROTO_IPV6, WinSock::IPV6_TCLASS, ecn, &mut cmsg_len);
-                }
-            }
-
-            wsa_msg.Control.len = cmsg_len as _;
-            if cmsg_len == 0 {
-                wsa_msg.Control = WinSock::WSABUF { buf: ptr::null_mut(), len: 0 };
-            }
 
             let mut len = 0;
             let ret = unsafe { WinSock::WSASendMsg(self.io.as_raw_socket() as usize, &wsa_msg, 0, &mut len, ptr::null_mut(), None) };
@@ -201,34 +194,8 @@ impl Io for UdpSocket {
             addr.as_socket()
         };
 
-        let mut ecn_bits = 0;
-        let mut dst = self.address();
-        let mut cmsg: Option<&mut WinSock::CMSGHDR> = unsafe { first_cmsg(&mut wsa_msg).as_mut() };
-        while let Some(cur_cmsg) = cmsg {
-            // [header (len)][data][padding(len + sizeof(data))] -> [header][data][padding]
-            match (cur_cmsg.cmsg_level, cur_cmsg.cmsg_type) {
-                (WinSock::IPPROTO_IP, WinSock::IP_PKTINFO) => {
-                    let pktinfo = cmsg_decode::<WinSock::IN_PKTINFO>(cur_cmsg);
-                    let ip4 = Ipv4Addr::from(u32::from_be(unsafe { pktinfo.ipi_addr.S_un.S_addr }));
-                    dst.set_ip(ip4.into());
-                }
-                (WinSock::IPPROTO_IPV6, WinSock::IPV6_PKTINFO) => {
-                    let pktinfo = cmsg_decode::<WinSock::IN6_PKTINFO>(cur_cmsg);
-                    // Addr is stored in big endian format
-                    let ip = IpAddr::from(unsafe { pktinfo.ipi6_addr.u.Byte });
-                    dst = crate::scope_addr(SocketAddr::new(ip, self.address().port()), pktinfo.ipi6_ifindex)?;
-                }
-                (WinSock::IPPROTO_IP, WinSock::IP_ECN) => {
-                    ecn_bits = cmsg_decode::<c_int>(cur_cmsg);
-                }
-                (WinSock::IPPROTO_IPV6, WinSock::IPV6_ECN) => {
-                    ecn_bits = cmsg_decode::<c_int>(cur_cmsg);
-                }
-                _ => {}
-            }
-            cmsg = unsafe { next_cmsg(&wsa_msg, cur_cmsg).as_mut() };
-        }
-        lines[0] = Line { link: Link::new(addr.unwrap(), dst), ttl: Line::DEFAULT_TTL, ecn: Some(ecn_bits as u8), seg_size: len as u16 };
+        let (dst, ecn) = parse_cmsgs(&wsa_msg, &ctrl_buf.0, self.address())?;
+        lines[0] = Line { link: Link::new(addr.unwrap(), dst), ttl: Line::DEFAULT_TTL, ecn: Some(ecn), seg_size: len as u16 };
         // WSARecvMsg wrote at most the supplied buffer length.
         let buffer = &mut bufs[0];
         *buffer = std::io::IoSliceMut::new(unsafe { std::slice::from_raw_parts_mut(buffer.as_mut_ptr(), len as usize) });
@@ -254,68 +221,57 @@ impl Io for UdpSocket {
     }
 }
 
-fn append_cmsg<'a, V: Copy>(
-    msg: &'a WinSock::WSAMSG,
-    mut cmsg: Option<&'a mut WinSock::CMSGHDR>,
-    level: libc::c_int,
-    ty: libc::c_int,
-    data: V,
-    cmsg_len: &mut usize,
-) -> Option<&'a mut WinSock::CMSGHDR> {
-    let space = cmsg_space(mem::size_of_val(&data));
-    let next = cmsg.take().expect("no available cmsghdr");
-    next.cmsg_level = level as _;
-    next.cmsg_type = ty as _;
-    next.cmsg_len = cmsg_data_len(mem::size_of_val(&data)) as _;
+// Safety: data must have no padding or other uninitialized bytes.
+pub(super) unsafe fn append_cmsg<T: Copy>(buf: &mut [u8], level: c_int, ty: c_int, data: T) -> usize {
+    let len = CMSG_HEADER_LEN + size_of::<T>();
+    let space = len.next_multiple_of(align_of::<WinSock::CMSGHDR>());
+    let (header, payload) = buf[..space].split_at_mut(CMSG_HEADER_LEN);
+    let cmsg = WinSock::CMSGHDR { cmsg_len: len, cmsg_level: level, cmsg_type: ty };
+    // The two slices cover the header and payload, including room for alignment padding.
     unsafe {
-        ptr::write(cmsg_data(next) as *const V as *mut V, data);
+        header.as_mut_ptr().cast::<WinSock::CMSGHDR>().write_unaligned(cmsg);
+        payload.as_mut_ptr().cast::<T>().write_unaligned(data);
     }
-    *cmsg_len += space;
-    unsafe { next_cmsg(msg, next).as_mut() }
+    space
 }
 
-fn cmsg_decode<T: Copy>(cmsg: &mut WinSock::CMSGHDR) -> T {
-    unsafe { ptr::read(cmsg_data(cmsg) as *const T) }
-}
-
-const fn cmsghdr_align(length: usize) -> usize {
-    (length + mem::align_of::<WinSock::CMSGHDR>() - 1) & !(mem::align_of::<WinSock::CMSGHDR>() - 1)
-}
-
-fn cmsgdata_align(length: usize) -> usize {
-    (length + mem::align_of::<usize>() - 1) & !(mem::align_of::<usize>() - 1)
-}
-
-fn cmsg_data_len(len: usize) -> usize {
-    mem::size_of::<WinSock::CMSGHDR>() + len
-}
-
-fn cmsg_space(len: usize) -> usize {
-    let total = mem::size_of::<WinSock::CMSGHDR>() + len;
-    let align = mem::align_of::<WinSock::CMSGHDR>();
-    (total + align - 1) & !(align - 1)
-}
-
-unsafe fn first_cmsg(msg: &mut WinSock::WSAMSG) -> *mut WinSock::CMSGHDR {
-    if msg.Control.len as usize >= mem::size_of::<WinSock::CMSGHDR>() {
-        msg.Control.buf as *mut WinSock::CMSGHDR
-    } else {
-        ptr::null_mut::<WinSock::CMSGHDR>()
+pub(super) fn parse_cmsgs(msg: &WinSock::WSAMSG, buf: &[u8], mut dst: SocketAddr) -> io::Result<(SocketAddr, u8)> {
+    if msg.dwFlags & WinSock::MSG_CTRUNC != 0 {
+        return Err(io::Error::from_raw_os_error(WinSock::WSAENOBUFS));
     }
-}
-
-fn next_cmsg(msg: &WinSock::WSAMSG, cmsg: &WinSock::CMSGHDR) -> *mut WinSock::CMSGHDR {
-    let next = (cmsg as *const _ as usize + cmsghdr_align(cmsg.cmsg_len)) as *mut WinSock::CMSGHDR;
-    let max = msg.Control.buf as usize + msg.Control.len as usize;
-    if unsafe { next.offset(1) } as usize > max {
-        ptr::null_mut()
-    } else {
-        next
+    let mut control = buf.get(..msg.Control.len as usize).ok_or(io::ErrorKind::InvalidData)?;
+    let mut ecn = 0;
+    while !control.is_empty() {
+        // The header, packet-info fields and ECN are integers or byte arrays.
+        let header = unsafe { cmsg_decode::<WinSock::CMSGHDR>(control)? };
+        let payload = control.get(CMSG_HEADER_LEN..header.cmsg_len).ok_or(io::ErrorKind::InvalidData)?;
+        match (header.cmsg_level, header.cmsg_type) {
+            (WinSock::IPPROTO_IP, WinSock::IP_PKTINFO) => {
+                let info = unsafe { cmsg_decode::<WinSock::IN_PKTINFO>(payload)? };
+                let ip = Ipv4Addr::from(u32::from_be(unsafe { info.ipi_addr.S_un.S_addr }));
+                dst.set_ip(ip.into());
+            }
+            (WinSock::IPPROTO_IPV6, WinSock::IPV6_PKTINFO) => {
+                let info = unsafe { cmsg_decode::<WinSock::IN6_PKTINFO>(payload)? };
+                let ip = IpAddr::from(unsafe { info.ipi6_addr.u.Byte });
+                dst = crate::scope_addr(SocketAddr::new(ip, dst.port()), info.ipi6_ifindex)?;
+            }
+            (WinSock::IPPROTO_IP, WinSock::IP_ECN) | (WinSock::IPPROTO_IPV6, WinSock::IPV6_ECN) => {
+                ecn = unsafe { cmsg_decode::<c_int>(payload)? } as u8;
+            }
+            _ => {}
+        }
+        // cmsg_len excludes padding. The final message can end before the next aligned offset.
+        let next = header.cmsg_len.next_multiple_of(align_of::<WinSock::CMSGHDR>());
+        control = control.get(next..).unwrap_or_default();
     }
+    Ok((dst, ecn))
 }
 
-fn cmsg_data(cmsg: &mut WinSock::CMSGHDR) -> *mut libc::c_uchar {
-    (cmsg as *const _ as usize + cmsgdata_align(mem::size_of::<WinSock::CMSGHDR>())) as *mut c_uchar
+// Safety: every bit pattern must be valid for T.
+unsafe fn cmsg_decode<T: Copy>(bytes: &[u8]) -> io::Result<T> {
+    let bytes = bytes.get(..size_of::<T>()).ok_or(io::ErrorKind::InvalidData)?;
+    Ok(unsafe { bytes.as_ptr().cast::<T>().read_unaligned() })
 }
 
 fn setsockopt(io: SOCKET, level: libc::c_int, name: libc::c_int, value: libc::c_int) {

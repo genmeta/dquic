@@ -11,3 +11,7 @@ mod tests;
 #[cfg(unix)]
 #[path = "unit/unix.rs"]
 mod unix_tests;
+
+#[cfg(windows)]
+#[path = "unit/windows.rs"]
+mod windows_tests;
