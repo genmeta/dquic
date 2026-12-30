@@ -1,5 +1,52 @@
 # Changelog
 
+## [0.14.0] - 2026-12-30
+
+### Changed
+
+- Named QUIC endpoints share credentials and configuration by DNS name,
+  ignoring ASCII case. Anonymous clients share one registration. Changes to
+  ALPN, key logging, keep-alive and transport parameters apply to new
+  connections without restarting the listener.
+- Route selection, STUN and NAT traversal check address scopes and reject
+  zero ports. IPv6 link-local mDNS replies use the receiving interface.
+  On Windows, UDP preserves the interface index for link-local destinations.
+- The workspace uses the independently published `dbasis 2.0.*`, `dyns 0.12`
+  and `dmns 0.3`. The `dquic::dbasis` re-export remains available.
+
+### Migration
+
+- Replace `QuicEndpoint` with `ArcQuicEndpoint` and `ServerRegistry` with
+  `QuicEndpointRegistry`. Use `listener(Some(name))` to look up a listener.
+  Dropping a handle keeps its registration. Call `endpoint.dismiss()` before
+  registering new credentials for the same name.
+- Handle errors from `endpoint.set_alpn(protocols)?` and `listen`. Calling
+  `listen` on an anonymous endpoint returns `io::ErrorKind::Unsupported`.
+- Pass the receiving interface index to `ArcAddrBook::mdns_query(ip, ifindex)`.
+  Import `qbase::net::addr::Routable` and replace `local.can_connect_to(peer)`
+  with `local.can_route_to(&peer)`. Custom implementations of `Routable`
+  must provide `can_route_to`.
+- Update direct `dbasis` dependencies to `2.0.*` and remove local patches
+  pointing at the former workspace member. Crates that exchange endpoint
+  values or implement the same stream traits must use the same major version.
+
+### Crates
+
+- `qtls` v0.5.1
+- `qbase` v0.13.0
+- `qdatagram` v0.13.0
+- `qevent` v0.13.0
+- `qudp` v0.14.0
+- `qprotocol` v0.13.0
+- `qcongestion` v0.13.0
+- `qrecovery` v0.13.0
+- `qtraversal` v0.14.0
+- `qtransport` v0.8.0
+- `qconnection` v0.16.0
+- `dquic` v0.14.0
+
+`qmacro` remains at v0.7.0.
+
 ## [0.13.0] - 2026-12-29
 
 This release requires Rust 1.100.0 or newer.
