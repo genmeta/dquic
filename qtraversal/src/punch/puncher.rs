@@ -16,7 +16,7 @@ use qbase::{
     },
     net::{
         NatType,
-        addr::EndpointAddr,
+        addr::{EndpointAddr, Routable},
         route::{Line, Link, Pathway},
     },
     packet::assemble::Package,
@@ -238,10 +238,7 @@ where
     }
 
     fn try_start_active(&self, local: LocalAddress, remote: NewCandidateFrame) {
-        if local.frame.tier() != remote.tier()
-            || *local.frame == *remote
-            || !EndpointAddr::direct(*local.frame).can_connect_to(EndpointAddr::direct(*remote))
-        {
+        if local.frame.tier() != remote.tier() || *local.frame == *remote || !local.frame.can_route_to(&remote) {
             return;
         }
         let id = (&local.frame, &remote).punch_id();
@@ -281,6 +278,9 @@ where
         let Some(local) = self.addresses().local_for_seq(frame.remote_seq()) else {
             return;
         };
+        if !local.link.src.can_route_to(&frame.address()) {
+            return;
+        }
         let entry = self.0.transaction.entry(id);
         if self.0.punch_history.contains_key(&id) {
             return;
@@ -471,7 +471,8 @@ where
             SocketAddr::V4(_) => topology.stun().stun_servers4().first().copied().map(SocketAddr::V4),
             SocketAddr::V6(_) => topology.stun().stun_servers6().first().copied().map(SocketAddr::V6),
         }
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no STUN server for address family"))?;
+        .filter(|server| sock_addr.can_route_to(server))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no compatible STUN server"))?;
         let outer = topology
             .stun()
             .detect_outer(sock_addr, server)

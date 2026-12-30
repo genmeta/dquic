@@ -60,7 +60,7 @@ async fn signed_response_uses_current_listener_scope_and_bound_lan_address() {
     let endpoint = ArcQuicEndpoint::from(owner.clone());
     let provider = qtls::default_provider();
     let schemes = provider.signature_verification_algorithms.supported_schemes();
-    let respond = |host, ip| NameServices::multicast_record(host, ip, &schemes);
+    let respond = |host, ip| NameServices::multicast_record(host, 0, ip, &schemes);
     let book = ArcAddrBook::global();
     let lan = "192.168.112.8:9443".parse::<std::net::SocketAddr>().unwrap();
     let local = "127.0.0.1:443".parse().unwrap();
@@ -83,7 +83,27 @@ async fn signed_response_uses_current_listener_scope_and_bound_lan_address() {
     assert!(respond(name, local.ip()).is_none());
     assert!(respond(name, wan.ip()).is_none());
     assert!(respond(name, wildcard.ip()).is_none());
-    assert!(NameServices::multicast_record(name, lan.ip(), &[]).is_none());
+
+    let link = "[fe80::1%7]:9443".parse::<std::net::SocketAddr>().unwrap();
+    let site = "[fd00::1]:9444".parse::<std::net::SocketAddr>().unwrap();
+    let public = "[2606:4700::1]:9445".parse::<std::net::SocketAddr>().unwrap();
+    for addr in [link, site, public] {
+        book.add_sock_addr(addr);
+    }
+    assert!(NameServices::multicast_record(name, 8, link.ip(), &schemes).is_none());
+    assert!(NameServices::multicast_record(name, 7, public.ip(), &schemes).is_none());
+    for addr in [link, site] {
+        let rr = NameServices::multicast_record(name, 7, addr.ip(), &schemes).unwrap();
+        let RData::E(e) = &rr.data else {
+            panic!("expected E record")
+        };
+        assert_eq!(e.addresses(), &[EndpointAddr::direct(addr)]);
+        rr.credential.as_ref().unwrap().verify(&rr, &qtls::RootCerts::certificates().unwrap(), &provider).unwrap();
+    }
+    for addr in [link, site, public] {
+        book.del_sock_addr(addr);
+    }
+    assert!(NameServices::multicast_record(name, 0, lan.ip(), &[]).is_none());
     let rr = respond(name, lan.ip()).unwrap();
     assert_eq!(rr.name(), name.local_name());
     let RData::E(e) = &rr.data else {

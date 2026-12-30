@@ -42,7 +42,7 @@ impl NameServices {
         let roots = qtls::RootCerts::certificates().map_err(io::Error::other)?;
         let provider = Arc::new(qtls::default_provider());
         let schemes = provider.signature_verification_algorithms.supported_schemes();
-        let mdns = MulticastNameService::with(move |name, from_ip| Self::multicast_record(name, from_ip, &schemes), roots, provider)
+        let mdns = MulticastNameService::with(move |name, index, ip| Self::multicast_record(name, index, ip, &schemes), roots, provider)
             .map_err(io::Error::other)?;
         Ok(GLOBAL.get_or_init(|| Self { system: SystemDns, mdns, cache: RwLock::default() }))
     }
@@ -105,7 +105,7 @@ impl NameServices {
         batches(system, mdns).right_stream()
     }
 
-    fn multicast_record(name: &str, from_ip: IpAddr, schemes: &[qtls::SignatureScheme]) -> Option<ResourceRecord> {
+    fn multicast_record(name: &str, ifindex: u32, from_ip: IpAddr, schemes: &[qtls::SignatureScheme]) -> Option<ResourceRecord> {
         if !name.is_dhttp_name() {
             return None;
         }
@@ -113,7 +113,7 @@ impl NameServices {
         if !endpoint.scopes()?.contains(Scope::Internal) {
             return None;
         }
-        let addr = EndpointAddr::direct(ArcAddrBook::global().mdns_query(from_ip)?);
+        let addr = EndpointAddr::direct(ArcAddrBook::global().mdns_query(from_ip, ifindex)?);
         if !addr.is_valid() || addr.scope() != Some(Scope::Internal) {
             return None;
         }

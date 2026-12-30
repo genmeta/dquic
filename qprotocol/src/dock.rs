@@ -8,7 +8,7 @@ use std::{
 use dashmap::{DashMap, mapref::entry::Entry};
 use qbase::net::{
     AddrFamily, Family, NatType,
-    addr::EndpointAddr,
+    addr::{EndpointAddr, Routable},
     route::{Link, Scope},
 };
 
@@ -62,7 +62,7 @@ impl Dock {
         self.spawn_paving_for_family(Family::V4);
     }
 
-    /// Configure IPv6 STUN nodes and start discovery on unassigned permanent IPv6 sockets.
+    /// Configure IPv6 STUN nodes and start discovery on compatible permanent IPv6 sockets.
     /// Stores all nodes in order; the first node is the socket's agent.
     /// Empty input clears only the IPv6 configuration.
     /// NAT discovery follows the agent's changed-address chain to auxiliary servers.
@@ -88,7 +88,7 @@ impl Dock {
             SocketAddr::V4(_) => self.topology.stun().stun_servers4().first().copied().map(SocketAddr::V4),
             SocketAddr::V6(_) => self.topology.stun().stun_servers6().first().copied().map(SocketAddr::V6),
         };
-        let Some(agent) = agent else {
+        let Some(agent) = agent.filter(|agent| address.can_route_to(agent)) else {
             return;
         };
         entry.agents.insert(agent);

@@ -202,7 +202,7 @@ impl Io for UdpSocket {
         };
 
         let mut ecn_bits = 0;
-        let mut dst_ip = None;
+        let mut dst = self.address();
         let mut cmsg: Option<&mut WinSock::CMSGHDR> = unsafe { first_cmsg(&mut wsa_msg).as_mut() };
         while let Some(cur_cmsg) = cmsg {
             // [header (len)][data][padding(len + sizeof(data))] -> [header][data][padding]
@@ -210,12 +210,13 @@ impl Io for UdpSocket {
                 (WinSock::IPPROTO_IP, WinSock::IP_PKTINFO) => {
                     let pktinfo = cmsg_decode::<WinSock::IN_PKTINFO>(cur_cmsg);
                     let ip4 = Ipv4Addr::from(u32::from_be(unsafe { pktinfo.ipi_addr.S_un.S_addr }));
-                    dst_ip = Some(ip4.into());
+                    dst.set_ip(ip4.into());
                 }
                 (WinSock::IPPROTO_IPV6, WinSock::IPV6_PKTINFO) => {
                     let pktinfo = cmsg_decode::<WinSock::IN6_PKTINFO>(cur_cmsg);
                     // Addr is stored in big endian format
-                    dst_ip = Some(IpAddr::from(unsafe { pktinfo.ipi6_addr.u.Byte }));
+                    let ip = IpAddr::from(unsafe { pktinfo.ipi6_addr.u.Byte });
+                    dst = crate::scope_addr(SocketAddr::new(ip, self.address().port()), pktinfo.ipi6_ifindex)?;
                 }
                 (WinSock::IPPROTO_IP, WinSock::IP_ECN) => {
                     ecn_bits = cmsg_decode::<c_int>(cur_cmsg);
@@ -227,11 +228,6 @@ impl Io for UdpSocket {
             }
             cmsg = unsafe { next_cmsg(&wsa_msg, cur_cmsg).as_mut() };
         }
-        let dst = if let Some(ip) = dst_ip {
-            crate::SocketAddr::new(ip, self.address().port())
-        } else {
-            self.address()
-        };
         lines[0] = Line { link: Link::new(addr.unwrap(), dst), ttl: Line::DEFAULT_TTL, ecn: Some(ecn_bits as u8), seg_size: len as u16 };
         // WSARecvMsg wrote at most the supplied buffer length.
         let buffer = &mut bufs[0];

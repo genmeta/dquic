@@ -260,6 +260,26 @@ async fn advertised_alias_keeps_the_bound_address_for_temporary_probes() {
 }
 
 #[tokio::test]
+async fn passive_probe_ignores_a_ula_target_on_a_non_ula_socket() {
+    let owner = Dock::global().ephemeral_socket("[::1]:0".parse().unwrap()).unwrap();
+    let bound = owner.socket().address();
+    let encoder = super::support::Encoder::default();
+    let puncher = ArcPuncher::new(Frames::default(), encoder.clone());
+    puncher.set_candidate_limits(2, 2);
+    puncher.on_local_added(Link::new(bound, bound), 0, NatType::FullCone);
+    let peer = tokio::net::UdpSocket::bind("[::1]:0").await.unwrap();
+    let remote = peer.local_addr().unwrap();
+    let path = Pathway::new(bound.into(), remote.into());
+    let ula = "[fd00::1]:443".parse().unwrap();
+    puncher.recv_punch_me_now(path, PunchMeNowFrame::new(9, 0, ula, 0, NatType::FullCone));
+    tokio::task::yield_now().await;
+    assert!(encoder.hellos().is_empty());
+    puncher.recv_punch_me_now(path, PunchMeNowFrame::new(9, 0, remote, 0, NatType::FullCone));
+    encoder.wait_for_hello(|_| true).await;
+    puncher.abort_transactions();
+}
+
+#[tokio::test]
 async fn alias_probes_use_the_actual_socket_source_address() {
     let book = ArcAddrBook::new();
     let mut binding = Binding::new();

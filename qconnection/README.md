@@ -95,7 +95,7 @@ DHTTP 域名的数字后缀指定证书序号，普通域名的后缀指定端�
 TLS 身份验证仍使用原域名。`services.insert("localhost", std::iter::empty())` 撤销映射，后续查询恢复系统或组播解析。
 
 客户端在首个能创建路径的批次中优先选择主证书，再按序号升序尝试。后续批次仅补充同一主机的路径。
-未指定本地 IP 时通过 `ArcAddrBook::matches` 配对，组播结果通过 `mdns_query(ip)` 选择实际绑定，禁止跨接口回退。
+未指定本地 IP 时通过 `ArcAddrBook::matches` 配对，组播结果通过 `mdns_query(ip, ifindex)` 选择实际绑定。IPv6 链路本地地址的 scope ID 必须与接收接口索引一致。
 流结束且没有可用路径时返回 `NoViablePath`。连接终止会释放未完成的解析流。
 
 Endpoint 列表与 NAT 分类独立，outer 就绪即可用于普通通信。握手确认并交付连接后，客户端和服务端调用 `puncher.observe_addr_book(scopes, terminator)`。Puncher 等待打洞模式确定，启用后才订阅全局地址簿，按连接 scopes 过滤候选快照和后续变化。NAT 刷新与候选撤销只更新对应完整 Link 的通告和打洞事务，不自动退休已有路径。临时打洞 socket 不加入地址簿。

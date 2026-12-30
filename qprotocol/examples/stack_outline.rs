@@ -70,7 +70,7 @@ async fn main() -> Result<(), Error> {
     let mixed_path = Pathway::new(outer, remote_agent);
     println!("Direct Path: {direct_path}");
     println!("Agent Path: {mixed_path}");
-    println!("mDNS: {:?}", addresses.mdns_query(bound.ip()));
+    println!("mDNS: {:?}", addresses.mdns_query(bound.ip(), raw.ifindex()));
 
     // Ephemeral sockets never enter ArcAddrBook.
     let mut target = bound;

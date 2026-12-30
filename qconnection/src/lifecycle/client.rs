@@ -12,7 +12,10 @@ use qbase::{
     error::{ErrorKind, QuicError},
     frame::io::DEFAULT_ACK_DELAY_EXPONENT,
     handshake::ArcHandshakeDone,
-    net::{addr::EndpointAddr, route::Pathway},
+    net::{
+        addr::{EndpointAddr, Routable},
+        route::Pathway,
+    },
     param::{ClientParameters, ParameterId, Requirements},
     role::Role,
     sid::handy::ConsistentConcurrency,
@@ -185,12 +188,16 @@ pub(crate) async fn resolve_name_and_match_path(
             }
             for (ip, result) in addr_by_ip {
                 if let Some(ip) = ip {
-                    let Some(bound) = book.mdns_query(ip) else {
-                        continue;
-                    };
-                    let local = EndpointAddr::direct(bound);
                     for peer in result.addresses {
-                        if local.can_connect_to(peer) {
+                        let index = match peer.addr() {
+                            std::net::SocketAddr::V6(addr) => addr.scope_id(),
+                            _ => 0,
+                        };
+                        let Some(bound) = book.mdns_query(ip, index) else {
+                            continue;
+                        };
+                        let local = EndpointAddr::direct(bound);
+                        if local.can_route_to(&peer) {
                             paths.add_path(Pathway::new(local, peer));
                             selected = Some(host);
                         }
