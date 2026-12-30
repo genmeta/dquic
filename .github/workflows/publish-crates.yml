@@ -8,7 +8,6 @@ on:
       - main
     tags:
       - "v*"
-      - "dbasis-v*"
       - "qudp-v*"
 
 env:
@@ -33,9 +32,8 @@ jobs:
           from pathlib import Path
 
           ref = sys.argv[1]
-          if ref.startswith(("dbasis-v", "qudp-v")):
-              crate = ref.split("-", 1)[0]
-              prefix = f"{crate}-v"
+          if ref.startswith("qudp-v"):
+              crate, prefix = "qudp", "qudp-v"
           else:
               crate, prefix = "dquic", "v"
           manifest = tomllib.loads(Path(f"{crate}/Cargo.toml").read_text())
@@ -75,7 +73,6 @@ jobs:
           packages=(
             qmacro
             qtls
-            dbasis
             qbase
             qdatagram
             qevent
