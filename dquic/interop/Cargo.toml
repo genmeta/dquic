@@ -1,9 +1,6 @@
 [workspace]
 resolver = "3"
 
-[patch.crates-io]
-dbasis = { path = "../../dbasis" }
-
 [package]
 name = "dquic-interop"
 version = "0.0.0"
