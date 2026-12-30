@@ -2,7 +2,6 @@
 resolver = "3"
 members = [
     "dquic",
-    "dbasis",
     "qmacro",
     "qbase",
     "qevent",
@@ -21,7 +20,6 @@ exclude = [
 ]
 default-members = [
     "dquic",
-    "dbasis",
     "qmacro",
     "qbase",
     "qevent",
@@ -44,12 +42,14 @@ rust-version = "1.100.0"
 
 [workspace.dependencies]
 # arc-swap = "1"
-bitflags = "2"
 bytes = "1"
 cfg-if = "1"
 dashmap = "6"
+dbasis = "2.0.*"
+ddns = { package = "dyns", version = "0.12.0" }
 derive_builder = "0.20"
 derive_more = "2"
+dmns = "0.3.0"
 enum_dispatch = "0.3"
 futures = "0.3"
 getset = "0.1"
@@ -83,14 +83,11 @@ clap = { version = "4", features = ["derive"] }
 tracing-subscriber = "0.3"
 
 # members
-dbasis = { path = "./dbasis", version = "1.1.0" }
 qmacro = { path = "./qmacro", version = "0.7.0" }
 qbase = { path = "./qbase", version = "0.12.0" }
 qevent = { path = "./qevent", version = "0.12.0" }
 qudp = { path = "./qudp", version = "0.13.0" }
 # qdatagram = { path = "./qdatagram", version = "0.12.0" }
-ddns = { package = "dyns", path = "../ddns/dyns", version = "0.11.0" }
-dmns = { path = "../ddns/dmns", version = "0.2.0" }
 qrecovery = { path = "./qrecovery", version = "0.12.0" }
 qcongestion = { path = "./qcongestion", version = "0.12.0" }
 qconnection = { path = "./qconnection", version = "0.15.0" }
@@ -98,9 +95,6 @@ qtls = { path = "./qtls", version = "0.5.0" }
 qprotocol = { path = "./qprotocol", version = "0.12.0" }
 qtransport = { path = "./qtransport", version = "0.7.0" }
 qtraversal = { path = "./qtraversal", version = "0.13.0" }
-
-[patch.crates-io]
-dbasis = { path = "./dbasis" }
 
 [profile.bench]
 debug = true
