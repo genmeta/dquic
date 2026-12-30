@@ -158,6 +158,8 @@ async fn bootstrap_uses_each_sockets_family_and_keeps_its_initial_agent() {
     dock.bootstrap4([node4]);
     let socket4 = dock.use_socket("127.0.0.1:0".parse().unwrap()).unwrap();
     let socket6 = dock.use_socket("[::1]:0".parse().unwrap()).unwrap();
+    // An incompatible ULA server must leave the socket available for the next bootstrap.
+    dock.bootstrap6(["[fd00::1]:3478".parse().unwrap()]);
     dock.bootstrap6([node6]);
 
     // Replace both configurations before the sockets' discovery tasks are polled.
@@ -609,7 +611,7 @@ async fn bootstrap_drives_mapping_publication_and_nat_candidate_discovery() {
     let book = qprotocol::ArcAddrBook::global();
     let lan_peer = EndpointAddr::direct(SocketAddr::new(bound.ip(), 9));
     assert!(book.matches(lan_peer).contains(&EndpointAddr::direct(bound)));
-    assert!(book.mdns_query(bound.ip()).is_some());
+    assert!(book.mdns_query(bound.ip(), socket.ifindex()).is_some());
     let mut bytes = [0; 512];
     assert!(timeout(Duration::from_millis(20), server.recv_from(&mut bytes)).await.is_err());
 

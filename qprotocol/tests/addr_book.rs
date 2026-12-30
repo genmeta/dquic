@@ -78,6 +78,22 @@ fn endpoint_changes_do_not_notify_candidate_observers_or_change_nat_records() {
 }
 
 #[test]
+fn link_local_lookups_and_peer_matches_stay_on_the_receiving_interface() {
+    let book = new_book();
+    let a = addr("[fe80::1%7]:5000");
+    let b = addr("[fe80::1%8]:4000");
+    for bound in [a, b, addr("[fd00::1]:4001"), addr("[2606:4700::1]:4002")] {
+        book.add_sock_addr(bound);
+    }
+    assert_eq!(book.mdns_query(a.ip(), 7), Some(a));
+    assert_eq!(book.mdns_query(b.ip(), 8), Some(b));
+    assert_eq!(book.mdns_query(a.ip(), 9), None);
+    assert_eq!(book.mdns_query(a.ip(), 0), None);
+    assert_eq!(book.matches(direct("[fe80::2%7]:443")).as_slice(), &[EndpointAddr::direct(a)]);
+    assert_eq!(book.matches(direct("[fe80::2%8]:443")).as_slice(), &[EndpointAddr::direct(b)]);
+}
+
+#[test]
 fn mdns_queries_only_registered_socket_ips_and_selects_a_stable_port() {
     let book = new_book();
     let first = addr("192.168.1.10:4000");
@@ -89,16 +105,16 @@ fn mdns_queries_only_registered_socket_ips_and_selects_a_stable_port() {
         assert!(book.add_sock_addr(sock_addr));
     }
     assert!(!book.add_sock_addr(first));
-    assert_eq!(book.mdns_query(first.ip()), Some(first));
-    assert_eq!(book.mdns_query(v6.ip()), Some(v6));
-    assert_eq!(book.mdns_query(addr("192.168.1.11:4000").ip()), None);
+    assert_eq!(book.mdns_query(first.ip(), 7), Some(first));
+    assert_eq!(book.mdns_query(v6.ip(), 7), Some(v6));
+    assert_eq!(book.mdns_query(addr("192.168.1.11:4000").ip(), 7), None);
     let mut expected = vec![first.into(), second.into(), v6.into()];
     expected.sort_unstable();
     assert_eq!(snapshot(&book), expected);
     assert!(observed(&book).is_empty());
     assert!(drain(&mut events).is_empty());
     book.del_sock_addr(first);
-    assert_eq!(book.mdns_query(first.ip()), Some(second));
+    assert_eq!(book.mdns_query(first.ip(), 7), Some(second));
 }
 
 #[test]
@@ -247,7 +263,7 @@ fn snapshot_includes_wildcard_bindings_without_implicit_candidates() {
     book.add_sock_addr(sock_addr);
     book.add_endpoint_addr(sock_addr, endpoint).unwrap();
     assert_eq!(snapshot(&book), vec![sock_addr.into(), endpoint]);
-    assert_eq!(book.mdns_query(sock_addr.ip()), Some(sock_addr));
+    assert_eq!(book.mdns_query(sock_addr.ip(), 0), Some(sock_addr));
     assert!(drain(&mut events).is_empty());
     assert!(observed(&book).is_empty());
     book.add_candidate(link, NatType::FullCone);
@@ -356,14 +372,14 @@ fn loopback_sockets_are_queryable_and_published_as_direct_endpoints() {
     for sock_addr in [addr("127.0.0.1:4000"), addr("127.0.0.2:4000"), addr("[::1]:4000"), addr("[::ffff:127.0.0.1]:4000")] {
         assert!(book.add_sock_addr(sock_addr));
         assert!(!book.add_sock_addr(sock_addr));
-        assert_eq!(book.mdns_query(sock_addr.ip()), Some(sock_addr));
+        assert_eq!(book.mdns_query(sock_addr.ip(), 0), Some(sock_addr));
         assert!(observed(&book).is_empty());
         assert!(drain(&mut events).is_empty());
 
         assert_eq!(snapshot(&book), vec![sock_addr.into()]);
         book.del_sock_addr(sock_addr);
         book.del_sock_addr(sock_addr);
-        assert_eq!(book.mdns_query(sock_addr.ip()), None);
+        assert_eq!(book.mdns_query(sock_addr.ip(), 0), None);
         assert!(drain(&mut events).is_empty());
 
         assert!(snapshot(&book).is_empty());
@@ -609,15 +625,15 @@ fn global_handles_share_the_same_directory() {
     let book = ArcAddrBook::global().clone();
     let sock_addr = addr("127.0.0.77:4000");
     assert!(ArcAddrBook::global().add_sock_addr(sock_addr));
-    assert_eq!(book.mdns_query(sock_addr.ip()), Some(sock_addr));
+    assert_eq!(book.mdns_query(sock_addr.ip(), 0), Some(sock_addr));
     assert_eq!(snapshot(&book), vec![sock_addr.into()]);
     book.del_sock_addr(sock_addr);
-    assert_eq!(ArcAddrBook::global().mdns_query(sock_addr.ip()), None);
+    assert_eq!(ArcAddrBook::global().mdns_query(sock_addr.ip(), 0), None);
     assert!(snapshot(&book).is_empty());
 }
 
 #[test]
-fn matches_direct_peers_by_family_and_loopback_scope_without_nat() {
+fn matches_direct_peers_by_family_loopback_and_ipv6_scope() {
     let book = new_book();
     let private_v4 = direct("192.168.1.10:4000");
     let public_v4 = direct("8.8.4.4:5000");
@@ -630,7 +646,8 @@ fn matches_direct_peers_by_family_and_loopback_scope_without_nat() {
     }
     for (peer, mut expected) in [
         (direct("1.1.1.1:443"), vec![private_v4, public_v4]),
-        (direct("[2606:4700::1]:443"), vec![private_v6, public_v6]),
+        (direct("[2606:4700::1]:443"), vec![public_v6]),
+        (direct("[fd00::11]:443"), vec![private_v6]),
         (direct("127.0.0.2:443"), vec![loopback_v4]),
         (direct("[::1]:443"), vec![loopback_v6]),
         (public_v4, vec![private_v4, public_v4]),

@@ -4,7 +4,11 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
-use qbase::net::{NatType, addr::EndpointAddr, route::Link};
+use qbase::net::{
+    NatType,
+    addr::{EndpointAddr, Routable},
+    route::Link,
+};
 use smallvec::SmallVec;
 use thiserror::Error;
 use tokio::sync::{mpsc, watch};
@@ -115,9 +119,10 @@ impl ArcAddrBook {
         self.0.lock().unwrap().try_get_nat_type(link)
     }
 
-    /// Find a registered socket with exactly this IP. Ties use the smallest SocketAddr.
-    pub fn mdns_query(&self, ip_addr: IpAddr) -> Option<SocketAddr> {
-        self.0.lock().unwrap().mdns_query(ip_addr)
+    /// Find the smallest registered socket address with this IP.
+    /// For IPv6 link-local addresses, the scope ID must match the receiving interface index.
+    pub fn mdns_query(&self, ip_addr: IpAddr, ifindex: u32) -> Option<SocketAddr> {
+        self.0.lock().unwrap().mdns_query(ip_addr, ifindex)
     }
 
     /// Register an observer, replaying all explicitly registered candidates before subsequent changes.
@@ -190,7 +195,7 @@ impl AddrBook {
     }
 
     fn matches(&self, peer_ep_addr: EndpointAddr) -> SmallVec<EndpointAddr, 4> {
-        let mut endpoints: SmallVec<_, _> = self.endpoint_addr.keys().copied().filter(|local| local.can_connect_to(peer_ep_addr)).collect();
+        let mut endpoints: SmallVec<_, _> = self.endpoint_addr.keys().copied().filter(|local| local.can_route_to(&peer_ep_addr)).collect();
         endpoints.sort_unstable();
         endpoints
     }
@@ -215,8 +220,14 @@ impl AddrBook {
         self.candidates.get(&link).copied()
     }
 
-    fn mdns_query(&self, ip_addr: IpAddr) -> Option<SocketAddr> {
-        self.socket_addr.iter().filter(|addr| addr.ip() == ip_addr).min().copied()
+    fn mdns_query(&self, ip_addr: IpAddr, ifindex: u32) -> Option<SocketAddr> {
+        self.socket_addr
+            .iter()
+            .filter(|addr| {
+                addr.ip() == ip_addr && !matches!(addr, SocketAddr::V6(v6) if v6.ip().is_unicast_link_local() && v6.scope_id() != ifindex)
+            })
+            .min()
+            .copied()
     }
 
     fn notify_punchers(&mut self, event: Candidate) {

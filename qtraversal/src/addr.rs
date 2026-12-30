@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use qbase::{
     error::{ErrorKind, QuicError},
     frame::{GetFrameType, NewCandidateFrame, RetireCandidateFrame},
-    net::{NatType, addr::EndpointAddr, route::Link},
+    net::{NatType, addr::Routable, route::Link},
     util::IndexDeque,
     varint::VARINT_MAX,
 };
@@ -159,11 +159,7 @@ impl PunchAddresses {
             [NatType::FullCone, NatType::RestrictedCone, NatType::RestrictedPort, NatType::Dynamic, NatType::Symmetric];
         self.local
             .values()
-            .filter(|local| {
-                local.frame.tier() == remote.tier()
-                    && *local.frame != *remote
-                    && EndpointAddr::direct(*local.frame).can_connect_to(EndpointAddr::direct(*remote))
-            })
+            .filter(|local| local.frame.tier() == remote.tier() && *local.frame != *remote && local.frame.can_route_to(&remote))
             .min_by_key(|local| {
                 (
                     PRIORITY.iter().position(|&nat| nat == local.frame.nat_type()).unwrap_or(usize::MAX),

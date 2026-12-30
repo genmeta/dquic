@@ -105,6 +105,17 @@ impl AddrFamily for std::net::SocketAddr {
     }
 }
 
+pub trait Ipv4AddrExt {
+    /// Excludes the unspecified address, multicast addresses and the limited broadcast address.
+    fn is_unicast(&self) -> bool;
+}
+
+impl Ipv4AddrExt for Ipv4Addr {
+    fn is_unicast(&self) -> bool {
+        !self.is_unspecified() && !self.is_multicast() && !self.is_broadcast()
+    }
+}
+
 pub trait WriteSocketAddr {
     fn put_socket_addr(&mut self, addr: &SocketAddr);
 }

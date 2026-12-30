@@ -8,7 +8,7 @@ use std::{
 use bytes::BufMut;
 use serde::{Deserialize, Serialize};
 
-use crate::net::{AddrFamily, Family, SocketAddrSize, be_socket_addr, route::Scope};
+use crate::net::{AddrFamily, Family, Ipv4AddrExt, SocketAddrSize, be_socket_addr, route::Scope};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
@@ -31,9 +31,14 @@ pub enum EndpointAddr {
     Mediate { agent: SocketAddr, outer: SocketAddr },
 }
 
-/// Classifies addresses for public routing without probing the network.
+/// Classifies addresses and candidate routes without probing the network.
 pub trait Routable {
+    /// Whether the address is publicly routable, independent of port validity.
     fn is_globally_routable(&self) -> bool;
+
+    /// Whether these addresses can form a candidate route. The caller checks
+    /// socket bindings, interface constraints and actual reachability.
+    fn can_route_to(&self, other: &Self) -> bool;
 }
 
 impl Routable for Ipv4Addr {
@@ -51,6 +56,11 @@ impl Routable for Ipv4Addr {
             || first == 198 && matches!(second, 18 | 19)
             || self.is_multicast()
             || first >= 240)
+    }
+
+    fn can_route_to(&self, other: &Self) -> bool {
+        // Private addresses can reach public peers through NAT.
+        self.is_unicast() && other.is_unicast() && self.is_loopback() == other.is_loopback()
     }
 }
 
@@ -80,6 +90,34 @@ impl Routable for Ipv6Addr {
             _ => true,
         }
     }
+
+    fn can_route_to(&self, other: &Self) -> bool {
+        (self.is_unicast_link_local() && other.is_unicast_link_local())
+            || (self.is_unique_local() && other.is_unique_local())
+            || (self.to_canonical().is_loopback() && other.to_canonical().is_loopback())
+            || (self.is_globally_routable() && other.is_globally_routable())
+    }
+}
+
+impl Routable for SocketAddr {
+    fn is_globally_routable(&self) -> bool {
+        match self {
+            Self::V4(addr) => addr.ip().is_globally_routable(),
+            Self::V6(addr) => addr.ip().is_globally_routable(),
+        }
+    }
+
+    fn can_route_to(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::V4(local), Self::V4(peer)) => local.ip().can_route_to(peer.ip()),
+            (Self::V6(local), Self::V6(peer)) => {
+                // Wire addresses carry no zone. The local socket supplies a missing zone.
+                let compatible_zone = local.scope_id() == 0 || peer.scope_id() == 0 || local.scope_id() == peer.scope_id();
+                local.ip().can_route_to(peer.ip()) && (!local.ip().is_unicast_link_local() || compatible_zone)
+            }
+            _ => false,
+        }
+    }
 }
 
 impl Routable for EndpointAddr {
@@ -87,9 +125,19 @@ impl Routable for EndpointAddr {
     /// considered publicly routable through their agent.
     fn is_globally_routable(&self) -> bool {
         match self {
-            Self::Direct { addr: SocketAddr::V4(addr) } => addr.ip().is_globally_routable(),
-            Self::Direct { addr: SocketAddr::V6(addr) } => addr.ip().is_globally_routable(),
+            Self::Direct { addr } => addr.is_globally_routable(),
             Self::Mediate { .. } => true,
+        }
+    }
+
+    fn can_route_to(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Direct { addr: local }, Self::Direct { addr: peer }) => local.can_route_to(peer),
+            (Self::Mediate { outer: local, .. }, Self::Mediate { outer: peer, .. }) => {
+                let compatible = (local.is_ipv4() && peer.is_ipv4()) || local.can_route_to(peer);
+                compatible && self.is_valid() && other.is_valid()
+            }
+            _ => false,
         }
     }
 }
@@ -123,31 +171,23 @@ impl EndpointAddr {
     }
 
     /// Each address must have a nonzero port and cannot be unspecified, multicast,
-    /// or the IPv4 broadcast address. The agent and outer address must use the same family.
+    /// or the IPv4 broadcast address. Agent and outer must have compatible address scopes.
     pub fn is_valid(&self) -> bool {
         let valid_addr = |addr: &SocketAddr| {
             addr.port() != 0
-                && !addr.ip().is_unspecified()
-                && !addr.ip().is_multicast()
-                && !matches!(addr.ip(), IpAddr::V4(ip) if ip.is_broadcast())
+                && match addr {
+                    SocketAddr::V4(addr) => addr.ip().is_unicast(),
+                    SocketAddr::V6(addr) => !addr.ip().is_unspecified() && !addr.ip().is_multicast(),
+                }
         };
         match self {
             Self::Direct { addr } => valid_addr(addr),
-            Self::Mediate { agent, outer } => valid_addr(agent) && valid_addr(outer) && agent.family() == outer.family(),
+            Self::Mediate { agent, outer } => {
+                // A loopback IPv4 agent can advertise a public mapping.
+                let compatible = (agent.is_ipv4() && outer.is_ipv4()) || agent.can_route_to(outer);
+                compatible && valid_addr(agent) && valid_addr(outer)
+            }
         }
-    }
-
-    /// Whether this local endpoint matches a peer's kind and address family.
-    /// Loopback endpoints only pair with loopback endpoints in either direction;
-    /// other scopes may differ for NAT.
-    /// Mediated endpoints retain their own agents and outer mappings.
-    /// Socket binding, interface constraints and reachability are checked by the caller.
-    pub fn can_connect_to(&self, peer: Self) -> bool {
-        self.kind() == peer.kind()
-            && self.addr().family() == peer.addr().family()
-            && self.is_valid()
-            && peer.is_valid()
-            && ((self.scope() == Some(Scope::Loopback)) == (peer.scope() == Some(Scope::Loopback)))
     }
 
     /// Classifies the network scope of this endpoint for listening and advertisement.

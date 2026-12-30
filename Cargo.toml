@@ -89,8 +89,8 @@ qbase = { path = "./qbase", version = "0.12.0" }
 qevent = { path = "./qevent", version = "0.12.0" }
 qudp = { path = "./qudp", version = "0.13.0" }
 # qdatagram = { path = "./qdatagram", version = "0.12.0" }
-ddns = { package = "dyns", version = "0.11.0" }
-dmns = "0.2.0"
+ddns = { package = "dyns", path = "../ddns/dyns", version = "0.11.0" }
+dmns = { path = "../ddns/dmns", version = "0.2.0" }
 qrecovery = { path = "./qrecovery", version = "0.12.0" }
 qcongestion = { path = "./qcongestion", version = "0.12.0" }
 qconnection = { path = "./qconnection", version = "0.15.0" }
